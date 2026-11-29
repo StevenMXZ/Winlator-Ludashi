@@ -494,8 +494,24 @@ impl AsyncCdnClient {
         &self,
         url: &str,
         timeout: Duration,
+        rate: Option<&crate::download_rate::DownloadRate>,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+        throttled: &mut Duration,
     ) -> Result<Vec<u8>, AsyncFetchError> {
-        let response = match self.client.get(url).timeout(timeout).send().await {
+        let request = self.client.get(url);
+        // A custom throttle can outlast the normal whole-request timeout.
+        // Keep header/body inactivity timeouts, excluding intentional waits.
+        let response = if rate.is_some() {
+            tokio::time::timeout(timeout, request.send())
+                .await
+                .map_err(|_| AsyncFetchError {
+                    message: "http headers timed out".into(),
+                    kind: FetchFailKind::Timeout,
+                })?
+        } else {
+            request.timeout(timeout).send().await
+        };
+        let mut response = match response {
             Ok(response) => response,
             Err(err) => {
                 let kind = if err.is_timeout() {
@@ -526,18 +542,48 @@ impl AsyncCdnClient {
             });
         }
         let content_length = response.content_length();
-        let body = match response.bytes().await {
-            Ok(body) => body.to_vec(),
-            Err(err) => {
-                let kind = if err.is_timeout() {
-                    FetchFailKind::Timeout
-                } else {
-                    FetchFailKind::Other
+        let body = if let Some(rate) = rate {
+            let mut body = Vec::new();
+            loop {
+                let chunk = tokio::time::timeout(timeout, response.chunk())
+                    .await
+                    .map_err(|_| AsyncFetchError {
+                        message: "http body timed out".into(),
+                        kind: FetchFailKind::Timeout,
+                    })?
+                    .map_err(|err| AsyncFetchError {
+                        message: format!("http body: {err}"),
+                        kind: FetchFailKind::Other,
+                    })?;
+                let Some(chunk) = chunk else {
+                    break;
                 };
-                return Err(AsyncFetchError {
-                    message: format!("http body: {err}"),
-                    kind,
-                });
+                let wait_start = std::time::Instant::now();
+                let consumed = rate.consume(chunk.len(), cancel).await;
+                *throttled += wait_start.elapsed();
+                if !consumed {
+                    return Err(AsyncFetchError {
+                        message: "download cancelled".into(),
+                        kind: FetchFailKind::Other,
+                    });
+                }
+                body.extend_from_slice(&chunk);
+            }
+            body
+        } else {
+            match response.bytes().await {
+                Ok(body) => body.to_vec(),
+                Err(err) => {
+                    let kind = if err.is_timeout() {
+                        FetchFailKind::Timeout
+                    } else {
+                        FetchFailKind::Other
+                    };
+                    return Err(AsyncFetchError {
+                        message: format!("http body: {err}"),
+                        kind,
+                    });
+                }
             }
         };
         if let Some(expected) = content_length {
@@ -836,5 +882,78 @@ mod tests {
         out.extend_from_slice(b"x");
         out.extend_from_slice(data);
         out
+    }
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::time::Instant;
+    #[test]
+    fn concurrent_http_downloads_share_limit_without_request_timeout() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/chunk", server.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut socket, _) = server.accept().unwrap();
+                let mut request = [0; 1024];
+                socket.read(&mut request).unwrap();
+                socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 10000\r\nConnection: close\r\n\r\n",
+                    )
+                    .unwrap();
+                socket.write_all(&vec![7; 10000]).unwrap();
+            }
+        });
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let client = AsyncCdnClient::new("", 2).unwrap();
+            let rate = crate::download_rate::DownloadRate::new(50_000);
+            let started = Instant::now();
+            let mut first_wait = Duration::ZERO;
+            let mut second_wait = Duration::ZERO;
+            let (first, second) = futures_util::future::join(
+                client.fetch_url_async(
+                    &url,
+                    Duration::from_millis(100),
+                    Some(&rate),
+                    None,
+                    &mut first_wait,
+                ),
+                client.fetch_url_async(
+                    &url,
+                    Duration::from_millis(100),
+                    Some(&rate),
+                    None,
+                    &mut second_wait,
+                ),
+            )
+            .await;
+            assert_eq!(first.unwrap(), vec![7; 10000]);
+            assert_eq!(second.unwrap(), vec![7; 10000]);
+            assert!(started.elapsed() >= Duration::from_millis(390));
+            let mut unlimited_wait = Duration::ZERO;
+            assert_eq!(
+                client
+                    .fetch_url_async(
+                        &url,
+                        Duration::from_secs(2),
+                        None,
+                        None,
+                        &mut unlimited_wait
+                    )
+                    .await
+                    .unwrap(),
+                vec![7; 10000]
+            );
+            assert_eq!(unlimited_wait, Duration::ZERO);
+        });
+        worker.join().unwrap();
     }
 }

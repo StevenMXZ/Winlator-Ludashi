@@ -341,6 +341,26 @@ pub fn download_resolved_depots_with_cancel_progress(
     code_refresher: Option<ManifestCodeRefresher<'_>>,
     log: Option<crate::depot_writer::DepotLogCallback<'_>>,
 ) -> DepotDownloadResult {
+    download_resolved_depots_limited(install_dir, depots, servers, ca_bundle_path, fresh,
+        max_workers, max_process_workers, cancel, on_progress, code_refresher, log, 0)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn download_resolved_depots_limited(
+    install_dir: &str,
+    depots: &[ResolvedDepotSpec],
+    servers: &[CContentServerDirectoryServerInfo],
+    ca_bundle_path: &str,
+    fresh: bool,
+    max_workers: u32,
+    max_process_workers: u32,
+    cancel: Option<&AtomicBool>,
+    on_progress: Option<DepotProgressCallback<'_>>,
+    code_refresher: Option<ManifestCodeRefresher<'_>>,
+    log: Option<crate::depot_writer::DepotLogCallback<'_>>,
+    bytes_per_second: u64,
+) -> DepotDownloadResult {
+    let rate = crate::download_rate::DownloadRate::new(bytes_per_second);
     if let Err(error) = validate_resolved_download_inputs(install_dir, depots, servers) {
         return error;
     }
@@ -488,6 +508,7 @@ pub fn download_resolved_depots_with_cancel_progress(
             DepotWriteOptions {
                 max_workers,
                 max_process_workers,
+                rate: (bytes_per_second > 0).then_some(&rate),
                 cancel,
                 on_progress: Some(chunk_progress),
                 log,

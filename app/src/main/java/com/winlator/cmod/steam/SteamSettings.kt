@@ -27,7 +27,7 @@ object SteamSettings {
 
 /** Same adaptive network ceilings and CPU ratios as Ludashi's DownloadSpeedConfig. */
 object SteamDownloadSettings {
-    val tiers = listOf(0, 2, 3)
+    val tiers = listOf(0, 2, 3, 4)
     fun tier(context: Context): Int {
         val preferences = context.getSharedPreferences("steam-settings", 0)
         val saved = preferences.getInt("download-tier", 2)
@@ -36,6 +36,18 @@ object SteamDownloadSettings {
         return current
     }
     fun setTier(context: Context, tier: Int) { require(tier in tiers); context.getSharedPreferences("steam-settings", 0).edit().putInt("download-tier", tier).apply() }
+    const val CUSTOM = 4
+    fun customValue(context: Context): String = context.getSharedPreferences("steam-settings", 0).getString("download-custom-mbps", "0") ?: "0"
+    internal fun parseBytesPerSecond(value: String): Long? {
+        val mb = value.trim().replace(',', '.').toDoubleOrNull() ?: return null
+        val bytes = mb * 1_000_000.0
+        return if (mb.isFinite() && mb >= 0 && bytes < Long.MAX_VALUE.toDouble() && (mb == 0.0 || bytes >= 1.0)) bytes.toLong() else null
+    }
+    fun setCustomValue(context: Context, value: String) {
+        require(parseBytesPerSecond(value) != null)
+        context.getSharedPreferences("steam-settings", 0).edit().putString("download-custom-mbps", value).apply()
+    }
+    fun bytesPerSecond(context: Context): Long = if (tier(context) == CUSTOM) parseBytesPerSecond(customValue(context)) ?: 0 else 0
     fun network(tier: Int) = when (tier) { 0 -> 6; 3 -> 96; else -> 32 }
     fun processing(tier: Int, cores: Int = Runtime.getRuntime().availableProcessors()) = (cores * when (tier) { 0 -> .2; 3 -> .8; else -> .5 }).toInt().coerceAtLeast(1)
 }

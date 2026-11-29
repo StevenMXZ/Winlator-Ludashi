@@ -148,4 +148,7 @@
     <string name="steam_dlc_no_separate_content">Adquirida · sem download separado disponível</string>
     <string name="steam_dlc_available">Disponível para instalar</string>
     <string name="steam_dlc_install_selected">Instalar DLCs selecionadas</string>
+    <string name="steam_download_custom">Personalizado</string>
+    <string name="steam_download_limit">Limite de download (MB/s)</string>
+    <string name="steam_download_limit_help">0 = sem limite. Aplicado ao próximo download; 1 MB = 1.000.000 bytes.</string>
 </resources>

@@ -140,11 +140,12 @@ class SteamModesTest {
 
     @Test fun nativeDownloadSignatureIncludesManifestSourcesAndSeparateDecompressionBudget() {
         val method = com.winlator.cmod.feature.stores.steam.ludashisteam.LudashiSteamSession::class.java.declaredMethods.single { it.name == "nativeDownloadApp" }
-        assertEquals(12, method.parameterTypes.size)
+        assertEquals(13, method.parameterTypes.size)
         assertEquals(IntArray::class.java, method.parameterTypes[4])
         assertEquals(Array<String>::class.java, method.parameterTypes[5])
         assertEquals(Int::class.javaPrimitiveType, method.parameterTypes[9])
         assertEquals(Int::class.javaPrimitiveType, method.parameterTypes[10])
+        assertEquals(Long::class.javaPrimitiveType, method.parameterTypes[11])
     }
     @Test fun preparingRenamedSteamShortcutRetainsItsSettingsAndFilename() {
         val context = RuntimeEnvironment.getApplication()

@@ -27,6 +27,24 @@ class SteamResponsiveSettingsTest {
         assertFalse(SteamDownloadSettings.tiers.contains(1))
         assertThrows(IllegalArgumentException::class.java) { SteamDownloadSettings.setTier(context, 1) }
     }
+    @Test fun customDownloadLimitAcceptsDecimalsAndDoesNotAffectOtherProfiles() {
+        val context = RuntimeEnvironment.getApplication()
+        assertEquals(2_500_000L, SteamDownloadSettings.parseBytesPerSecond("2,5"))
+        assertEquals(500_000L, SteamDownloadSettings.parseBytesPerSecond("0.5"))
+        assertEquals(0L, SteamDownloadSettings.parseBytesPerSecond("0"))
+        listOf("", "abc", "-1", "NaN", "Infinity", "1e300", "0.00000001").forEach {
+            assertNull(SteamDownloadSettings.parseBytesPerSecond(it))
+        }
+        SteamDownloadSettings.setCustomValue(context, "2,5")
+        SteamDownloadSettings.setTier(context, SteamDownloadSettings.CUSTOM)
+        assertEquals(2_500_000L, SteamDownloadSettings.bytesPerSecond(context))
+        SteamDownloadSettings.setTier(context, 3)
+        assertEquals(0L, SteamDownloadSettings.bytesPerSecond(context))
+        SteamDownloadSettings.setTier(context, SteamDownloadSettings.CUSTOM)
+        assertEquals("2,5", SteamDownloadSettings.customValue(context))
+        SteamDownloadSettings.setCustomValue(context, "0")
+        assertEquals(0L, SteamDownloadSettings.bytesPerSecond(context))
+    }
     @Test fun portugueseResourcesIncludeCorrectlyFormattedLibraryPercentage() {
         val context = RuntimeEnvironment.getApplication()
         val portuguese = context.createConfigurationContext(Configuration(context.resources.configuration).apply { setLocale(Locale.forLanguageTag("pt-BR")) })

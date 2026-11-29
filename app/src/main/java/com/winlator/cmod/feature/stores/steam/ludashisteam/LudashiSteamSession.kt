@@ -115,6 +115,7 @@ class LudashiSteamSession : AutoCloseable {
         maxWorkers: Int,
         listener: LudashiDownloadListener,
         decompressWorkers: Int = 2,
+        bytesPerSecond: Long = 0,
     ) {
         require(depotIds.size == manifestIds.size && depotIds.size == manifestAppIds.size &&
             depotIds.size == manifestBranches.size) {
@@ -126,7 +127,7 @@ class LudashiSteamSession : AutoCloseable {
             return
         }
         nativeDownloadApp(h, appId, depotIds, manifestIds, manifestAppIds, manifestBranches, installDir,
-                          fresh, caBundlePath, maxWorkers, decompressWorkers, listener)
+                          fresh, caBundlePath, maxWorkers, decompressWorkers, bytesPerSecond, listener)
     }
 
     // Abort the current depot download.
@@ -748,6 +749,7 @@ class LudashiSteamSession : AutoCloseable {
             caBundlePath: String,
             maxWorkers: Int,
             decompressWorkers: Int,
+            bytesPerSecond: Long,
             listener: LudashiDownloadListener,
         )
         @JvmStatic private external fun nativeCancelDownload(handle: Long)

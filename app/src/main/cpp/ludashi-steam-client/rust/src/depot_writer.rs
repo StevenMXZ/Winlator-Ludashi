@@ -159,6 +159,7 @@ pub struct DepotWriteOptions<'a> {
     /// Process-pool size (decrypt+decompress+write parallelism) = the tier's `maxDecompress`.
     /// Defaults to [`Self::max_workers`]'s default so existing callers/tests keep their behaviour.
     pub max_process_workers: u32,
+    pub rate: Option<&'a crate::download_rate::DownloadRate>,
     pub cancel: Option<&'a AtomicBool>,
     pub on_progress: Option<DepotChunkProgressCallback<'a>>,
     /// Diagnostics sink (throughput + fallocate fallback). `None` = silent (tests).
@@ -172,6 +173,7 @@ impl Default for DepotWriteOptions<'_> {
             timeout: CdnClient::default_timeout(),
             max_workers: 8,
             max_process_workers: 8,
+            rate: None,
             cancel: None,
             on_progress: None,
             log: None,
@@ -1158,7 +1160,7 @@ pub fn write_depot_sequential(
     let meter = BandwidthMeter::new(servers);
     let depot_id = manifest.metadata.depot_id;
 
-    let result = if plan.worker_count > 1 && plan.chunk_jobs.len() > 1 && !servers.is_empty() {
+    let result = if ((plan.worker_count > 1 && plan.chunk_jobs.len() > 1) || (options.rate.is_some() && !plan.chunk_jobs.is_empty())) && !servers.is_empty() {
         write_depot_parallel(
             manifest, depot_key, cdn, servers, &plan, &options, &files, &meter,
         )
@@ -1439,6 +1441,7 @@ host_ceiling={} budget={}MiB reason=start",
                     win_min,
                     win_max,
                     depot_id,
+                    options.rate,
                 ));
             }
             Err(err) => {
@@ -1501,6 +1504,7 @@ async fn run_async_fetch_driver(
     win_min: usize,
     win_max: usize,
     depot_id: u32,
+    rate: Option<&crate::download_rate::DownloadRate>,
 ) {
     let async_client = match AsyncCdnClient::new(cdn.ca_bundle_path(), PER_HOST_CAP) {
         Ok(client) => client,
@@ -1670,14 +1674,15 @@ async fn run_async_fetch_driver(
             let async_client = &async_client;
             let started = Instant::now();
             inflight.push(async move {
-                let res = async_client.fetch_url_async(&url, timeout).await;
+                let mut throttled = Duration::ZERO;
+                let res = async_client.fetch_url_async(&url, timeout, rate, cancel, &mut throttled).await;
                 drop(permit); // RAII per-host permit release (also on future drop / cancel-abort)
                 FetchDone {
                     job,
                     attempts: attempts + 1,
                     reserve,
                     server_idx,
-                    elapsed: started.elapsed(),
+                    elapsed: started.elapsed().saturating_sub(throttled),
                     res,
                 }
             });
@@ -1704,6 +1709,7 @@ async fn run_async_fetch_driver(
             Ok(raw) => {
                 let raw_len = raw.len() as u64;
                 meter.record(done.server_idx, raw_len);
+                // Intentional throttle waits are excluded from measured latency.
                 sched.on_success(done.server_idx, raw_len, done.elapsed);
                 window.record_ok(done.elapsed.as_secs_f64() * 1000.0);
                 // Reconcile the dispatch reservation to the actual raw size; the process pool then

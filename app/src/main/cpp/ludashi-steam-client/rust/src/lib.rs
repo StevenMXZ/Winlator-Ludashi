@@ -18,6 +18,7 @@ pub mod depot_chunk;
 pub mod depot_config;
 pub mod depot_downloader;
 pub mod depot_writer;
+pub mod download_rate;
 pub mod emsg;
 pub mod encrypted_channel;
 pub mod fetch_core;

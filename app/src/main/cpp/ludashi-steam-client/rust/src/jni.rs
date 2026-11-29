@@ -3633,6 +3633,7 @@ pub extern "system" fn Java_com_winlator_cmod_feature_stores_steam_ludashisteam_
     ca_bundle_path: JString,
     max_workers: jint,
     decompress_workers: jint,
+    bytes_per_second: jlong,
     listener: JObject,
 ) {
     let Some(handle) = (unsafe { from_session_handle_mut(handle) }) else {
@@ -3853,7 +3854,7 @@ pub extern "system" fn Java_com_winlator_cmod_feature_stores_steam_ludashisteam_
         let download_log = |msg: &str| android_log("LUDASHI_STEAM_DL", msg);
         let download_log_cb: crate::depot_writer::DepotLogCallback = &download_log;
         let result =
-            crate::depot_downloader::download_resolved_depots_with_cancel_progress(
+            crate::depot_downloader::download_resolved_depots_limited(
                 &install_dir,
                 &resolved,
                 &servers,
@@ -3865,6 +3866,7 @@ pub extern "system" fn Java_com_winlator_cmod_feature_stores_steam_ludashisteam_
                 Some(progress_cb),
                 Some(code_refresher_cb),
                 Some(download_log_cb),
+                bytes_per_second.max(0) as u64,
             );
         dispatch_download_complete(listener, result);
     });

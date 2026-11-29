@@ -595,7 +595,7 @@ object SteamSession {
                             }
                         }
                     }
-                }, SteamDownloadSettings.processing(SteamDownloadSettings.tier(context)))
+                }, SteamDownloadSettings.processing(SteamDownloadSettings.tier(context)), SteamDownloadSettings.bytesPerSecond(context))
         } catch (e: Exception) {
             downloading = false; downloadMeter = null
             if (!closing) SteamService.updateSessionNotification(context, e.message)
