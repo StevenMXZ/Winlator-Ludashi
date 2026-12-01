@@ -95,8 +95,9 @@ public final class ShortcutPresetManager {
         inherited.put("displayServer", c.getExtra("displayServer", "native"));
         for (int i=0;i<KEYS.length;i++) {
             for (String key: KEYS[i]) {
-                String value = shortcut.getExtra(key, inherited.getOrDefault(key, ""));
-                if (!value.isEmpty()) result.put(key,value);
+                String value = "envVars".equals(key) ? shortcut.getEffectiveEnvVars()
+                        : shortcut.getExtra(key, inherited.getOrDefault(key, ""));
+                if (value != null && (!value.isEmpty() || "envVars".equals(key))) result.put(key,value);
             }
         }
         return result;

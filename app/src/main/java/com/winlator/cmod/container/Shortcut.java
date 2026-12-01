@@ -8,6 +8,7 @@ import android.os.Environment;
 import android.util.Log;
 
 import com.winlator.cmod.core.FileUtils;
+import com.winlator.cmod.core.EnvVars;
 import com.winlator.cmod.core.KeyValueSet;
 import com.winlator.cmod.core.StringUtils;
 
@@ -123,7 +124,124 @@ public class Shortcut {
         try { VideoDecoderSettings.migrateLegacy(extraData, false); }
         catch (JSONException ignored) {}
         Container.checkObsoleteOrMissingProperties(extraData);
+        // Snapshot only real internal game shortcuts, not external exports.
+        if (!execArgs.isEmpty() && container.getDesktopDir().equals(file.getParentFile())) {
+            try { preserveGameSettings(); }
+            catch (RuntimeException e) { Log.w("Shortcut", "Unable to preserve game settings", e); }
+        }
     }
+
+    private static final String SETTINGS_SNAPSHOT = "gameSettingsSnapshot";
+
+    private static String flag(boolean value) { return value ? "1" : "0"; }
+
+    private void keepSetting(String key, String value) {
+        if (!extraData.has(key) && value != null) putExtra(key, value);
+    }
+
+    // Migrate existing games before changing their container's defaults.
+    public static void preserveContainerGameSettings(Container container) {
+        File[] files = container.getDesktopDir().listFiles(f ->
+                f.isFile() && f.getName().endsWith(".desktop"));
+        if (files == null) return;
+        for (File file : files) {
+            try {
+                boolean migrated = false;
+                for (String line : FileUtils.readLines(file)) {
+                    if ((SETTINGS_SNAPSHOT + "=1").equals(line.trim())) {
+                        migrated = true;
+                        break;
+                    }
+                }
+                if (!migrated) new Shortcut(container, file).preserveGameSettings();
+            } catch (RuntimeException e) {
+                Log.w("Shortcut", "Unable to preserve game settings", e);
+            }
+        }
+    }
+
+    public String getEffectiveEnvVars() {
+        if ("1".equals(getExtra(SETTINGS_SNAPSHOT))) return getExtra("envVars", container.getEnvVars());
+        EnvVars merged = new EnvVars(com.winlator.cmod.core.OpenGLDriverDefaults.withoutAutomaticMesaOverride(
+                container.getEnvVars(), "1".equals(container.getExtra("autoMesaGlVersionOverride"))));
+        merged.putAll(com.winlator.cmod.core.OpenGLDriverDefaults.withoutAutomaticMesaOverride(
+                getExtra("envVars"), "1".equals(getExtra("autoMesaGlVersionOverride"))));
+        return merged.toString();
+    }
+
+    public void preserveGameSettings() {
+        if ("1".equals(getExtra(SETTINGS_SNAPSHOT)) || !file.isFile()
+                || !file.getName().endsWith(".desktop") || path.isEmpty()) return;
+        String environment = getEffectiveEnvVars();
+        // Evaluate all effective values before writing any aliases.
+        String[][] values = {
+            {"screenSize", container.getScreenSize()},
+            {"graphicsDriver", container.getGraphicsDriver()},
+            {"graphicsDriverConfig", container.getGraphicsDriverConfig()},
+            {"dxwrapper", container.getDXWrapper()},
+            {"dxwrapperConfig", container.getDXWrapperConfig()},
+            {"emulator", container.getEmulator()},
+            {"fexcoreVersion", container.getFEXCoreVersion()},
+            {"fexcorePreset", container.getFEXCorePreset()},
+            {"box64Version", container.getBox64Version()},
+            {"box64Preset", container.getBox64Preset()},
+            {"audioDriver", getAudioDriver()},
+            {"builtinDecoder", getBuiltinDecoder()},
+            {"softwareDecoding", flag(getSoftwareDecoding())},
+            {"wincomponents", container.getWinComponents()},
+            {"lc_all", container.getLC_ALL()},
+            {"midiSoundFont", container.getMIDISoundFont()},
+            {"cpuList", container.getCPUList(true)},
+            {"syncCpuTopology", flag(container.isSyncCpuTopology())},
+            {"inputType", String.valueOf(container.getInputType())},
+            {"exclusiveXInput", flag(container.isExclusiveXInput())},
+            {"startupSelection", String.valueOf(container.getStartupSelection())},
+            {"fullscreenStretched", flag(container.isFullscreenStretched())},
+            {"hudMode", container.getExtra("hudMode").isEmpty()
+                    ? (container.isShowFPS() ? "2" : "0") : container.getExtra("hudMode")},
+            {"displayServer", container.getExtra("displayServer", "native")},
+            {"freedrenoVersion", container.getExtra("freedrenoVersion", "Bundled")},
+            {"rendererNative", flag(getRendererNative())},
+            {"useDisplayX", flag(getUseDisplayX())},
+            {"surfaceFormat", getSurfaceFormat()},
+            {"trueDisplayX", flag(getTrueDisplayX())},
+            {"displayXPerformanceMode", flag(getDisplayXPerformanceMode())},
+            {"displayXPresentAtRefreshRate", flag(getDisplayXPresentAtRefreshRate())},
+            {"displayXPresentMode", getDisplayXPresentMode()},
+            {"displayXDynamicRange", getDisplayXDynamicRange()},
+            {"displayXPrecisePresentation", flag(getDisplayXPrecisePresentation())},
+            {"rendererPresentMode", getRendererPresentMode()},
+            {"rendererDriverId", getRendererDriverId()},
+            {"rendererFilterMode", String.valueOf(getRendererFilterMode())},
+            {"rendererSwapRB", flag(getRendererSwapRB())},
+            {"graphicsSharpness", container.getExtra("graphicsSharpness", "50")},
+            {"graphicsPostFXMode", container.getExtra("graphicsPostFXMode", "0")},
+            {"graphicsColorMode", container.getExtra("graphicsColorMode", "0")},
+            {"frameGenEngine", container.getExtra("frameGenEngine", "lsfg")},
+            {"frameGen", container.getExtra("frameGen", "0")},
+            {"frameGenMultiplier", container.getExtra("frameGenMultiplier", "2")},
+            {"frameGenTargetRate", container.getExtra("frameGenTargetRate", "-1")},
+            {"frameGenFlowScale", container.getExtra("frameGenFlowScale", "70")},
+            {"alsaAudioApi", container.getExtra("alsaAudioApi", "auto")},
+            {"alsaBufferSize", container.getExtra("alsaBufferSize", "auto")},
+            {"pulseLatencyMs", container.getExtra("pulseLatencyMs", "auto")}
+        };
+        // Do not mix a game-specific limiter with the container's FPS preset.
+        if (!extraData.has("nativeFpsLimit") && !extraData.has("nativeFpsLimiterEnabled")
+                && !extraData.has("graphicsFpsPreset")) {
+            keepSetting("nativeFpsLimit", container.getExtra("nativeFpsLimit", null));
+            keepSetting("nativeFpsLimiterEnabled", container.getExtra("nativeFpsLimiterEnabled", null));
+            keepSetting("graphicsFpsPreset", container.getExtra("graphicsFpsPreset", "0"));
+        }
+        for (String[] value : values) keepSetting(value[0], value[1]);
+        // Missing SSBS intentionally means Container Default in this editor.
+        putExtra("envVars", environment);
+        putExtra("autoMesaGlVersionOverride", "0");
+        putExtra(SETTINGS_SNAPSHOT, "1");
+        saveData();
+    }
+
+
 
     private void loadCoverArt() {
         if (customCoverArtPath != null && !customCoverArtPath.isEmpty()) {
@@ -188,14 +306,6 @@ public class Shortcut {
                 extraData.put(name, value);
             }
             else extraData.remove(name);
-
-            if ("hudMode".equals(name) && container != null && value != null) {
-                int mode = 0;
-                try { mode = Integer.parseInt(value); } catch (NumberFormatException ignored) {}
-                container.putExtra("hudMode", String.valueOf(mode));
-                container.setShowFPS(mode != 0);
-                container.saveData();
-            }
         }
         catch (JSONException e) {}
     }
@@ -444,11 +554,11 @@ public class Shortcut {
     public void setRendererDriverId(String v) { putExtra("rendererDriverId", v != null ? v : ""); }
 
     public int getRendererFilterMode() {
-        String v = getExtra("rendererFilterMode", null);
-        try { return v != null && !v.isEmpty() ? Integer.parseInt(v) : container.getRendererFilterMode(); }
+        String v = getExtra("graphicsFilterMode", getExtra("rendererFilterMode", null));
+        try { return v != null && !v.isEmpty() ? Integer.parseInt(v) : Integer.parseInt(container.getExtra("graphicsFilterMode", String.valueOf(container.getRendererFilterMode()))); }
         catch (NumberFormatException e) { return 0; }
     }
-    public void setRendererFilterMode(int v) { putExtra("rendererFilterMode", String.valueOf(v)); }
+    public void setRendererFilterMode(int v) { putExtra("graphicsFilterMode", null); putExtra("rendererFilterMode", String.valueOf(v)); }
 
     public boolean getRendererSwapRB() {
         String v = getExtra("rendererSwapRB", null);

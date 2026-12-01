@@ -269,7 +269,7 @@ private class ShortcutEditorStateV2(val shortcut: Shortcut) {
     var boxPreset by mutableStateOf(shortcut.getExtra("box64Preset", container.getBox64Preset()))
 
     var controlsProfile by mutableStateOf(shortcut.getExtra("controlsProfile", "0"))
-    var fullscreen by mutableStateOf(shortcut.getExtra("fullscreenStretched", "0") == "1")
+    var fullscreen by mutableStateOf(shortcut.getExtra("fullscreenStretched", if (container.isFullscreenStretched()) "1" else "0") == "1")
     private var inputType by mutableIntStateOf(shortcut.getExtra("inputType", container.getInputType().toString()).toIntOrNull() ?: container.getInputType())
     var exclusive by mutableStateOf(shortcut.getExtra("exclusiveXInput").let { if (it.isBlank()) container.isExclusiveXInput() else it == "1" })
     var forceSsbs by mutableStateOf(shortcut.getExtra("forceSsbs", ""))
@@ -296,7 +296,7 @@ private class ShortcutEditorStateV2(val shortcut: Shortcut) {
     var gameSavesEnabled by mutableStateOf(GameSaveManager.isEnabled(shortcut))
     var autoSaveBackup by mutableStateOf(GameSaveManager.isAutoBackupEnabled(shortcut))
     var execArgs by mutableStateOf(SteamLaunch.gameArguments(shortcut))
-    var envVars by mutableStateOf(shortcut.getExtra("envVars", container.getEnvVars()))
+    var envVars by mutableStateOf(shortcut.getEffectiveEnvVars())
     var winlatorHudMode by mutableIntStateOf(
         shortcut.getExtra("hudMode", container.getExtra("hudMode", if (container.isShowFPS) "2" else "0")).toIntOrNull() ?: 0
     )
@@ -362,7 +362,7 @@ private class ShortcutEditorStateV2(val shortcut: Shortcut) {
 
     fun setEnvironment(raw: String) {
         envVars = raw
-        shortcut.putExtra("envVars", raw.ifBlank { null })
+        shortcut.putExtra("envVars", raw)
         shortcut.putExtra("autoMesaGlVersionOverride", "0")
         save()
     }
@@ -1007,7 +1007,7 @@ private fun ShortcutCategoryV2(
                 )
                 SettingsDivider()
                 SettingToggle(uiStr(R.string.ui_fullscreen_stretched), s.fullscreen) {
-                    s.fullscreen = it; s.extra("fullscreenStretched", if (it) "1" else null)
+                    s.fullscreen = it; s.extra("fullscreenStretched", if (it) "1" else "0")
                 }
             }
             SettingsCard {
@@ -1023,12 +1023,12 @@ private fun ShortcutCategoryV2(
                 val locale = localeDisplayValue(s.lcAll)
                 SettingChoice(uiStr(R.string.ui_locale_lc_all), locale, localeEntries) {
                     s.lcAll = normalizeLocaleValue(it)
-                    s.extra("lc_all", s.lcAll.ifBlank { null })
+                    s.extra("lc_all", s.lcAll)
                 }
                 SettingsDivider()
                 val sound = s.midiSoundFont.ifBlank { "Disabled" }
                 SettingChoice(uiStr(R.string.midi_sound_font), sound, soundFonts) {
-                    s.midiSoundFont = if (it == "Disabled") "" else it; s.extra("midiSoundFont", s.midiSoundFont.ifBlank { null })
+                    s.midiSoundFont = if (it == "Disabled") "" else it; s.extra("midiSoundFont", s.midiSoundFont)
                 }
             }
             ShortcutGameSavesCard(s, context)

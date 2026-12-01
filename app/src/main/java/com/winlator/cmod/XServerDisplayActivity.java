@@ -476,6 +476,8 @@ public class XServerDisplayActivity extends AppCompatActivity {
             }
         }
 
+        if (shortcut == null) Shortcut.preserveContainerGameSettings(container);
+
         taskAffinityMask = (short) ProcessHelper.getAffinityMask(container.getCPUList(true));
         taskAffinityMaskWoW64 = (short) ProcessHelper.getAffinityMask(container.getCPUListWoW64(true));
 
@@ -544,6 +546,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
             dxwrapperConfig = shortcut.getExtra("dxwrapperConfig", container.getDXWrapperConfig());
             screenSize = shortcut.getExtra("screenSize", container.getScreenSize());
             lc_all = shortcut.getExtra("lc_all", container.getLC_ALL());
+            midiSoundFont = shortcut.getExtra("midiSoundFont", container.getMIDISoundFont());
             String inputType = shortcut.getExtra("inputType");
             if (!inputType.isEmpty())
                 winHandler.setInputType(Byte.parseByte(inputType));
@@ -1255,10 +1258,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
             com.winlator.cmod.core.OpenGLDriverDefaults.migrateAutomaticMesaOverride(container);
             if (shortcut != null)
                 com.winlator.cmod.core.OpenGLDriverDefaults.migrateAutomaticMesaOverride(shortcut);
-            envVars.putAll(container.getEnvVars());
-
-            if (shortcut != null)
-                envVars.putAll(shortcut.getExtra("envVars"));
+            envVars.putAll(shortcut != null ? shortcut.getEffectiveEnvVars() : container.getEnvVars());
 
             applyOpenGLDriverEnvVars();
 
@@ -1392,8 +1392,8 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
         if (isNativeX11Enabled()) {
             EnvVars nativeStartupVars = new EnvVars();
-            if (container != null) nativeStartupVars.putAll(container.getEnvVars());
-            if (shortcut != null) nativeStartupVars.putAll(shortcut.getExtra("envVars"));
+            if (shortcut != null) nativeStartupVars.putAll(shortcut.getEffectiveEnvVars());
+            else if (container != null) nativeStartupVars.putAll(container.getEnvVars());
             String nativeValidation = nativeStartupVars.get("WINLATOR_VULKAN_VALIDATION");
             boolean validationEnabled = "1".equals(nativeValidation)
                     || "true".equalsIgnoreCase(nativeValidation)
@@ -1443,8 +1443,8 @@ public class XServerDisplayActivity extends AppCompatActivity {
             VulkanXServerView vkRenderer = (VulkanXServerView) renderer;
 
             EnvVars vulkanStartupVars = new EnvVars();
-            if (container != null) vulkanStartupVars.putAll(container.getEnvVars());
-            if (shortcut != null) vulkanStartupVars.putAll(shortcut.getExtra("envVars"));
+            if (shortcut != null) vulkanStartupVars.putAll(shortcut.getEffectiveEnvVars());
+            else if (container != null) vulkanStartupVars.putAll(container.getEnvVars());
             String validationValue = vulkanStartupVars.get("WINLATOR_VULKAN_VALIDATION");
             boolean validationEnabled = "1".equals(validationValue)
                     || "true".equalsIgnoreCase(validationValue)
@@ -2214,12 +2214,13 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
     private void saveHudModeToContainer(int mode) {
         if (container == null) return;
-        container.putExtra("hudMode", String.valueOf(mode));
-        container.setShowFPS(mode != 0);
-        container.saveData();
         if (shortcut != null) {
             shortcut.putExtra("hudMode", String.valueOf(mode));
             shortcut.saveData();
+        } else {
+            container.putExtra("hudMode", String.valueOf(mode));
+            container.setShowFPS(mode != 0);
+            container.saveData();
         }
         if (xServerView instanceof com.winlator.cmod.widget.NativeX11View) {
             ((com.winlator.cmod.widget.NativeX11View) xServerView).setHudMode(mode);
@@ -2230,6 +2231,8 @@ public class XServerDisplayActivity extends AppCompatActivity {
     }
 
     private String getGraphicsPreference(String key) {
+        if ("graphicsFilterMode".equals(key) && shortcut != null)
+            return String.valueOf(shortcut.getRendererFilterMode());
         String fallback = container != null ? container.getExtra(key) : "";
         return shortcut != null ? shortcut.getExtra(key, fallback) : fallback;
     }
@@ -2351,6 +2354,11 @@ public class XServerDisplayActivity extends AppCompatActivity {
             for (String[] value : values) container.putExtra(value[0], value[1]);
             container.saveData();
         }
+    }
+
+    private void putActiveGameExtra(String key, String value) {
+        if (shortcut != null) shortcut.putExtra(key, value);
+        else if (container != null) container.putExtra(key, value);
     }
 
     private void saveSidebarGraphicsState() {
@@ -2496,17 +2504,17 @@ public class XServerDisplayActivity extends AppCompatActivity {
         if (btSaveGraphicsPreset != null) {
             btSaveGraphicsPreset.setOnClickListener(v -> {
                 if (container == null) return;
-                container.putExtra("graphicsFpsPreset",
+                putActiveGameExtra("graphicsFpsPreset",
                     String.valueOf(spNativeFPS != null ? spNativeFPS.getSelectedItemPosition() : 0));
                 if (vkRenderer != null) {
-                    container.putExtra("graphicsFilterMode",
+                    putActiveGameExtra("graphicsFilterMode",
                         String.valueOf(swEnableFSR != null && swEnableFSR.isChecked()
                             ? (spUpscalerMode != null ? spUpscalerMode.getSelectedItemPosition() + 2 : 2) : 0));
-                    container.putExtra("graphicsSharpness",
+                    putActiveGameExtra("graphicsSharpness",
                         String.valueOf(sbSharpness != null ? sbSharpness.getValue() : 50f));
-                    container.putExtra("graphicsPostFXMode",
+                    putActiveGameExtra("graphicsPostFXMode",
                         String.valueOf(spPostFXMode != null ? spPostFXMode.getSelectedItemPosition() : 0));
-                    container.putExtra("graphicsColorMode", "0");
+                    putActiveGameExtra("graphicsColorMode", "0");
                     int modePos = spFrameGenMode != null
                         ? spFrameGenMode.getSelectedItemPosition() : 1;
                     int multiplierPos = spFrameGenMultiplier != null
@@ -2526,21 +2534,14 @@ public class XServerDisplayActivity extends AppCompatActivity {
                         String.valueOf(frameGenTargetValues[modePos]);
                     String frameGenQualityValue =
                         String.valueOf(frameGenQualityValues[qualityPos]);
-                    container.putExtra("frameGen", frameGenEnabledValue);
-                    container.putExtra("frameGenEngine", vkRenderer.getFrameGenerationEngine());
-                    container.putExtra("frameGenMultiplier", frameGenMultiplierValue);
-                    container.putExtra("frameGenTargetRate", frameGenTargetValue);
-                    container.putExtra("frameGenFlowScale", frameGenQualityValue);
-                    if (shortcut != null) {
-                        shortcut.putExtra("frameGen", frameGenEnabledValue);
-                        shortcut.putExtra("frameGenEngine", vkRenderer.getFrameGenerationEngine());
-                        shortcut.putExtra("frameGenMultiplier", frameGenMultiplierValue);
-                        shortcut.putExtra("frameGenTargetRate", frameGenTargetValue);
-                        shortcut.putExtra("frameGenFlowScale", frameGenQualityValue);
-                        shortcut.saveData();
-                    }
+                    putActiveGameExtra("frameGen", frameGenEnabledValue);
+                    putActiveGameExtra("frameGenEngine", vkRenderer.getFrameGenerationEngine());
+                    putActiveGameExtra("frameGenMultiplier", frameGenMultiplierValue);
+                    putActiveGameExtra("frameGenTargetRate", frameGenTargetValue);
+                    putActiveGameExtra("frameGenFlowScale", frameGenQualityValue);
                 }
-                container.saveData();
+                if (shortcut != null) shortcut.saveData();
+                else container.saveData();
                 Toast.makeText(this, getString(R.string.sidebar_preset_saved), Toast.LENGTH_SHORT).show();
             });
         }

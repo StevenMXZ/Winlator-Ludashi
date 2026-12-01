@@ -452,7 +452,12 @@ internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -
         }
     }
 
+    val gameDefaultsPreserved = remember(editing?.id) { booleanArrayOf(false) }
     fun saveExisting(container: Container) {
+        if (!gameDefaultsPreserved[0]) {
+            com.winlator.cmod.container.Shortcut.preserveContainerGameSettings(container)
+            gameDefaultsPreserved[0] = true
+        }
         container.setName(state.name.trim().ifBlank { container.name })
         container.setScreenSize(normalizeResolution(state.screen))
         container.setEnvVars(cleanContainerEnvironment(state.envVars))

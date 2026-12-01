@@ -478,7 +478,7 @@ public class ShortcutSettingsDialog extends ContentDialog implements DXVKConfigD
             shortcut.putExtra("midiSoundFont", midiSoundFont);
             shortcut.putExtra("lc_all", lc_all);
 
-            shortcut.putExtra("fullscreenStretched", cbFullscreenStretched.isChecked() ? "1" : null);
+            shortcut.putExtra("fullscreenStretched", cbFullscreenStretched.isChecked() ? "1" : "0");
 
             String wincomponents = containerDetailFragment.getWinComponents(getContentView());
             shortcut.putExtra("wincomponents", wincomponents);
@@ -486,7 +486,7 @@ public class ShortcutSettingsDialog extends ContentDialog implements DXVKConfigD
             shortcut.setSoftwareDecoding(com.winlator.cmod.widget.CodecsSettingsView.software(getContentView()));
 
             String envVars = envVarsView.getEnvVars();
-            shortcut.putExtra("envVars", !envVars.isEmpty() ? envVars : null);
+            shortcut.putExtra("envVars", envVars);
 
             String fexcoreVersion = sFEXCoreVersion.getSelectedItem().toString();
             shortcut.putExtra("fexcoreVersion", fexcoreVersion);
@@ -515,9 +515,7 @@ public class ShortcutSettingsDialog extends ContentDialog implements DXVKConfigD
             shortcut.putExtra("cpuList", cpuList);
 
             boolean syncCpuTopologyChecked = cbSyncCpuTopology.isChecked();
-            shortcut.putExtra("syncCpuTopology",
-                    syncCpuTopologyChecked != shortcut.container.isSyncCpuTopology()
-                            ? (syncCpuTopologyChecked ? "1" : "0") : null);
+            shortcut.putExtra("syncCpuTopology", syncCpuTopologyChecked ? "1" : "0");
 
             shortcut.saveData();
 
@@ -703,7 +701,7 @@ public class ShortcutSettingsDialog extends ContentDialog implements DXVKConfigD
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
         boolean isDarkMode = prefs.getBoolean("dark_mode", false);
         envVarsView.setDarkMode(isDarkMode);
-        envVarsView.setEnvVars(new EnvVars(shortcut.getExtra("envVars")));
+        envVarsView.setEnvVars(new EnvVars(shortcut.getEffectiveEnvVars()));
         view.findViewById(R.id.BTAddEnvVar).setOnClickListener((v) ->
                 new AddEnvVarDialog(context, envVarsView).show()
         );

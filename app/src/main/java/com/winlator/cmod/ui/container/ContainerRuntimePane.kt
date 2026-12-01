@@ -50,6 +50,7 @@ internal fun ContainerRuntimePane(
 ) {
     val context = LocalContext.current
     val container = remember(containerId) { ContainerManager(context).getContainerById(containerId) } ?: return
+    remember(container) { com.winlator.cmod.container.Shortcut.preserveContainerGameSettings(container) }
     val arm64 = remember(container.getWineVersion()) { container.getWineVersion().contains("arm64ec", true) }
     val screenEntries = remember { context.resources.getStringArray(R.array.screen_size_entries).toList() }
     val graphicsEntries = remember { context.resources.getStringArray(R.array.graphics_driver_entries).toList() }

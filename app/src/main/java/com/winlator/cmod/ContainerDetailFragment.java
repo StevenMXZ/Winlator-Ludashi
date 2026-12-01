@@ -42,6 +42,7 @@ import com.google.android.material.tabs.TabLayout;
 import com.winlator.cmod.box64.Box64Preset;
 import com.winlator.cmod.box64.Box64PresetManager;
 import com.winlator.cmod.container.Container;
+import com.winlator.cmod.container.Shortcut;
 import com.winlator.cmod.container.ContainerManager;
 import com.winlator.cmod.contentdialog.AddEnvVarDialog;
 import com.winlator.cmod.contentdialog.ContentDialog;
@@ -778,6 +779,7 @@ public class ContainerDetailFragment extends Fragment implements DXVKConfigDialo
 
                 if (isEditMode()) {
 
+                    Shortcut.preserveContainerGameSettings(container);
                     container.setName(name);
                     container.setScreenSize(screenSize);
                     container.setEnvVars(envVars);
