@@ -821,4 +821,5 @@ E.g. <b>META</b> for <i>META key</i>, \n
     <string name="steam_default_language">Default Steam Language</string>
     <string name="ui_steam_language">Steam Language</string>
     <string name="ui_store_default">Store Default</string>
+    <string name="ui_update">Update</string>
 </resources>
