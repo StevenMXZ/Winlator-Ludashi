@@ -818,4 +818,7 @@ E.g. <b>META</b> for <i>META key</i>, \n
     <string name="app_info_developed_by">Developed by</string>
     <string name="app_info_maintainer">Maintainer</string>
     <string name="app_info_forked_from">Forked from</string>
+    <string name="steam_default_language">Default Steam Language</string>
+    <string name="ui_steam_language">Steam Language</string>
+    <string name="ui_store_default">Store Default</string>
 </resources>

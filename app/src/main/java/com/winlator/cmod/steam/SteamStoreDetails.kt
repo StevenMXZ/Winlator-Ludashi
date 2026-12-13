@@ -192,7 +192,9 @@ internal fun SteamStoreDetails(id: Int, installed: Boolean, state: SteamUiSnapsh
                                 }
                             }
                         }
-                        if (installed && (recordedBranch != branch || recordedLanguage != language)) {
+                        val depotLangChanged = SteamCatalog.resolveDepotLanguage(pics, recordedLanguage) !=
+                            SteamCatalog.resolveDepotLanguage(pics, language)
+                        if (installed && (recordedBranch != branch || depotLangChanged)) {
                             TextButton(enabled = state.signedIn && !state.downloading && !state.gameActive,
                                 onClick = { SteamSession.install(id) }) {
                                 Text(uiStr(R.string.steam_store_apply_options))
