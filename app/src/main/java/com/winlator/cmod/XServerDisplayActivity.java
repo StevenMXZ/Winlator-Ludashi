@@ -383,6 +383,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
         drawerLayout.addDrawerListener(new DrawerLayout.SimpleDrawerListener() {
             @Override
             public void onDrawerOpened(View drawerView) {
+                if (touchpadView != null) touchpadView.releasePointerCapture();
                 if (modernSidebar != null) modernSidebar.onOpened(isPaused);
                 else openSidebarPanel(activeSidebarItemId, activeSidebarPanelId);
             }
@@ -391,6 +392,10 @@ public class XServerDisplayActivity extends AppCompatActivity {
             public void onDrawerClosed(View drawerView) {
                 if (modernSidebar != null) modernSidebar.onClosed();
                 hideAllSidebarPanels();
+                if (cursorLock && touchpadView != null && hasWindowFocus()) {
+                    touchpadView.requestPointerCapture();
+                    touchpadView.requestFocus();
+                }
             }
         });
 
@@ -1127,11 +1132,13 @@ public class XServerDisplayActivity extends AppCompatActivity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
 
-        if (hasFocus && cursorLock) {
+        if (touchpadView == null) return;
+        boolean drawerOpen = drawerLayout != null && drawerLayout.isDrawerOpen(GravityCompat.START);
+        if (hasFocus && cursorLock && !drawerOpen) {
             touchpadView.requestPointerCapture();
             touchpadView.requestFocus();
         }
-        else if (!hasFocus)
+        else if (!hasFocus || drawerOpen)
             touchpadView.releasePointerCapture();
     }
 
