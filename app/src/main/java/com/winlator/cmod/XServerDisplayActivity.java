@@ -1135,8 +1135,15 @@ public class XServerDisplayActivity extends AppCompatActivity {
         if (touchpadView == null) return;
         boolean drawerOpen = drawerLayout != null && drawerLayout.isDrawerOpen(GravityCompat.START);
         if (hasFocus && cursorLock && !drawerOpen) {
-            touchpadView.requestPointerCapture();
             touchpadView.requestFocus();
+            touchpadView.requestPointerCapture();
+            touchpadView.postDelayed(() -> {
+                if (cursorLock && touchpadView != null && hasWindowFocus() && !touchpadView.hasPointerCapture()
+                        && (drawerLayout == null || !drawerLayout.isDrawerOpen(GravityCompat.START))) {
+                    touchpadView.requestFocus();
+                    touchpadView.requestPointerCapture();
+                }
+            }, 100);
         }
         else if (!hasFocus || drawerOpen)
             touchpadView.releasePointerCapture();
@@ -3363,6 +3370,13 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (cursorLock && touchpadView != null && hasWindowFocus() && !touchpadView.hasPointerCapture()
+                && event.isFromSource(InputDevice.SOURCE_MOUSE)
+                && (drawerLayout == null || !drawerLayout.isDrawerOpen(GravityCompat.START))) {
+            touchpadView.requestFocus();
+            touchpadView.requestPointerCapture();
+        }
+
         boolean handledByWinHandler = false;
         boolean handledByTouchpadView = false;
 
