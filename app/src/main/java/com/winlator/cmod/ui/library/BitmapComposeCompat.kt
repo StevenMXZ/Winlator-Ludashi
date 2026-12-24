@@ -549,7 +549,10 @@ private fun userArtworkPath(item: LibraryItem): String? =
 @Composable
 private fun ArtworkCompat(path: String?, fallback: Bitmap?, modifier: Modifier) {
     val bitmap = rememberLibraryArtwork(path, fallback) { LibraryImageCache.loadThumbnail(path) }
-    if (bitmap != null) Image(bitmap.asImageBitmap(), null, modifier, contentScale = ContentScale.Crop)
+    if (bitmap != null) {
+        val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
+        Image(imageBitmap, null, modifier, contentScale = ContentScale.Crop)
+    }
     else Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant))
 }
 

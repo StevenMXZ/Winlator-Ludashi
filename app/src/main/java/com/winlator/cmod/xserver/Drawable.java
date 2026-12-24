@@ -53,7 +53,10 @@ public class Drawable extends XResource {
         Drawable drawable = new Drawable(0, bitmap.getWidth(), bitmap.getHeight(), null,
                 HAL_PIXEL_FORMAT_BGRA_8888);
         ByteBuffer dst = drawable.lockBuffer(drawable.backingAHB);
-        if (dst == null) return null;
+        if (dst == null) {
+            drawable.destroy();
+            return null;
+        }
 
         try {
             int width = bitmap.getWidth();
@@ -222,16 +225,24 @@ public class Drawable extends XResource {
         return this.offscreen;
     }
 
-    @FastNative
+    public synchronized void destroy() {
+        if (gpuImage != null) {
+            gpuImage.destroy();
+            gpuImage = null;
+            backingAHB = 0;
+        } else if (backingAHB != 0) {
+            release(backingAHB);
+            backingAHB = 0;
+        }
+    }
+
     private static native void drawBitmap(short width, short height, ByteBuffer srcData, short stride, long dstAHB);
 
     @CriticalNative
     private static native void drawAlphaMaskedBitmap(byte foreRed, byte foreGreen, byte foreBlue, byte backRed, byte backGreen, byte backBlue, long srcAHB, short srcStride, long maskAHB, short maskStride, short width, short height, short stride, long dstAHB);
 
-    @FastNative
     private static native void copyArea1(short srcX, short srcY, short dstX, short dstY, short width, short height, short srcStride, short dstStride, ByteBuffer srcData, long dstAHB);
     
-    @FastNative
     private static native void copyArea2(short srcX, short srcY, short dstX, short dstY, short width, short height, short srcStride, short dstStride, long srcAHB, ByteBuffer dstData);
     
     @CriticalNative
@@ -246,13 +257,12 @@ public class Drawable extends XResource {
     @CriticalNative
     private static native void drawLine(short x0, short y0, short x1, short y1, int color, short lineWidth, short stride, long dstAHB);
     
-    @FastNative
     private native long allocate(int width, int height, int format);
 
-    @FastNative
+    private native void release(long ahb);
+
     public native ByteBuffer lockBuffer(long ahb);
 
-    @FastNative
     public native void unlockBuffer(long ahb);
     private static native void registerNatives();
 }

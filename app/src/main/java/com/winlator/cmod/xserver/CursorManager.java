@@ -38,9 +38,12 @@ public class CursorManager extends XResourceManager {
     }
 
     public void freeCursor(int id) {
-        triggerOnFreeResourceListener(cursors.get(id));
-        triggerOnFreeCursor(cursors.get(id));
+        Cursor cursor = cursors.get(id);
+        if (cursor == null) return;
+        triggerOnFreeResourceListener(cursor);
+        triggerOnFreeCursor(cursor);
         cursors.remove(id);
+        if (cursor.cursorImage != null) cursor.cursorImage.destroy();
     }
 
     private static boolean isEmptyMaskImage(Drawable maskImage) {
@@ -113,6 +116,10 @@ public class CursorManager extends XResourceManager {
 
     public void addOnCursorModificationListener(OnCursorModificationListener listener) {
         listeners.add(listener);
+    }
+
+    public void removeOnCursorModificationListener(OnCursorModificationListener listener) {
+        listeners.remove(listener);
     }
 
     private void triggerOnCreateCursor(Cursor cursor) {

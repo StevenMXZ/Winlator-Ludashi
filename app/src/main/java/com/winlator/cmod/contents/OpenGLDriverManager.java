@@ -19,7 +19,9 @@ public final class OpenGLDriverManager {
     private File root() { return ContentsManager.getContentTypeDir(context, ContentProfile.ContentType.CONTENT_TYPE_FREEDRENO); }
 
     public static boolean isFreedreno(Context context, Uri uri) throws Exception {
-        try (ZipInputStream zip = new ZipInputStream(context.getContentResolver().openInputStream(uri))) {
+        InputStream raw = context.getContentResolver().openInputStream(uri);
+        if (raw == null) throw new IOException("Cannot open driver package");
+        try (ZipInputStream zip = new ZipInputStream(raw)) {
             ZipEntry entry;
             int count = 0;
             while ((entry = zip.getNextEntry()) != null && ++count <= 4096) {
@@ -129,15 +131,22 @@ public final class OpenGLDriverManager {
         return meta;
     }
 
+    private static void alias(File target, File link) throws IOException {
+        if (link.equals(target) || link.exists() || Files.isSymbolicLink(link.toPath())) return;
+        try {
+            Files.createSymbolicLink(link.toPath(), java.nio.file.Paths.get(target.getName()));
+        } catch (IOException | UnsupportedOperationException ignored) {
+            Files.copy(target.toPath(), link.toPath());
+        }
+    }
+
     private static void aliases(File dir, File gl) throws IOException {
         for (String alias : new String[]{"libGL.so", "libGL.so.1", "libGL.so.1.5.0"}) {
-            File file = new File(dir, alias);
-            if (!file.equals(gl) && !file.exists()) Files.copy(gl.toPath(), file.toPath());
+            alias(gl, new File(dir, alias));
         }
         File glapi = new File(dir, "libglapi.so.0.0.0");
         if (glapi.isFile()) for (String alias : new String[]{"libglapi.so", "libglapi.so.0"}) {
-            File file = new File(dir, alias);
-            if (!file.exists()) Files.copy(glapi.toPath(), file.toPath());
+            alias(glapi, new File(dir, alias));
         }
     }
 
@@ -176,60 +185,65 @@ public final class OpenGLDriverManager {
         }
     }
 
-    public synchronized File resolve(String driver, String selected) throws Exception {
-        if ("gladio".equals(driver)) {
-            if(selected!=null&&!selected.isEmpty()&&!BUNDLED.equals(selected))
-                return new GladioPackageManager(context).resolve(selected);
-            JSONObject metadata;
-            try (InputStream input = context.getAssets().open("graphics_driver/gladio/source.json")) {
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                byte[] buffer = new byte[1024];
-                int count;
-                while ((count = input.read(buffer)) != -1) {
-                    if (out.size() + count > 65536) throw new IOException("Gladio metadata too large");
-                    out.write(buffer, 0, count);
+    private static final Object INSTALL_LOCK = new Object();
+
+    public File resolve(String driver, String selected) throws Exception {
+        synchronized (INSTALL_LOCK) {
+            if ("gladio".equals(driver)) {
+                if(selected!=null&&!selected.isEmpty()&&!BUNDLED.equals(selected))
+                    return new GladioPackageManager(context).resolve(selected);
+                JSONObject metadata;
+                try (InputStream input = context.getAssets().open("graphics_driver/gladio/source.json")) {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    byte[] buffer = new byte[1024];
+                    int count;
+                    while ((count = input.read(buffer)) != -1) {
+                        if (out.size() + count > 65536) throw new IOException("Gladio metadata too large");
+                        out.write(buffer, 0, count);
+                    }
+                    metadata = new JSONObject(out.toString("UTF-8"));
                 }
-                metadata = new JSONObject(out.toString("UTF-8"));
+                return GladioDriverInstaller.installBundled(
+                        new File(context.getFilesDir(), "opengl-bundled-v1"),
+                        metadata.getString("sha256"),
+                        () -> context.getAssets().open("graphics_driver/gladio/libGL.so.1"));
             }
-            return GladioDriverInstaller.installBundled(
-                    new File(context.getFilesDir(), "opengl-bundled-v1"),
-                    metadata.getString("sha256"),
-                    () -> context.getAssets().open("graphics_driver/gladio/libGL.so.1"));
-        }
-        if ("freedreno".equals(driver) && selected != null && !selected.isEmpty() && !BUNDLED.equals(selected)) {
-            if (!versions().contains(selected)) throw new IOException("Selected Freedreno version is not installed: " + selected);
-            File dir = new File(root(), selected);
-            File[] gallium = dir.listFiles((parent, name) -> name.startsWith("libgallium") && name.endsWith(".so"));
-            if (!new File(dir, "libGL.so.1").isFile() || !new File(dir, "libGL.so").isFile()
-                    || gallium == null || gallium.length != 1 || !gallium[0].isFile())
-                throw new IOException("Incomplete Freedreno installation");
-            return dir;
-        }
-        File builtins = new File(context.getFilesDir(), "opengl-bundled-v1"); builtins.mkdirs();
-        // Use a versioned extraction directory so an app update cannot reuse
-        // the old bundled Freedreno binaries. Other drivers keep their paths.
-        boolean freedreno = "freedreno".equals(driver);
-        File destination = new File(builtins, freedreno ? "freedreno-dfa64af" : driver);
-        if (new File(destination, "libGL.so.1").isFile()) return destination;
-        File stage = Files.createTempDirectory(builtins.toPath(), ".install-").toFile();
-        try {
-            File libs;
-            if (freedreno) {
-                extractPackage(context.getAssets().open("graphics_driver/opengl_freedreno.zip"), stage);
-                libs = stage;
-            } else {
-                if (!TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, context,
-                        "graphics_driver/opengl_" + driver + ".tzst", stage))
-                    throw new IOException("Cannot install bundled OpenGL driver");
-                libs = new File(stage, "usr/lib");
+            if ("freedreno".equals(driver) && selected != null && !selected.isEmpty() && !BUNDLED.equals(selected)) {
+                if (!versions().contains(selected)) throw new IOException("Selected Freedreno version is not installed: " + selected);
+                File dir = new File(root(), selected);
+                File[] gallium = dir.listFiles((parent, name) -> name.startsWith("libgallium") && name.endsWith(".so"));
+                if (!new File(dir, "libGL.so.1").isFile() || !new File(dir, "libGL.so").isFile()
+                        || gallium == null || gallium.length != 1 || !gallium[0].isFile())
+                    throw new IOException("Incomplete Freedreno installation");
+                return dir;
             }
-            File gl = new File(libs, "libGL.so.1");
-            if (!gl.isFile()) gl = new File(libs, "libGL.so.1.5.0");
-            if (!gl.isFile()) throw new IOException("Bundled libGL missing");
-            aliases(libs, gl);
-            if (destination.exists()) throw new IOException("Incomplete bundled driver installation");
-            if (!libs.renameTo(destination)) throw new IOException("Cannot finalize bundled OpenGL driver");
-            return destination;
-        } finally { FileUtils.delete(stage); }
+            File builtins = new File(context.getFilesDir(), "opengl-bundled-v1"); builtins.mkdirs();
+            // Use a versioned extraction directory so an app update cannot reuse
+            // the old bundled Freedreno binaries. Other drivers keep their paths.
+            boolean freedreno = "freedreno".equals(driver);
+            File destination = new File(builtins, freedreno ? "freedreno-dfa64af" : driver);
+            if (new File(destination, "libGL.so.1").isFile()) return destination;
+            File stage = Files.createTempDirectory(builtins.toPath(), ".install-").toFile();
+            try {
+                File libs;
+                if (freedreno) {
+                    extractPackage(context.getAssets().open("graphics_driver/opengl_freedreno.zip"), stage);
+                    libs = stage;
+                } else {
+                    if (!TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, context,
+                            "graphics_driver/opengl_" + driver + ".tzst", stage))
+                        throw new IOException("Cannot install bundled OpenGL driver");
+                    libs = new File(stage, "usr/lib");
+                }
+                File gl = new File(libs, "libGL.so.1");
+                if (!gl.isFile()) gl = new File(libs, "libGL.so.1.5.0");
+                if (!gl.isFile()) throw new IOException("Bundled libGL missing");
+                aliases(libs, gl);
+                if (destination.exists() && !FileUtils.delete(destination))
+                    throw new IOException("Cannot clear incomplete bundled driver installation");
+                if (!libs.renameTo(destination)) throw new IOException("Cannot finalize bundled OpenGL driver");
+                return destination;
+            } finally { FileUtils.delete(stage); }
+        }
     }
 }

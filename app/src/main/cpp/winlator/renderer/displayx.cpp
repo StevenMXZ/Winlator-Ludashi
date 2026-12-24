@@ -403,6 +403,7 @@ void DisplayX::windowThreadLoop() {
             auto* drawable = request->drawable;
             if (!window || !window->control || !drawable) {
                 if (request->sync_fence >= 0) close(request->sync_fence);
+                if (request->peer && request->clientFd >= 0) complete->requests.push_back(std::move(request));
                 continue;
             }
             if (!window->enabled) {
@@ -422,7 +423,8 @@ void DisplayX::windowThreadLoop() {
                     if (pfnASurfaceTransactionSetHdrMetadataCta8613) pfnASurfaceTransactionSetHdrMetadataCta8613(windowTransaction, window->control, &cta);
                     window->displayXHdr = request->hdr; window->displayXHasHdr = true;
                 }
-                auto* buffer = effectComposer->isSuitableForColorSwap(drawable) ? drawable->composerTexture->dstBuffer : drawable->ahb;
+                auto* buffer = (effectComposer->isSuitableForColorSwap(drawable) && drawable->composerTexture && drawable->composerTexture->dstBuffer)
+                    ? drawable->composerTexture->dstBuffer : drawable->ahb;
                 pfnASurfaceTransactionSetBuffer(windowTransaction, window->control, buffer, request->sync_fence);
                 if (request->clientFd >= 0 && pfnASurfaceTransactionSetEnableBackPressure) {
                     const bool fifo = request->presentMode == VK_PRESENT_MODE_FIFO_KHR;
@@ -442,6 +444,11 @@ void DisplayX::windowThreadLoop() {
     }
     if (performanceHintSession) pfnAPerformanceHintCloseSession(performanceHintSession);
     performanceHintSession = nullptr; performanceHintManager = nullptr;
+    if (cache && cache->vm) {
+        JNIEnv* windowEnv = nullptr;
+        if (cache->vm->GetEnv((void**)&windowEnv, JNI_VERSION_1_6) == JNI_OK)
+            cache->detachEnv(windowEnv);
+    }
 }
 
 void DisplayX::onCompleteCallback(void *context, ASurfaceTransactionStats *) {
@@ -602,59 +609,80 @@ void DisplayX::start() {
 }
 
 void DisplayX::stop() {
-    stopped = true;
+    {
+        auto lock = windowLock.lock();
+        stopped = true;
+        windowLock.notify();
+    }
+    {
+        auto lock = cursorLock.lock();
+        cursorLock.notify();
+    }
     ++frameGeneration;
     const uint64_t value = 1;
     if (stopFd >= 0) write(stopFd, &value, sizeof(value));
-    windowLock.notify(); cursorLock.notify();
     if (windowThread.joinable()) windowThread.join();
     if (cursorThread.joinable()) cursorThread.join();
     if (networkThread.joinable()) networkThread.join();
     if (stopFd >= 0) close(stopFd);
     stopFd = -1;
+    destroyRootCursorControl();
+    destroyRootWindowControl();
     presentRequests.clear();
     while (!windowQueue.empty()) windowQueue.pop();
     while (!cursorQueue.empty()) cursorQueue.pop();
-    pfnASurfaceTransactionDelete(windowTransaction); pfnASurfaceTransactionDelete(cursorTransaction);
+    if (windowTransaction) { pfnASurfaceTransactionDelete(windowTransaction); windowTransaction = nullptr; }
+    if (cursorTransaction) { pfnASurfaceTransactionDelete(cursorTransaction); cursorTransaction = nullptr; }
 }
 
 void DisplayX::pause() {
     auto lock = windowLock.lock();
+    if (stopped) return;
     state = State::PAUSE;
     windowLock.notify();
-    windowLock.wait(lock, [&]{ return state == State::NONE; });
+    windowLock.wait(lock, [&]{ return stopped || state == State::NONE; });
 }
 
 void DisplayX::resume() {
     auto lock = windowLock.lock();
+    if (stopped) return;
     state = State::RESUME;
     windowLock.notify();
-    windowLock.wait(lock, [&]{ return state == State::NONE; });
+    windowLock.wait(lock, [&]{ return stopped || state == State::NONE; });
 }
 
 void DisplayX::createSurface(ANativeWindow *window) {
     auto lock = windowLock.lock();
+    if (stopped) {
+        if (window) ANativeWindow_release(window);
+        return;
+    }
+    if (this->native_window && this->native_window != window) ANativeWindow_release(this->native_window);
     this->native_window = window;
     state = State::CREATE_SURFACE;
     windowLock.notify();
-    windowLock.wait(lock, [&]{ return state == State::NONE; });
+    windowLock.wait(lock, [&]{ return stopped || state == State::NONE; });
 }
 
 void DisplayX::changeSurface(int width, int height) {
     auto lock = windowLock.lock();
+    if (stopped) return;
     this->surfaceWidth = width;
     this->surfaceHeight = height;
     state = State::CHANGE_SURFACE;
     windowLock.notify();
-    windowLock.wait(lock, [&]{ return state == State::NONE; });
+    windowLock.wait(lock, [&]{ return stopped || state == State::NONE; });
 }
 
 void DisplayX::destroySurface() {
     auto lock = windowLock.lock();
+    if (stopped) return;
+    ANativeWindow *oldWindow = this->native_window;
     this->native_window = nullptr;
     state = State::DESTROY_SURFACE;
     windowLock.notify();
-    windowLock.wait(lock, [&]{ return state == State::NONE; });
+    windowLock.wait(lock, [&]{ return stopped || state == State::NONE; });
+    if (oldWindow) ANativeWindow_release(oldWindow);
 }
 
 void DisplayX::queueWindowEvent(std::function<void()> func) {
@@ -716,8 +744,6 @@ void DisplayX::createWindowControlLocked(Window *window) {
     window->control = pfnASurfaceControlCreate(window->parent->control, "displayx");
     if (!window->control) return;
     window->displayXColorSpace = UINT32_MAX; window->displayXHasHdr = false; window->backPressureEnabled = false;
-    if (pfnASurfaceControlAcquire)    
-        pfnASurfaceControlAcquire(window->control);
     
     pfnASurfaceTransactionSetBufferTransparency(windowTransaction, window->control, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
     pfnASurfaceTransactionSetZOrder(windowTransaction, window->control, window->z_order);
@@ -756,7 +782,7 @@ void DisplayX::destroyWindow(int id) {
     auto* window = windowManager->getWindow(id);
     if (!window) return;
     releaseWindowControls(window);
-    windowManager->deleteWindow(window);
+    windowManager->deleteWindow(window, cache ? cache->getEnv() : nullptr);
 }
 
 void DisplayX::mapWindow(Window *window) {
@@ -857,27 +883,25 @@ bool DisplayX::isPerformanceHintAPIAvailable() {
 }
 
 void DisplayX::createRootWindowControl() {
-    int ret;
-    
     auto rootWindow = windowManager->getRootWindow();
-    if (!rootWindow)
+    if (!rootWindow || !this->native_window)
         return;
     
     rootWindow->control = pfnASurfaceControlCreateFromWindow(this->native_window, "displayx");
     if (!rootWindow->control) return;
     pfnASurfaceTransactionSetBufferTransparency(windowTransaction, rootWindow->control, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
-    if (pfnASurfaceControlAcquire)      
-        pfnASurfaceControlAcquire(rootWindow->control);
 }
 
 void DisplayX::destroyRootWindowControl() {
     auto rootWindow = windowManager->getRootWindow();
-    if (!rootWindow || !rootWindow->control)
-        return;
-
-    pfnASurfaceControlRelease(rootWindow->control);
-    rootWindow->control = nullptr;
-    this->native_window = nullptr;
+    if (rootWindow && rootWindow->control) {
+        pfnASurfaceControlRelease(rootWindow->control);
+        rootWindow->control = nullptr;
+    }
+    if (this->native_window) {
+        ANativeWindow_release(this->native_window);
+        this->native_window = nullptr;
+    }
 }
 
 void DisplayX::destroyRootCursorControl() {
@@ -892,31 +916,21 @@ void DisplayX::destroyRootCursorControl() {
 
 void DisplayX::resizeRootWindow() {
     auto rootWindow = windowManager->getRootWindow();
-    if (!rootWindow)
+    if (!rootWindow || !rootWindow->control)
         return;
     
     viewTransformation.update(surfaceWidth, surfaceHeight, rootWindow->width, rootWindow->height);
     
-    ARect src{};
+    ARect src{0, 0, rootWindow->width, rootWindow->height};
     ARect dst{};
     
     if (fullscreen) {
-        src.left = viewTransformation.viewOffsetX;
-        src.top = viewTransformation.viewOffsetY;
-        src.right = viewTransformation.viewOffsetX + viewTransformation.viewWidth;
-        src.bottom = viewTransformation.viewOffsetY + viewTransformation.viewHeight;
-        
         dst.left = 0;
         dst.top = 0;
         dst.right = surfaceWidth;
         dst.bottom = surfaceHeight;
     }
     else {
-        src.left = 0;
-        src.top = 0;
-        src.right = surfaceWidth;
-        src.bottom = surfaceHeight;
-        
         dst.left = viewTransformation.viewOffsetX;
         dst.top = viewTransformation.viewOffsetY;
         dst.right = viewTransformation.viewOffsetX + viewTransformation.viewWidth;
@@ -924,7 +938,8 @@ void DisplayX::resizeRootWindow() {
     }
     
     pfnASurfaceTransactionSetGeometry(windowTransaction, rootWindow->control, src, dst, 0);
-    pfnASurfaceTransactionSetBuffer(windowTransaction, rootWindow->control, rootWindow->drawable->ahb, -1);
+    if (rootWindow->drawable && rootWindow->drawable->ahb)
+        pfnASurfaceTransactionSetBuffer(windowTransaction, rootWindow->control, rootWindow->drawable->ahb, -1);
     pfnASurfaceTransactionSetZOrder(windowTransaction, rootWindow->control, rootWindow->z_order);
 }
 
@@ -964,34 +979,23 @@ void DisplayX::restoreControlState() {
 }
 
 void DisplayX::toggleFullscreen() {
-    auto lock = windowLock.lock();
-
+    // Called from windowQueue on windowThreadLoop with windowLock already held.
     auto rootWindow = windowManager->getRootWindow();
-    if (!rootWindow)
+    if (!rootWindow || !rootWindow->control)
         return;
     
     fullscreen = !fullscreen;
     
-    ARect src{};
+    ARect src{0, 0, rootWindow->width, rootWindow->height};
     ARect dst{};
     
     if (fullscreen) {
-        src.left = viewTransformation.viewOffsetX;
-        src.top = viewTransformation.viewOffsetY;
-        src.right = viewTransformation.viewOffsetX + viewTransformation.viewWidth;
-        src.bottom = viewTransformation.viewOffsetY + viewTransformation.viewHeight;
-        
         dst.left = 0;
         dst.top = 0;
         dst.right = surfaceWidth;
         dst.bottom = surfaceHeight;
     }
     else {
-        src.left = 0;
-        src.top = 0;
-        src.right = surfaceWidth;
-        src.bottom = surfaceHeight;
-        
         dst.left = viewTransformation.viewOffsetX;
         dst.top = viewTransformation.viewOffsetY;
         dst.right = viewTransformation.viewOffsetX + viewTransformation.viewWidth;
@@ -999,8 +1003,6 @@ void DisplayX::toggleFullscreen() {
     }
     
     pfnASurfaceTransactionSetGeometry(windowTransaction, rootWindow->control, src, dst, 0);
-
-    windowLock.notify();
 }
 
 void DisplayX::setPerformanceMode(bool perfMode) {

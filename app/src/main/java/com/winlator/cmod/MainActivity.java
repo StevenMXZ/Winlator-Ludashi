@@ -265,8 +265,7 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
             if (selectedMenuItemId > 0) {
                 menuItemId = selectedMenuItemId;
             } else {
-                List<Shortcut> shortcuts = new ContainerManager(this).loadShortcuts();
-                menuItemId = (shortcuts != null && !shortcuts.isEmpty())
+                menuItemId = new ContainerManager(this).hasAnyShortcut()
                         ? R.id.main_menu_shortcuts
                         : R.id.main_menu_containers;
             }

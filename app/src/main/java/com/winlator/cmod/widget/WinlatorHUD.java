@@ -1782,7 +1782,7 @@ public class WinlatorHUD extends View {
         prefs.edit().putInt("complete_layout", value).apply(); requestRelayout();
     }
     private void snapshotComplete() {
-        if (frameGenerationSource != null && (completeMask & 60) != 0) {
+        if (historyBuffer != null && frameGenerationSource != null && (completeMask & 60) != 0) {
             historyBuffer.clear();
             historyBuffer.putLong(0, 0);
             frameGenerationSource.readFrameHistory(historyBuffer, userEnabled && (completeMask & 60) != 0);

@@ -558,7 +558,8 @@ void NativeScreen::WindowDestroyed(WindowNode& window) {
 bool NativeScreen::FenceTriggered(u32 id) const {
     if (!id) return true;
     auto* r = server.GetResource(id);
-    return r && r->GetType() == ObjectKind::Fence && r->As<NativeFence>()->triggered;
+    if (!r || r->GetType() != ObjectKind::Fence) return true;
+    return r->As<NativeFence>()->triggered;
 }
 u64 NativeScreen::MSC() const {
     auto now = std::chrono::steady_clock::now().time_since_epoch();

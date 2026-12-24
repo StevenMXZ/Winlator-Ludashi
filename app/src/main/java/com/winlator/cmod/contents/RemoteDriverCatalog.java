@@ -90,9 +90,11 @@ public final class RemoteDriverCatalog {
         return result;
     }
 
+    private static final OkHttpClient HTTP = new OkHttpClient();
+
     public static String install(Context context, String url) {
         File archive = new File(context.getCacheDir(), "winz-driver-" + System.nanoTime() + ".zip");
-        try (Response response = new OkHttpClient().newCall(new Request.Builder().url(url).build()).execute()) {
+        try (Response response = HTTP.newCall(new Request.Builder().url(url).build()).execute()) {
             if (!response.isSuccessful() || response.body() == null) return "";
             try (InputStream input = response.body().byteStream(); FileOutputStream output = new FileOutputStream(archive)) {
                 byte[] buffer = new byte[64 * 1024];

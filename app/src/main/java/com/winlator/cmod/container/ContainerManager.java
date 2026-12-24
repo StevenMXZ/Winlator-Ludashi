@@ -197,22 +197,36 @@ public class ContainerManager {
 
         Container dstContainer = new Container(id, this);
         dstContainer.setRootDir(dstDir);
+        String srcJson = FileUtils.readString(srcContainer.getConfigFile());
+        boolean loadedFromJson = false;
+        if (srcJson != null && !srcJson.isEmpty()) {
+            try {
+                JSONObject data = new JSONObject(srcJson);
+                data.put("id", id);
+                dstContainer.loadData(data);
+                loadedFromJson = true;
+            } catch (JSONException e) {
+                Log.w("ContainerManager", "Failed to clone container JSON, falling back to field copy", e);
+            }
+        }
+        if (!loadedFromJson) {
+            dstContainer.setScreenSize(srcContainer.getScreenSize());
+            dstContainer.setEnvVars(srcContainer.getEnvVars());
+            dstContainer.setCPUList(srcContainer.getCPUList());
+            dstContainer.setCPUListWoW64(srcContainer.getCPUListWoW64());
+            dstContainer.setGraphicsDriver(srcContainer.getGraphicsDriver());
+            dstContainer.setDXWrapper(srcContainer.getDXWrapper());
+            dstContainer.setDXWrapperConfig(srcContainer.getDXWrapperConfig());
+            dstContainer.setAudioDriver(srcContainer.getAudioDriver());
+            dstContainer.setWinComponents(srcContainer.getWinComponents());
+            dstContainer.setDrives(srcContainer.getDrives());
+            dstContainer.setShowFPS(srcContainer.isShowFPS());
+            dstContainer.setStartupSelection(srcContainer.getStartupSelection());
+            dstContainer.setBox64Preset(srcContainer.getBox64Preset());
+            dstContainer.setDesktopTheme(srcContainer.getDesktopTheme());
+            dstContainer.setWineVersion(srcContainer.getWineVersion());
+        }
         dstContainer.setName(srcContainer.getName() + " (" + context.getString(R.string._copy) + ")");
-        dstContainer.setScreenSize(srcContainer.getScreenSize());
-        dstContainer.setEnvVars(srcContainer.getEnvVars());
-        dstContainer.setCPUList(srcContainer.getCPUList());
-        dstContainer.setCPUListWoW64(srcContainer.getCPUListWoW64());
-        dstContainer.setGraphicsDriver(srcContainer.getGraphicsDriver());
-        dstContainer.setDXWrapper(srcContainer.getDXWrapper());
-        dstContainer.setDXWrapperConfig(srcContainer.getDXWrapperConfig());
-        dstContainer.setAudioDriver(srcContainer.getAudioDriver());
-        dstContainer.setWinComponents(srcContainer.getWinComponents());
-        dstContainer.setDrives(srcContainer.getDrives());
-        dstContainer.setShowFPS(srcContainer.isShowFPS());
-        dstContainer.setStartupSelection(srcContainer.getStartupSelection());
-        dstContainer.setBox64Preset(srcContainer.getBox64Preset());
-        dstContainer.setDesktopTheme(srcContainer.getDesktopTheme());
-        dstContainer.setWineVersion(srcContainer.getWineVersion());
         dstContainer.saveData();
 
         maxContainerId = Math.max(maxContainerId, id);
@@ -224,26 +238,39 @@ public class ContainerManager {
         if (FileUtils.delete(container.getRootDir())) containers.remove(container);
     }
 
+    public boolean hasAnyShortcut() {
+        for (Container container : containers) {
+            File desktopDir = container.getDesktopDir();
+            if (!desktopDir.isDirectory()) continue;
+            File[] listed = desktopDir.listFiles();
+            if (listed == null) continue;
+            for (File file : listed) {
+                String name = file.getName();
+                if (name.endsWith(".desktop") || name.endsWith(".lnk")) return true;
+            }
+        }
+        return false;
+    }
+
     public ArrayList<Shortcut> loadShortcuts() {
         ArrayList<Shortcut> shortcuts = new ArrayList<>();
         for (Container container : containers) {
             File desktopDir = container.getDesktopDir();
             ArrayList<File> files = new ArrayList<>();
-            if (desktopDir.exists())
-                files.addAll(Arrays.asList(desktopDir.listFiles()));
-            if (files != null) {
-                for (File file : files) {
-                    String fileName = file.getName();
-                    if (fileName.endsWith(".lnk")) {
-                        String filePath = file.getPath();
-                        File desktopFile = new File(filePath.substring(0, filePath.lastIndexOf(".")) + ".desktop");
-                        if (!desktopFile.exists()) {
-                            MSLink.createDesktopFile(file, context);
-                            shortcuts.add(new Shortcut(container, desktopFile));
-                        }
+            File[] listed = desktopDir.exists() ? desktopDir.listFiles() : null;
+            if (listed != null)
+                files.addAll(Arrays.asList(listed));
+            for (File file : files) {
+                String fileName = file.getName();
+                if (fileName.endsWith(".lnk")) {
+                    String filePath = file.getPath();
+                    File desktopFile = new File(filePath.substring(0, filePath.lastIndexOf(".")) + ".desktop");
+                    if (!desktopFile.exists()) {
+                        MSLink.createDesktopFile(file, context);
+                        shortcuts.add(new Shortcut(container, desktopFile));
                     }
-                    else if (fileName.endsWith(".desktop")) shortcuts.add(new Shortcut(container, file));
                 }
+                else if (fileName.endsWith(".desktop")) shortcuts.add(new Shortcut(container, file));
             }
         }
 

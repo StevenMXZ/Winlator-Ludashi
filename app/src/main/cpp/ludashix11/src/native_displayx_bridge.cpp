@@ -212,12 +212,14 @@ struct NativeDisplayXBridge::Impl {
                     frame->completion = [peer, id, index, present, mode = chain.mode] {
                         peer->Complete(id, index, present, mode);
                     };
+                    bool windowMapped = false;
                     {
                         auto lock = server.Lock();
                         auto *resource = server.GetResource(chain.window);
                         if (!resource || resource->GetType() != ObjectKind::WindowNode ||
                             resource->As<WindowNode>()->generation != chain.generation)
                             break;
+                        windowMapped = resource->As<WindowNode>()->IsMapped();
                         chain.latest = frame;
                         server.GetScreen()
                             .UpdateExternal(chain.window, chain.generation, frame);
@@ -225,13 +227,26 @@ struct NativeDisplayXBridge::Impl {
                     // FIFO publishes the next image only after Draw has claimed this one.
                     // Several claimed images can be in flight; completion still waits for presentation.
                     // Mailbox may replace an unsubmitted scene; RAII completion releases the dropped image.
-                    if (chain.mode == 2) {
+                    if (chain.mode == 2 && windowMapped) {
                         std::unique_lock lock(frame->completionMutex);
                         while (!frame->claimed && !frame->acknowledged && !stopped && peer->connected) {
                             frame->completionCv.wait_for(lock, std::chrono::milliseconds(100));
                             pollfd input{peer->fd, POLLIN, 0};
                             if (poll(&input, 1, 0) > 0 && (input.revents & (POLLHUP | POLLERR | POLLNVAL)))
                                 peer->Stop();
+                            if (!frame->claimed && !frame->acknowledged && !stopped && peer->connected) {
+                                lock.unlock();
+                                bool stillMapped = false;
+                                {
+                                    auto srvLock = server.Lock();
+                                    auto *res = server.GetResource(chain.window);
+                                    stillMapped = res && res->GetType() == ObjectKind::WindowNode &&
+                                                  res->As<WindowNode>()->generation == chain.generation &&
+                                                  res->As<WindowNode>()->IsMapped();
+                                }
+                                lock.lock();
+                                if (!stillMapped) break;
+                            }
                         }
                     }
                 } else if (opcode == displayx_wire::Hdr) {

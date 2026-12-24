@@ -230,9 +230,11 @@ public abstract class WindowRequests {
             }
             else {
                 byte[] data = property.data.array();
-                int offset = longOffset * 4;
-                int length = Math.min(data.length - offset, longLength * 4);
-                if (length < 0) throw new BadValue(longOffset);
+                long offsetLong = Integer.toUnsignedLong(longOffset) * 4L;
+                long maxLengthLong = Integer.toUnsignedLong(longLength) * 4L;
+                if (offsetLong > data.length) throw new BadValue(longOffset);
+                int offset = (int)offsetLong;
+                int length = (int)Math.min(data.length - offsetLong, maxLengthLong);
                 bytesAfter = data.length - (offset + length);
 
                 outputStream.writeByte(RESPONSE_CODE_SUCCESS);

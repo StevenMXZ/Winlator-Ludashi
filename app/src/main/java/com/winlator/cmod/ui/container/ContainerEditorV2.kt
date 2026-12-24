@@ -1090,14 +1090,28 @@ private fun LazyListScope.ContainerCategoryV2(
                         graphicsEntries
                     ) { s.selectGraphicsDriver(StringUtils.parseIdentifier(it)) }
                     if (s.graphicsDriver.equals("freedreno", true)) {
+                        val freedrenoLabels by androidx.compose.runtime.produceState<Map<String, String>>(
+                            initialValue = emptyMap(),
+                            key1 = s.freedrenoVersion
+                        ) {
+                            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                com.winlator.cmod.contents.OpenGLDriverManager(context).versionLabels(s.freedrenoVersion)
+                            }
+                        }
                         SettingsDivider()
-                        SettingMappedChoice("Freedreno OpenGL", s.freedrenoVersion,
-                            com.winlator.cmod.contents.OpenGLDriverManager(context).versionLabels(s.freedrenoVersion)) { s.freedrenoVersion = it }
+                        SettingMappedChoice("Freedreno OpenGL", s.freedrenoVersion, freedrenoLabels) { s.freedrenoVersion = it }
                     }
                     if (s.graphicsDriver.equals("gladio", true)) {
+                        val gladioLabels by androidx.compose.runtime.produceState<Map<String, String>>(
+                            initialValue = emptyMap(),
+                            key1 = s.gladioVersion
+                        ) {
+                            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                com.winlator.cmod.contents.GladioPackageManager(context).versionLabels(s.gladioVersion)
+                            }
+                        }
                         SettingsDivider()
-                        SettingMappedChoice("Gladio", s.gladioVersion,
-                            com.winlator.cmod.contents.GladioPackageManager(context).versionLabels(s.gladioVersion)) { s.gladioVersion = it }
+                        SettingMappedChoice("Gladio", s.gladioVersion, gladioLabels) { s.gladioVersion = it }
                     }
                     catalog?.let { c ->
                         SettingsDivider()

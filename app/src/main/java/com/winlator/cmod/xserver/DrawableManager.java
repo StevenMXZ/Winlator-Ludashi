@@ -66,6 +66,7 @@ public class DrawableManager extends XResourceManager implements XResourceManage
 
         drawable.setOnDrawListener(null);
         drawables.remove(id);
+        drawable.destroy();
     }
 
 

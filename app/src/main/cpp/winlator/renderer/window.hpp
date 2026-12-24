@@ -130,7 +130,7 @@ class WindowManager {
         void disableAllDescendants(Window *window);
         Window *getWindow(int id);
         void addWindow(int id, std::unique_ptr<struct Window> window);
-        void deleteWindow(Window *window);
+        void deleteWindow(Window *window, JNIEnv *env = nullptr);
         Window* getRootWindow();
         void setRootWindow(Window *window); 
         void reparentWindow(Window *window, Window *parent);

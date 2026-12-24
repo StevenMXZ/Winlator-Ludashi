@@ -57,9 +57,9 @@ Window* WindowManager::getWindow(int id) {
     return it->second.get();
 }
 
-void WindowManager::deleteWindow(Window *window) {
+void WindowManager::deleteWindow(Window *window, JNIEnv *env) {
     for (auto childCopy = window->children; auto& child : childCopy)
-        deleteWindow(child);
+        deleteWindow(child, env);
         
     auto parent = window->parent;
     
@@ -68,6 +68,21 @@ void WindowManager::deleteWindow(Window *window) {
             parent->children.end(), window), parent->children.end());
         if (window->isSurface() && parent->surface == window)
             parent->surface = nullptr;
+    }
+
+    if (env) {
+        if (window->attributes) { env->DeleteGlobalRef(window->attributes); window->attributes = nullptr; }
+        if (window->windowObj) { env->DeleteGlobalRef(window->windowObj); window->windowObj = nullptr; }
+        if (window->drawable && window->drawable->drawableObj) {
+            env->DeleteGlobalRef(window->drawable->drawableObj);
+            window->drawable->drawableObj = nullptr;
+        }
+        for (auto& entry : window->directContents) {
+            if (entry.second && entry.second->drawableObj) {
+                env->DeleteGlobalRef(entry.second->drawableObj);
+                entry.second->drawableObj = nullptr;
+            }
+        }
     }
     
     {

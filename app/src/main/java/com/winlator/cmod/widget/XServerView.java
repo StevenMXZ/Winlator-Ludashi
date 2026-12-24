@@ -94,6 +94,11 @@ public class XServerView extends XServerRendererView implements SurfaceHolder.Ca
     public void onDestroy() {
         if (destroyed) return;
         destroyed = true;
+        if (xServer != null) {
+            xServer.windowManager.removeOnWindowModificationListener(this);
+            xServer.pointer.removeOnPointerMotionListener(this);
+            xServer.cursorManager.removeOnCursorModificationListener(this);
+        }
         nativeStop();
     }
     
@@ -297,13 +302,9 @@ public class XServerView extends XServerRendererView implements SurfaceHolder.Ca
         registerNatives();
     }
     
-    @FastNative
     public native void nativeCreateSurface(Surface surface);
-    @FastNative
     public native void nativeDestroySurface();
-    @FastNative
     public native void nativeInit(Context context, XServer xserver);
-    @FastNative
     public native void nativeChangeSurface(int width, int height);
     @FastNative
     public native void nativeCreateWindow(Window window, int parentId);
@@ -345,11 +346,8 @@ public class XServerView extends XServerRendererView implements SurfaceHolder.Ca
     public static native void nativeUpdateWindowContent(int id);
     @FastNative
     public native void nativeReparentWindow(int id, int parentId, short x, short y);
-    @FastNative
     public native void nativePause();
-    @FastNative
     public native void nativeResume();
-    @FastNative
     public native void nativeStop();
     @FastNative
     public native void nativeAddDirectContent(int windowId, Drawable drawable);

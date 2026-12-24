@@ -61,7 +61,13 @@ public final class GladioDriverInstaller {
         try {
             Files.copy(source.toPath(), stage.resolve("libGL.so.1"));
             Files.createSymbolicLink(stage.resolve("libGL.so"), Paths.get("libGL.so.1"));
-            if (destination.exists()) throw new IOException("Incomplete Gladio installation");
+            if (destination.exists()) {
+                try (var walk = Files.walk(destination.toPath())) {
+                    List<Path> entries = new ArrayList<>();
+                    walk.sorted(Comparator.reverseOrder()).forEach(entries::add);
+                    for (Path entry : entries) Files.deleteIfExists(entry);
+                }
+            }
             Files.move(stage, destination.toPath());
             return destination;
         } finally {

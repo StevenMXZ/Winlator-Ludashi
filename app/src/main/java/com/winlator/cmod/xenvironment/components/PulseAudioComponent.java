@@ -65,13 +65,35 @@ public class PulseAudioComponent extends EnvironmentComponent {
         return new File(directory, "pulseaudio").canExecute();
     }
 
+    private static String appStamp(Context context) {
+        try {
+            android.content.pm.PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            long versionCode = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P
+                    ? info.getLongVersionCode()
+                    : info.versionCode;
+            return versionCode + ":" + info.lastUpdateTime;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     static void install(Context context, File directory) {
         try {
+            File marker = new File(directory, MARKER);
+            File stampFile = new File(directory, ".app_stamp");
+            String currentStamp = appStamp(context);
+            if (currentStamp != null && runtimeReady(directory) && marker.isFile() && stampFile.isFile()) {
+                String savedStamp = FileUtils.readString(stampFile);
+                if (currentStamp.equals(savedStamp != null ? savedStamp.trim() : null)) return;
+            }
+
             byte[] digest = ByteBuffer.allocate(64)
                     .put(Sha256Util.calculate(context, ASSET))
                     .put(Sha256Util.calculate(context, CPP_ASSET)).array();
-            File marker = new File(directory, MARKER);
-            if (runtimeReady(directory) && Sha256Util.matches(marker, digest)) return;
+            if (runtimeReady(directory) && Sha256Util.matches(marker, digest)) {
+                if (currentStamp != null) FileUtils.writeString(stampFile, currentStamp);
+                return;
+            }
 
             // Isolate the new runtime from the old GN PulseAudio 13 libraries.
             FileUtils.delete(directory);
@@ -89,6 +111,7 @@ public class PulseAudioComponent extends EnvironmentComponent {
             FileUtils.chmod(cpp, 0771);
             if (!runtimeReady(directory)) throw new IOException("Incomplete PulseAudio runtime");
             Sha256Util.write(marker, digest);
+            if (currentStamp != null) FileUtils.writeString(stampFile, currentStamp);
         } catch (IOException error) {
             throw new IllegalStateException("Unable to install PulseAudio 17", error);
         }

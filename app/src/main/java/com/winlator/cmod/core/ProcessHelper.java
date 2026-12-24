@@ -14,6 +14,8 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public abstract class ProcessHelper {
@@ -83,8 +85,8 @@ public abstract class ProcessHelper {
     public static int exec(String command, String[] envp, File workingDir, Callback<Integer> terminationCallback) {
         Log.d("ProcessHelper", "cmd: " + command);
 
-        // Store env vars for future use
-        EnvironmentManager.setEnvVars(envp);
+        // Store env vars for future use and capture a local snapshot for this process
+        Map<String, String> envSnapshot = EnvironmentManager.setEnvVars(envp);
 
         int pid = -1;
         try {
@@ -94,7 +96,7 @@ public abstract class ProcessHelper {
             Log.d("ProcessHelper", "Starting process...");
             ProcessBuilder pb = new ProcessBuilder(splitCommand);
             pb.directory(workingDir);
-            pb.environment().putAll(EnvironmentManager.getEnvVars());
+            pb.environment().putAll(envSnapshot);
             if (debugCallbacks.isEmpty()) {
                 File null_file = new File("/dev/null");
                 pb.redirectError(null_file);
@@ -125,7 +127,8 @@ public abstract class ProcessHelper {
     }
 
     private static void createDebugThread(final InputStream inputStream) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        executor.execute(() -> {
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
@@ -141,10 +144,12 @@ public abstract class ProcessHelper {
                 Log.e("ProcessHelper", "Error in debug thread", e);
             }
         });
+        executor.shutdown();
     }
 
     private static void createWaitForThread(java.lang.Process process, final Callback<Integer> terminationCallback) {
-        Executors.newSingleThreadExecutor().execute(new Runnable() {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        executor.execute(new Runnable() {
             @Override
             public void run() {
                 try {
@@ -156,6 +161,7 @@ public abstract class ProcessHelper {
                 }
             }
         });
+        executor.shutdown();
     }
 
     public static void removeAllDebugCallbacks() {
@@ -277,9 +283,8 @@ public abstract class ProcessHelper {
 
         for (int index = 0; index < allPids.length; index++){
             String data = "";
-            try {
-                FileInputStream fr = new FileInputStream(proc + "/" + allPids[index] + "/stat");
-                BufferedReader br = new BufferedReader(new InputStreamReader(fr));
+            try (FileInputStream fr = new FileInputStream(proc + "/" + allPids[index] + "/stat");
+                 BufferedReader br = new BufferedReader(new InputStreamReader(fr))) {
                 data = br.readLine();
             }
             catch (IOException e) {}

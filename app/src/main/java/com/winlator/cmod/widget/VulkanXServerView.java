@@ -249,7 +249,7 @@ public class VulkanXServerView extends XServerRendererView implements SurfaceHol
             }
             synchronized (lock) {
                 if (nativeHandle != 0) {
-                    nativeSetVerboseLog(nativeHandle, true);
+                    nativeSetVerboseLog(nativeHandle, false);
                     nativeDumpRendererInfo(nativeHandle);
                 }
             }
@@ -288,11 +288,18 @@ public class VulkanXServerView extends XServerRendererView implements SurfaceHol
         initComplete = false;
         frameGenerationStateListener = null;
         effectiveFrameGenEnabled = false;
+        if (xServer != null) {
+            xServer.windowManager.removeOnWindowModificationListener(this);
+            xServer.pointer.removeOnPointerMotionListener(this);
+        }
         if (initExecutor != null) {
             initExecutor.shutdownNow();
             try { initExecutor.awaitTermination(3, TimeUnit.SECONDS); }
             catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
             initExecutor = null;
+        }
+        if (eventExecutor != null && !eventExecutor.isShutdown()) {
+            eventExecutor.shutdownNow();
         }
         compositeRedirectedWindows.clear();
         synchronized (lock) {
@@ -303,7 +310,11 @@ public class VulkanXServerView extends XServerRendererView implements SurfaceHol
         }
     }
 
-    public void queueEvent(Runnable r) { eventExecutor.execute(r); }
+    public void queueEvent(Runnable r) {
+        if (eventExecutor != null && !eventExecutor.isShutdown()) {
+            eventExecutor.execute(r);
+        }
+    }
     @Override
     public void onPause()  {}
     @Override
@@ -873,8 +884,10 @@ public class VulkanXServerView extends XServerRendererView implements SurfaceHol
     public int getSurfaceHeight() { return surfaceHeight; }
     public void requestRender() {}
 
-    @Override public synchronized void readFrameHistory(java.nio.ByteBuffer buffer, boolean enabled) {
-        if (nativeHandle != 0) nativeReadFrameHistory(nativeHandle, buffer, enabled);
+    @Override public void readFrameHistory(java.nio.ByteBuffer buffer, boolean enabled) {
+        synchronized (lock) {
+            if (nativeHandle != 0) nativeReadFrameHistory(nativeHandle, buffer, enabled);
+        }
     }
     private native void nativeReadFrameHistory(long handle, java.nio.ByteBuffer buffer, boolean enabled);
 }

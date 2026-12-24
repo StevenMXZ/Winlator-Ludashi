@@ -21,46 +21,65 @@ void EGLRenderer::requestRenderer() {
 
 void EGLRenderer::createSurface(ANativeWindow *window) {
     auto lock = renderLock.lock();
+    if (stopped) {
+        if (window) ANativeWindow_release(window);
+        return;
+    }
+    if (this->window && this->window != window) ANativeWindow_release(this->window);
     this->window = window;
     state = State::CREATE_SURFACE;
     renderLock.notify();
-    renderLock.wait(lock, [&]{ return state == State::NONE; });
+    renderLock.wait(lock, [&]{ return stopped || state == State::NONE; });
 }
 
 void EGLRenderer::destroySurface() {
     auto lock = renderLock.lock();
+    if (stopped) return;
+    ANativeWindow *oldWindow = this->window;
     this->window = nullptr;
     state = State::DESTROY_SURFACE;
     renderLock.notify();
-    renderLock.wait(lock, [&]{ return state == State::NONE; });
+    renderLock.wait(lock, [&]{ return stopped || state == State::NONE; });
+    if (oldWindow) ANativeWindow_release(oldWindow);
 }
 
 void EGLRenderer::changeSurface(int width, int height) {
     auto lock = renderLock.lock();
+    if (stopped) return;
     this->surfaceWidth = width;
     this->surfaceHeight = height;
     state = State::CHANGE_SURFACE;
     renderLock.notify();
-    renderLock.wait(lock, [&]{ return state == State::NONE; });
+    renderLock.wait(lock, [&]{ return stopped || state == State::NONE; });
 }
 
 void EGLRenderer::stop() {
-    stopped = true;
-    renderLock.notify();
+    {
+        auto lock = renderLock.lock();
+        stopped = true;
+        renderLock.notify();
+    }
+    if (renderingThread.joinable()) renderingThread.join();
+    if (this->window) {
+        ANativeWindow_release(this->window);
+        this->window = nullptr;
+    }
 }
 
 void EGLRenderer::pause() {
     auto lock = renderLock.lock();
+    if (stopped) return;
     state = State::PAUSE;
     renderLock.notify();
-    renderLock.wait(lock, [&]{ return state == State::NONE; });
+    renderLock.wait(lock, [&]{ return stopped || state == State::NONE; });
 }
 
 void EGLRenderer::resume() {
     auto lock = renderLock.lock();
+    if (stopped) return;
     state = State::RESUME;
     renderLock.notify();
-    renderLock.wait(lock, [&]{ return state == State::NONE; });
+    renderLock.wait(lock, [&]{ return stopped || state == State::NONE; });
 }
 
 void EGLRenderer::renderingThreadLoop() {
@@ -89,11 +108,17 @@ void EGLRenderer::renderingThreadLoop() {
             } 
         });
         
-        State currState = state;
-        state = State::NONE;
-        
         if (stopped) {
             printf("Stopping renderingThread");
+            renderLock.notify();
+            lock.unlock();
+            if (display != EGL_NO_DISPLAY) {
+                eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+                if (surface != EGL_NO_SURFACE) destroyEGLSurface();
+                if (context != EGL_NO_CONTEXT) destroyEGLContext();
+            }
+            delete drawableShader;
+            drawableShader = nullptr;
             cache->detachEnv(env);
             return;
         }
@@ -104,7 +129,10 @@ void EGLRenderer::renderingThreadLoop() {
             lock.unlock();
             func();
             continue;
-        }    
+        }
+
+        State currState = state;
+        state = State::NONE;
         
         if (currState == State::PAUSE) {
             printf("Received state PAUSE");
@@ -175,10 +203,10 @@ void EGLRenderer::renderingThreadLoop() {
         
         if (sizeChanged) {
             printf("Redrawing screen after surface changed");
+            requestRender = false;
             EGLBoolean ret = drawFrame();
             if (ret == EGL_FALSE) {
                 printf("Failed to redraw screen");
-                requestRender = false;
                 int error = eglGetError();
                 if (error == EGL_BAD_SURFACE) badSurface = true;
                 else if (error == EGL_CONTEXT_LOST) badContext = true;
@@ -284,8 +312,12 @@ void EGLRenderer::renderWindows() {
 
 void EGLRenderer::renderCursor() {
     jobject pointWindowObj = env->CallObjectMethod(xServer->inputDeviceManager, cache->getPointWindow);
-    jint id = env->GetIntField(pointWindowObj, cache->windowID);
-    auto pointWindow = windowManager->getWindow(id);
+    Window *pointWindow = nullptr;
+    if (pointWindowObj != nullptr) {
+        jint id = env->GetIntField(pointWindowObj, cache->windowID);
+        env->DeleteLocalRef(pointWindowObj);
+        pointWindow = windowManager->getWindow(id);
+    }
     auto cursor = (pointWindow != nullptr) ? pointWindow->cursor : nullptr;
     int x = std::clamp(cursorManager->pointer.posX, 0, windowManager->getRootWindow()->width - 1);
     int y = std::clamp(cursorManager->pointer.posY, 0, windowManager->getRootWindow()->height - 1);
@@ -317,7 +349,7 @@ void EGLRenderer::renderDrawable(Drawable *drawable, int x, int y, bool isWindow
         drawable->glTexture->sizeChanged = false;
     }
         
-    if (drawable->glTexture->isDirty) {
+    if (drawable->glTexture && drawable->glTexture->isDirty) {
         updateTextureDrawable(drawable->glTexture.get(), drawable->width, drawable->height, drawable->data);
         drawable->glTexture->isDirty = false;
     }    

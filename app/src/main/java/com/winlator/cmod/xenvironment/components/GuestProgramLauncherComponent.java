@@ -406,8 +406,14 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
 
         try {
             if (fakeinputSrc.exists()) {
-                FileUtils.copy(fakeinputSrc, fakeinputDest);
-                Log.d("GuestLauncher", "Copied libfakeinput.so to imagefs");
+                boolean needsCopy = !fakeinputDest.isFile()
+                        || fakeinputDest.length() != fakeinputSrc.length()
+                        || fakeinputDest.lastModified() != fakeinputSrc.lastModified();
+                if (needsCopy) {
+                    FileUtils.copy(fakeinputSrc, fakeinputDest);
+                    fakeinputDest.setLastModified(fakeinputSrc.lastModified());
+                    Log.d("GuestLauncher", "Copied libfakeinput.so to imagefs");
+                }
             } else {
                 Log.e("GuestLauncher", "libfakeinput.so NOT FOUND in APK: " + fakeinputSrc.getAbsolutePath());
             }
@@ -447,9 +453,6 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
         execEnvVars.put("FAKE_EVDEV_DIR", devInputDir.getAbsolutePath());
         execEnvVars.put("FAKE_EVDEV_VIBRATION", "1");
 
-        Log.d("GuestLauncher", "Final LD_PRELOAD: " + ld_preload);
-        execEnvVars.put("LD_PRELOAD", ld_preload);
-
         if (this.envVars.has("MANGOHUD")) {
             this.envVars.remove("MANGOHUD");
         }
@@ -459,8 +462,23 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
         }
         
         if (this.envVars != null) {
+            String customPreload = this.envVars.get("LD_PRELOAD");
             execEnvVars.putAll(this.envVars);
+            if (customPreload != null && !customPreload.isEmpty()) {
+                String mergedPreload = ld_preload;
+                for (String entry : customPreload.split(":")) {
+                    if (entry.isEmpty()) continue;
+                    if (!mergedPreload.contains(entry)) {
+                        if (!mergedPreload.isEmpty()) mergedPreload += ":";
+                        mergedPreload += entry;
+                    }
+                }
+                ld_preload = mergedPreload;
+            }
         }
+
+        Log.d("GuestLauncher", "Final LD_PRELOAD: " + ld_preload);
+        execEnvVars.put("LD_PRELOAD", ld_preload);
 
         // Evaluate on every launch, even when the component DLL cache is unchanged.
         if (container != null) {
@@ -494,7 +512,7 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
         else {
             if (wineInfo.isArm64EC()) {
                 command = winePath + "/" + guestExecutable;
-                if (emulator.toLowerCase().equals("fexcore"))
+                if (emulator != null && emulator.toLowerCase().equals("fexcore"))
                     execEnvVars.put("HODLL", "libwow64fex.dll");
                 else
                     execEnvVars.put("HODLL", "wowbox64.dll");
@@ -541,7 +559,21 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
         final String displayXLayer = "VK_LAYER_DISPLAYX_display_x";
         String enabledLayers = execEnvVars.get("VK_INSTANCE_LAYERS");
         if (useDisplayX && trueDisplayX) {
-            execEnvVars.put("VK_INSTANCE_LAYERS", displayXLayer);
+            StringBuilder layers = new StringBuilder();
+            boolean hasDisplayX = false;
+            if (enabledLayers != null && !enabledLayers.isEmpty()) {
+                for (String layer : enabledLayers.split(":")) {
+                    if (layer.isEmpty()) continue;
+                    if (layer.equals(displayXLayer)) hasDisplayX = true;
+                    if (layers.length() > 0) layers.append(':');
+                    layers.append(layer);
+                }
+            }
+            if (!hasDisplayX) {
+                if (layers.length() > 0) layers.append(':');
+                layers.append(displayXLayer);
+            }
+            execEnvVars.put("VK_INSTANCE_LAYERS", layers.toString());
             String range = shortcut != null ? shortcut.getDisplayXDynamicRange() : container.getDisplayXDynamicRange();
             if ("hdr".equals(range)) execEnvVars.put("DXVK_HDR", "1");
         } else {

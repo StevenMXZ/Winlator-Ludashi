@@ -228,13 +228,20 @@ public abstract class TarCompressorUtils {
     }
 
     private static boolean extract(Type type, InputStream source, File destination, OnExtractFileListener onExtractFileListener) {
-        if (source == null) return false;
+        if (source == null || destination == null) return false;
         try (InputStream inStream = getCompressorInputStream(type, source);
-             ArchiveInputStream tar = new TarArchiveInputStream(inStream)) {
+             BufferedInputStream bufferedIn = new BufferedInputStream(inStream, StreamUtils.BUFFER_SIZE);
+             ArchiveInputStream tar = new TarArchiveInputStream(bufferedIn)) {
+            String canonicalDest = destination.getCanonicalPath();
+            String canonicalPrefix = canonicalDest.endsWith(File.separator) ? canonicalDest : canonicalDest + File.separator;
             TarArchiveEntry entry;
             while ((entry = (TarArchiveEntry)tar.getNextEntry()) != null) {
                 if (!tar.canReadEntryData(entry)) continue;
                 File file = new File(destination, entry.getName());
+                String canonicalFile = file.getCanonicalPath();
+                if (!canonicalFile.equals(canonicalDest) && !canonicalFile.startsWith(canonicalPrefix)) {
+                    throw new IOException("Blocked tar entry outside destination: " + entry.getName());
+                }
 
                 if (onExtractFileListener != null) {
                     file = onExtractFileListener.onExtractFile(file, entry.getSize());
@@ -245,6 +252,8 @@ public abstract class TarCompressorUtils {
                     if (!file.isDirectory()) file.mkdirs();
                 }
                 else {
+                    File parent = file.getParentFile();
+                    if (parent != null && !parent.exists()) parent.mkdirs();
                     if (entry.isSymbolicLink()) {
                         FileUtils.symlink(entry.getLinkName(), file.getAbsolutePath());
                     }
@@ -255,7 +264,9 @@ public abstract class TarCompressorUtils {
                     }
                 }
 
-                FileUtils.chmod(file, 0771);
+                if (!entry.isSymbolicLink()) {
+                    FileUtils.chmod(file, 0771);
+                }
             }
             return true;
         }

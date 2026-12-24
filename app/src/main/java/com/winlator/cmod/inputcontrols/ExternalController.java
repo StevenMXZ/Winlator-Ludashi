@@ -191,10 +191,14 @@ public class ExternalController {
     private void processTriggerButton(MotionEvent event) {
         float l = event.getAxisValue(MotionEvent.AXIS_LTRIGGER) == 0f ? event.getAxisValue(MotionEvent.AXIS_BRAKE) : event.getAxisValue(MotionEvent.AXIS_LTRIGGER);
         float r = event.getAxisValue(MotionEvent.AXIS_RTRIGGER) == 0f ? event.getAxisValue(MotionEvent.AXIS_GAS) : event.getAxisValue(MotionEvent.AXIS_RTRIGGER);
-        state.triggerL = l;
-        state.triggerR = r;
-        state.setPressed(IDX_BUTTON_L2, l == 1.0f);
-        state.setPressed(IDX_BUTTON_R2, r == 1.0f);
+        if (l > 0f || !triggerLPressedViaButton) {
+            state.triggerL = l;
+            state.setPressed(IDX_BUTTON_L2, l == 1.0f);
+        }
+        if (r > 0f || !triggerRPressedViaButton) {
+            state.triggerR = r;
+            state.setPressed(IDX_BUTTON_R2, r == 1.0f);
+        }
     }
 
     public boolean isXboxController() {
@@ -362,14 +366,32 @@ public class ExternalController {
     }
 
 
+    private static boolean hasAnalogTriggerAxis(InputDevice device, int primaryAxis, int fallbackAxis) {
+        if (device == null) return false;
+        InputDevice.MotionRange primary = device.getMotionRange(primaryAxis);
+        if (primary != null && primary.getRange() > 0f) return true;
+        InputDevice.MotionRange fallback = device.getMotionRange(fallbackAxis);
+        return fallback != null && fallback.getRange() > 0f;
+    }
+
     public boolean updateStateFromKeyEvent(KeyEvent event) {
         boolean pressed = event.getAction() == KeyEvent.ACTION_DOWN;
         int keyCode = event.getKeyCode();
         int buttonIdx = getButtonIdxByKeyCode(keyCode);
         if (buttonIdx != -1) {
             if (buttonIdx == IDX_BUTTON_L2) {
+                if (!hasAnalogTriggerAxis(event.getDevice(), MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_BRAKE)) {
+                    triggerLPressedViaButton = pressed;
+                    state.triggerL = pressed ? 1.0f : 0f;
+                    state.setPressed(IDX_BUTTON_L2, pressed);
+                }
                 return true;
             } else if (buttonIdx == IDX_BUTTON_R2) {
+                if (!hasAnalogTriggerAxis(event.getDevice(), MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_GAS)) {
+                    triggerRPressedViaButton = pressed;
+                    state.triggerR = pressed ? 1.0f : 0f;
+                    state.setPressed(IDX_BUTTON_R2, pressed);
+                }
                 return true;
             } else
                 state.setPressed(buttonIdx, pressed);
@@ -545,6 +567,7 @@ public class ExternalController {
         }
 
         InputDevice device = event.getDevice();
+        if (device == null) return 0.0f;
         InputDevice.MotionRange range = device.getMotionRange(axis, event.getSource());
         if (range == null) return 0.0f;
 

@@ -44,5 +44,22 @@ struct Drawable {
     void *data;
     jobject drawableObj;
     AHardwareBuffer *ahb;
+    bool ownsAhb{false};
     int sync_fence;
+
+    void setAHB(AHardwareBuffer *newAhb) {
+        if (newAhb == ahb && ownsAhb) return;
+        if (newAhb) AHardwareBuffer_acquire(newAhb);
+        if (ownsAhb && ahb) AHardwareBuffer_release(ahb);
+        ahb = newAhb;
+        ownsAhb = (newAhb != nullptr);
+    }
+
+    ~Drawable() {
+        if (ownsAhb && ahb) {
+            AHardwareBuffer_release(ahb);
+            ahb = nullptr;
+            ownsAhb = false;
+        }
+    }
 };

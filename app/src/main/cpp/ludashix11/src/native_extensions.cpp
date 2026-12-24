@@ -147,8 +147,10 @@ void ClientSession::ProcPresent() {
             if (existing->As<Subscription>()->window != r->window) throw BadMatchError();
             existing->As<Subscription>()->mask = r->eventMask;
             screen.Subscribe(std::static_pointer_cast<Subscription>(ShareResource(r->eid)));
+            if (r->eventMask == 0) RemoveResource(r->eid);
             return;
         }
+        if (r->eventMask == 0) return;
         CheckResourceID(r->eid);
         auto sub = std::make_shared<Subscription>(r->eid, this, r->window, r->eventMask);
         AddResource(sub); screen.Subscribe(std::move(sub)); return;
@@ -209,8 +211,10 @@ void ClientSession::ProcSync() {
         RequireExactRequest<xSyncTriggerFenceReq>();
         u32 id = GetRequestData<xSyncTriggerFenceReq>()->fid;
         auto* f = get(id);
-        if (req->data == X_SyncDestroyFence) RemoveResource(id);
-        else if (req->data == X_SyncQueryFence) {
+        if (req->data == X_SyncDestroyFence) {
+            RemoveResource(id);
+            server.GetScreen().FenceSignaled();
+        } else if (req->data == X_SyncQueryFence) {
             xSyncQueryFenceReply reply{}; reply.type = X_Reply; reply.sequenceNumber = sequence;
             reply.triggered = f->triggered; WriteImmediately(&reply, sizeof(reply));
         } else {

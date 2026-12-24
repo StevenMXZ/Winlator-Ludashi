@@ -764,7 +764,11 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
         if (xServer.screenInfo.height > xServer.screenInfo.width) {
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
-            configChangedCallback = runnable;
+            if (getResources().getConfiguration().orientation != android.content.res.Configuration.ORIENTATION_PORTRAIT) {
+                configChangedCallback = runnable;
+            } else {
+                runnable.run();
+            }
         } else
             runnable.run();
     }
@@ -982,7 +986,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
         savePlaytimeData();
         handler.removeCallbacks(savePlaytimeRunnable);
 
-        if (launchCancelled) {
+        if (launchCancelled || environment == null) {
             new Thread(() -> {
                 synchronized (startupLock) { }
                 runOnUiThread(this::finishExitAfterSteam);
@@ -1073,7 +1077,9 @@ public class XServerDisplayActivity extends AppCompatActivity {
             winlatorLogcatLogger = null;
         }
         if (taskManagerSidebar != null) taskManagerSidebar.stop();
-        if (ownsPrefixLease && environment == null && container != null) {
+        if (winHandler != null) winHandler.stop();
+        if (wineRequestHandler != null) wineRequestHandler.stop();
+        if (ownsPrefixLease && container != null) {
             com.winlator.cmod.core.ContainerSessionGate.stop(container.id);
             ownsPrefixLease = false;
         }
@@ -1132,6 +1138,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        if (touchpadView == null) return;
 
         if (hasFocus && cursorLock) {
             touchpadView.requestPointerCapture();
@@ -1572,7 +1579,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
         boolean shouldStretch = false;
 
-        if (shortcut != null && shortcutFullscreenStretched != null) {
+        if (shortcut != null && shortcutFullscreenStretched != null && !shortcutFullscreenStretched.isEmpty()) {
 
             shouldStretch = shortcutFullscreenStretched.equals("1");
         } else if (container != null && container.isFullscreenStretched()) {
@@ -2382,7 +2389,9 @@ public class XServerDisplayActivity extends AppCompatActivity {
         Spinner fps = findViewById(R.id.SPNativeFPS);
         SeekBar sharpness = findViewById(R.id.SBSharpness);
         if (enabled == null || upscaler == null || postFx == null || sharpness == null) return;
-        int filter = enabled.isChecked() ? Math.max(0, upscaler.getSelectedItemPosition()) + 2 : 0;
+        int existingFilter = shortcut != null ? shortcut.getRendererFilterMode() : container.getRendererFilterMode();
+        int baseFilter = existingFilter <= 1 ? existingFilter : 0;
+        int filter = enabled.isChecked() ? Math.max(0, upscaler.getSelectedItemPosition()) + 2 : baseFilter;
         if (shortcut != null) shortcut.setRendererFilterMode(filter);
         else container.setRendererFilterMode(filter);
         String[][] values = {

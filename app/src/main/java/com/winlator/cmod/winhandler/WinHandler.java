@@ -30,18 +30,21 @@ import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
+import java.nio.BufferOverflowException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.Iterator;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 public class WinHandler {
@@ -68,13 +71,18 @@ public class WinHandler {
 
     private static final int MAX_CONTROLLERS = 4;
     private static final int OSC_DEVICE_ID = -1;
+    private final Object slotLock = new Object();
     private FakeInputWriter[] writers = new FakeInputWriter[MAX_CONTROLLERS];
-    private Map<Integer, Integer> deviceToSlot = new HashMap<>();
-    private Set<Integer> usedSlots = new HashSet<>();
+    private final Map<Integer, Integer> deviceToSlot = new ConcurrentHashMap<>();
+    private final Set<Integer> usedSlots = ConcurrentHashMap.newKeySet();
     private String fakeInputBasePath;
     private LocalServerSocket vibrationServer;
     private volatile boolean vibrationRunning = false;
     private boolean[] vibrationEnabledSlots = new boolean[MAX_CONTROLLERS];
+    private ExecutorService sendExecutor;
+    private ExecutorService receiveExecutor;
+    private ExecutorService vibrationExecutor;
+    private ScheduledExecutorService scheduledExecutor;
 
     private boolean xinputDisabled;
     private boolean xinputDisabledInitialized = false;
@@ -83,6 +91,7 @@ public class WinHandler {
 
     private final InputManager inputManager;
     private final InputManager.InputDeviceListener inputDeviceListener;
+    private boolean inputDeviceListenerRegistered = false;
 
     public WinHandler(XServerDisplayActivity activity) {
         this.activity = activity;
@@ -101,7 +110,10 @@ public class WinHandler {
             public void onInputDeviceChanged(int deviceId) {
             }
         };
-        inputManager.registerInputDeviceListener(inputDeviceListener, null);
+        if (inputManager != null) {
+            inputManager.registerInputDeviceListener(inputDeviceListener, null);
+            inputDeviceListenerRegistered = true;
+        }
 
         preferences = PreferenceManager.getDefaultSharedPreferences(activity.getBaseContext());
 
@@ -112,6 +124,8 @@ public class WinHandler {
 
     private boolean sendPacket(int port) {
         try {
+            if (socket == null || socket.isClosed())
+                return false;
             int size = sendData.position();
             if (size == 0)
                 return false;
@@ -163,12 +177,18 @@ public class WinHandler {
             byte[] parametersBytes = parameters.getBytes();
 
             sendData.rewind();
-            sendData.put(RequestCodes.EXEC);
-            sendData.putInt(filenameBytes.length + parametersBytes.length + 8);
-            sendData.putInt(filenameBytes.length);
-            sendData.putInt(parametersBytes.length);
-            sendData.put(filenameBytes);
-            sendData.put(parametersBytes);
+            try {
+                sendData.put(RequestCodes.EXEC);
+                sendData.putInt(filenameBytes.length + parametersBytes.length + 8);
+                sendData.putInt(filenameBytes.length);
+                sendData.putInt(parametersBytes.length);
+                sendData.put(filenameBytes);
+                sendData.put(parametersBytes);
+            } catch (BufferOverflowException e) {
+                Log.w("WinHandler", "exec payload exceeds UDP buffer: " + filename);
+                sendData.rewind();
+                return;
+            }
             sendPacket(CLIENT_PORT);
         });
     }
@@ -176,10 +196,16 @@ public class WinHandler {
     public void killProcess(final String processName) {
         addAction(() -> {
             sendData.rewind();
-            sendData.put(RequestCodes.KILL_PROCESS);
-            byte[] bytes = processName.getBytes();
-            sendData.putInt(bytes.length);
-            sendData.put(bytes);
+            try {
+                sendData.put(RequestCodes.KILL_PROCESS);
+                byte[] bytes = processName.getBytes();
+                sendData.putInt(bytes.length);
+                sendData.put(bytes);
+            } catch (BufferOverflowException e) {
+                Log.w("WinHandler", "killProcess payload exceeds UDP buffer: " + processName);
+                sendData.rewind();
+                return;
+            }
             sendPacket(CLIENT_PORT);
         });
     }
@@ -200,12 +226,18 @@ public class WinHandler {
         addAction(() -> {
             byte[] bytes = processName.getBytes();
             sendData.rewind();
-            sendData.put(RequestCodes.SET_PROCESS_AFFINITY);
-            sendData.putInt(9 + bytes.length);
-            sendData.putInt(0);
-            sendData.putInt(affinityMask);
-            sendData.put((byte) bytes.length);
-            sendData.put(bytes);
+            try {
+                sendData.put(RequestCodes.SET_PROCESS_AFFINITY);
+                sendData.putInt(9 + bytes.length);
+                sendData.putInt(0);
+                sendData.putInt(affinityMask);
+                sendData.put((byte) bytes.length);
+                sendData.put(bytes);
+            } catch (BufferOverflowException e) {
+                Log.w("WinHandler", "setProcessAffinity payload exceeds UDP buffer: " + processName);
+                sendData.rewind();
+                return;
+            }
             sendPacket(CLIENT_PORT);
         });
     }
@@ -291,14 +323,25 @@ public class WinHandler {
     }
 
     private void startSendThread() {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        sendExecutor = Executors.newSingleThreadExecutor();
+        sendExecutor.execute(() -> {
             while (running) {
                 synchronized (actions) {
-                    while (initReceived && !actions.isEmpty())
-                        actions.poll().run();
+                    while (initReceived && !actions.isEmpty()) {
+                        Runnable action = actions.poll();
+                        if (action != null) {
+                            try {
+                                action.run();
+                            } catch (RuntimeException e) {
+                                Log.e("WinHandler", "Send action failed", e);
+                            }
+                        }
+                    }
                     try {
                         actions.wait();
                     } catch (InterruptedException e) {
+                        if (!running)
+                            break;
                     }
                 }
             }
@@ -315,7 +358,24 @@ public class WinHandler {
         }
 
         synchronized (actions) {
-            actions.notify();
+            actions.notifyAll();
+        }
+
+        if (sendExecutor != null) {
+            sendExecutor.shutdownNow();
+            sendExecutor = null;
+        }
+        if (receiveExecutor != null) {
+            receiveExecutor.shutdownNow();
+            receiveExecutor = null;
+        }
+        if (vibrationExecutor != null) {
+            vibrationExecutor.shutdownNow();
+            vibrationExecutor = null;
+        }
+        if (scheduledExecutor != null) {
+            scheduledExecutor.shutdownNow();
+            scheduledExecutor = null;
         }
     }
 
@@ -324,7 +384,8 @@ public class WinHandler {
             return;
         vibrationRunning = true;
 
-        Executors.newSingleThreadExecutor().execute(() -> {
+        vibrationExecutor = Executors.newSingleThreadExecutor();
+        vibrationExecutor.execute(() -> {
             try {
                 vibrationServer = new LocalServerSocket("winlator_vibration");
                 Log.d("WinHandler", "Vibration listener started on abstract socket: winlator_vibration");
@@ -342,9 +403,13 @@ public class WinHandler {
                             int slot = (buf[6] & 0xFF) | ((buf[7] & 0xFF) << 8);
                             triggerVibration(strong, weak, durationMs, slot);
                         }
-                        client.close();
                     } catch (IOException e) {
                         Log.e("WinHandler", "Vibration client error: " + e.getMessage());
+                    } finally {
+                        try {
+                            client.close();
+                        } catch (IOException ignored) {
+                        }
                     }
                 }
             } catch (IOException e) {
@@ -523,14 +588,19 @@ public void setVibrationEnabledForSlot(int slot, boolean enabled) {
                 // currentController = null; // No longer needed
                 // Maybe clear all controllers or reset mapping?
                 // For now, doing nothing is safest as mapping is sticky.
+                break;
             }
             case RequestCodes.CURSOR_POS_FEEDBACK: {
                 short x = receiveData.getShort();
                 short y = receiveData.getShort();
                 XServer xServer = activity.getXServer();
-                xServer.pointer.setX(x);
-                xServer.pointer.setY(y);
-                activity.getXServerView().onPointerMove(x, y);
+                if (xServer != null && xServer.pointer != null) {
+                    xServer.pointer.setX(x);
+                    xServer.pointer.setY(y);
+                }
+                if (activity.getXServerView() != null) {
+                    activity.getXServerView().onPointerMove(x, y);
+                }
                 break;
             }
             default: {
@@ -552,7 +622,8 @@ public void setVibrationEnabledForSlot(int slot, boolean enabled) {
 
         running = true;
         startSendThread();
-        Executors.newSingleThreadExecutor().execute(() -> {
+        receiveExecutor = Executors.newSingleThreadExecutor();
+        receiveExecutor.execute(() -> {
             try {
                 socket = new DatagramSocket(null);
                 socket.setReuseAddress(true);
@@ -584,9 +655,9 @@ public void setVibrationEnabledForSlot(int slot, boolean enabled) {
                 && activity.getInputControlsView().isShowTouchscreenControls();
 
         if (useVirtualGamepad) {
-            int slot = assignSlot(OSC_DEVICE_ID);
-            if (slot >= 0 && writers[slot] != null) {
-                writers[slot].writeGamepadState(gamepadState);
+            FakeInputWriter writer = getOrAssignWriter(OSC_DEVICE_ID);
+            if (writer != null) {
+                writer.writeGamepadState(gamepadState);
             }
         } else {
             releaseSlot(OSC_DEVICE_ID);
@@ -602,21 +673,28 @@ public void setVibrationEnabledForSlot(int slot, boolean enabled) {
         if (profile != null) {
             ExternalController profileController = profile.getController(controller.getDeviceId());
             if (profileController != null && profileController.getControllerBindingCount() > 0) {
-                int slot = assignSlot(controller.getDeviceId());
-                if (slot >= 0 && writers[slot] != null) {
-                    writers[slot].writeGamepadState(controller.remappedState);
+                FakeInputWriter writer = getOrAssignWriter(controller.getDeviceId());
+                if (writer != null) {
+                    writer.writeGamepadState(controller.remappedState);
                 }
                 return;
             }
         }
 
-        int slot = assignSlot(controller.getDeviceId());
-        if (slot >= 0 && writers[slot] != null) {
-            writers[slot].writeGamepadState(controller.state);
+        FakeInputWriter writer = getOrAssignWriter(controller.getDeviceId());
+        if (writer != null) {
+            writer.writeGamepadState(controller.state);
         }
     }
 
-    private int assignSlot(int deviceId) {
+    private FakeInputWriter getOrAssignWriter(int deviceId) {
+        synchronized (slotLock) {
+            int slot = assignSlotLocked(deviceId);
+            return slot >= 0 ? writers[slot] : null;
+        }
+    }
+
+    private int assignSlotLocked(int deviceId) {
         Integer existing = deviceToSlot.get(deviceId);
         if (existing != null)
             return existing;
@@ -638,16 +716,18 @@ public void setVibrationEnabledForSlot(int slot, boolean enabled) {
     }
 
     private void releaseSlot(int deviceId) {
-        Integer slot = deviceToSlot.remove(deviceId);
-        if (slot != null) {
-            if (fallbackSlot == slot) fallbackSlot = -1;
-            if (writers[slot] != null) {
-                writers[slot].destroy();
-                writers[slot] = null;
+        synchronized (slotLock) {
+            Integer slot = deviceToSlot.remove(deviceId);
+            if (slot != null) {
+                if (fallbackSlot == slot) fallbackSlot = -1;
+                if (writers[slot] != null) {
+                    writers[slot].destroy();
+                    writers[slot] = null;
+                }
+                usedSlots.remove(slot);
+                controllers.remove(deviceId);
+                Log.d("WinHandler", "Device " + deviceId + " disconnected (or OSC disabled). Slot released: " + slot);
             }
-            usedSlots.remove(slot);
-            controllers.remove(deviceId);
-            Log.d("WinHandler", "Device " + deviceId + " disconnected (or OSC disabled). Slot released: " + slot);
         }
     }
 
@@ -666,19 +746,22 @@ public void setVibrationEnabledForSlot(int slot, boolean enabled) {
     }
 
     public void closeFakeInputWriter() {
-        if (inputManager != null && inputDeviceListener != null) {
-            inputManager.unregisterInputDeviceListener(inputDeviceListener);
-        }
-        for (int i = 0; i < MAX_CONTROLLERS; i++) {
-            if (writers[i] != null) {
-                writers[i].destroy();
-                writers[i] = null;
+        synchronized (slotLock) {
+            if (inputManager != null && inputDeviceListener != null && inputDeviceListenerRegistered) {
+                inputManager.unregisterInputDeviceListener(inputDeviceListener);
+                inputDeviceListenerRegistered = false;
             }
+            for (int i = 0; i < MAX_CONTROLLERS; i++) {
+                if (writers[i] != null) {
+                    writers[i].destroy();
+                    writers[i] = null;
+                }
+            }
+            deviceToSlot.clear();
+            usedSlots.clear();
+            controllers.clear();
+            fallbackSlot = -1;
         }
-        deviceToSlot.clear();
-        usedSlots.clear();
-        controllers.clear();
-        fallbackSlot = -1;
 
         vibrationRunning = false;
         if (vibrationServer != null) {
@@ -691,14 +774,16 @@ public void setVibrationEnabledForSlot(int slot, boolean enabled) {
     }
 
     private ExternalController getController(int deviceId) {
-        if (controllers.containsKey(deviceId)) {
-            return controllers.get(deviceId);
+        synchronized (slotLock) {
+            if (controllers.containsKey(deviceId)) {
+                return controllers.get(deviceId);
+            }
+            ExternalController controller = ExternalController.getController(deviceId);
+            if (controller != null) {
+                controllers.put(deviceId, controller);
+            }
+            return controller;
         }
-        ExternalController controller = ExternalController.getController(deviceId);
-        if (controller != null) {
-            controllers.put(deviceId, controller);
-        }
-        return controller;
     }
 
     public boolean onGenericMotionEvent(MotionEvent event) {
@@ -745,7 +830,14 @@ public void setVibrationEnabledForSlot(int slot, boolean enabled) {
         if (command == null || command.trim().isEmpty() || delaySeconds < 0)
             return;
 
-        Executors.newSingleThreadScheduledExecutor().schedule(() -> exec(command), delaySeconds, TimeUnit.SECONDS);
+        synchronized (actions) {
+            if (!running)
+                return;
+            if (scheduledExecutor == null || scheduledExecutor.isShutdown()) {
+                scheduledExecutor = Executors.newSingleThreadScheduledExecutor();
+            }
+            scheduledExecutor.schedule(() -> exec(command), delaySeconds, TimeUnit.SECONDS);
+        }
     }
 
 }

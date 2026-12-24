@@ -225,7 +225,10 @@ private fun GameDetailScreen(title: String, subtitle: String, artworkPath: Strin
 @Composable
 private fun Artwork(artwork: Bitmap?, modifier: Modifier) {
     Box(modifier.clipToBounds().background(MaterialTheme.colorScheme.background)) {
-        if (artwork != null) Image(artwork.asImageBitmap(), null, Modifier.fillMaxSize().kenBurns(), contentScale = ContentScale.Crop)
+        if (artwork != null) {
+            val imageBitmap = remember(artwork) { artwork.asImageBitmap() }
+            Image(imageBitmap, null, Modifier.fillMaxSize().kenBurns(), contentScale = ContentScale.Crop)
+        }
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(.22f), Color.Transparent, Color.Black.copy(.88f)))))
     }
 }

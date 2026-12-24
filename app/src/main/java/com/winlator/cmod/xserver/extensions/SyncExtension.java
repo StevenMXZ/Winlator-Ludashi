@@ -101,6 +101,7 @@ public class SyncExtension implements Extension, XResourceManager.OnResourceLife
             fence.triggered = true;
             pending = fence.pendingPresents;
             fence.pendingPresents = null;
+            fences.notifyAll();
         }
         // A producer can signal on the same X connection. Never wait inside Present
         // or invoke callbacks while holding the fence lock.
@@ -152,30 +153,35 @@ public class SyncExtension implements Extension, XResourceManager.OnResourceLife
             int id = inputStream.readInt();
             if (fences.indexOfKey(id) < 0) throw new BadFence(id);
             fences.delete(id);
+            fences.notifyAll();
         }
     }
 
     private void awaitFence(XClient client, XInputStream inputStream, XOutputStream outputStream) throws IOException, XRequestError {
+        int length = client.getRemainingRequestLength();
+        int[] ids = new int[length / 4];
+        int i = 0;
+
+        while (length >= 4) {
+            ids[i++] = inputStream.readInt();
+            length -= 4;
+        }
+        if (ids.length == 0) return;
+
         synchronized (fences) {
-            int length = client.getRemainingRequestLength();
-            int[] ids = new int[length / 4];
-            int i = 0;
-
-            while (length != 0) {
-                ids[i++] = inputStream.readInt();
-                length -= 4;
-            }
-
-            boolean anyTriggered = false;
-            do {
+            while (true) {
                 for (int id : ids) {
                     if (fences.indexOfKey(id) < 0) throw new BadFence(id);
                     SyncFence fence = fences.get(id);
-                    anyTriggered = fence.triggered;
-                    if (anyTriggered) break;
+                    if (fence.triggered) return;
+                }
+                try {
+                    fences.wait();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
                 }
             }
-            while (!anyTriggered);
         }
     }
     
@@ -183,9 +189,14 @@ public class SyncExtension implements Extension, XResourceManager.OnResourceLife
     public void onFreeResource(XResource resource) {
         if (!(resource instanceof Pixmap) && !(resource instanceof Window)) return;
         synchronized (fences) {
+            boolean removed = false;
             for (int i = fences.size() - 1; i >= 0; i--) {
-                if (fences.valueAt(i).drawableId == resource.id) fences.removeAt(i);
+                if (fences.valueAt(i).drawableId == resource.id) {
+                    fences.removeAt(i);
+                    removed = true;
+                }
             }
+            if (removed) fences.notifyAll();
         }
     }
 

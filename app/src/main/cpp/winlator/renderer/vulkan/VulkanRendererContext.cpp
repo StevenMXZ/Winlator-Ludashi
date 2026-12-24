@@ -124,15 +124,17 @@ void VulkanRendererContext::closePipelineCache() {
 #endif
 
 VulkanRendererContext::~VulkanRendererContext() {
-    isRunning = false; dirtyCV.notify_all();
+    {
+        std::lock_guard<std::mutex> dlk(dirtyMutex);
+        isRunning = false;
+    }
+    dirtyCV.notify_all();
     if (renderThread.joinable()) renderThread.join();
     std::lock_guard<std::mutex> lk(renderMutex);
     vk_.DeviceWaitIdle(device);
     for (auto& [id, wt] : texMap) destroyWinTex(wt);
     texMap.clear();
-#ifdef LUDASHI_NATIVE_X11
     cleanupAllAHBCache();
-#endif
 
     for (auto& retired : deleteQueue) destroyTexNow(retired);
     deleteQueue.clear();
@@ -175,6 +177,7 @@ VulkanRendererContext::~VulkanRendererContext() {
         if (destroyMessenger) destroyMessenger(instance, validationMessenger, nullptr);
     }
     vk_.DestroyInstance(instance, nullptr);
+    if (window) { ANativeWindow_release(window); window = nullptr; }
     vkd_unload();
     if (adrenotoolsHandle) { dlclose(adrenotoolsHandle); adrenotoolsHandle = nullptr; }
 }
@@ -928,21 +931,24 @@ void VulkanRendererContext::createPostFXPipeline() {
 }
 
 void VulkanRendererContext::setPostFXMode(int mode) {
-    RLOG("setPostFXMode: %d -> %d", postFXMode, mode);
-    if (postFXMode == mode) return;
-    postFXMode = mode;
-    if (mode > 0) {
-        if (filterMode != 2 && filterMode != 3 && postfxPipeline == VK_NULL_HANDLE)
-            createPostFXPipeline();
-    } else {
-        if (filterMode != 5 && postfxPipeline != VK_NULL_HANDLE) {
-            vk_.DeviceWaitIdle(device);
+    {
+        std::lock_guard<std::mutex> lk(renderMutex);
+        RLOG("setPostFXMode: %d -> %d", postFXMode, mode);
+        if (postFXMode == mode) return;
+        postFXMode = mode;
+        if (mode > 0) {
+            if (filterMode != 2 && filterMode != 3 && postfxPipeline == VK_NULL_HANDLE)
+                createPostFXPipeline();
+        } else {
+            if (filterMode != 5 && postfxPipeline != VK_NULL_HANDLE) {
+                vk_.DeviceWaitIdle(device);
 #ifdef LUDASHI_NATIVE_X11
-            ++nativeTextureEpoch; // A recreated pipeline may reuse the same handle.
+                ++nativeTextureEpoch; // A recreated pipeline may reuse the same handle.
 #endif
-            vk_.DestroyPipeline(device, postfxPipeline, nullptr);
-            postfxPipeline = VK_NULL_HANDLE;
-            RLOG("setPostFXMode: postfxPipeline destruído");
+                vk_.DestroyPipeline(device, postfxPipeline, nullptr);
+                postfxPipeline = VK_NULL_HANDLE;
+                RLOG("setPostFXMode: postfxPipeline destruído");
+            }
         }
     }
     requestRender();
@@ -2792,53 +2798,59 @@ void VulkanRendererContext::dumpRendererInfo() {
 }
 
 void VulkanRendererContext::setFilterMode(int mode) {
-    auto modeName=[](int m){ return m==1?"NEAREST":m==2?"SGSR":m==3?"FSR1":"LINEAR"; };
-    RLOG("setFilterMode: %d -> %d (%s->%s)", filterMode, mode, modeName(filterMode), modeName(mode));
-    if (filterMode==mode) { RLOG("setFilterMode: already set, skipping"); return; }
+    {
+        std::lock_guard<std::mutex> lk(renderMutex);
+        auto modeName=[](int m){ return m==1?"NEAREST":m==2?"SGSR":m==3?"FSR1":"LINEAR"; };
+        RLOG("setFilterMode: %d -> %d (%s->%s)", filterMode, mode, modeName(filterMode), modeName(mode));
+        if (filterMode==mode) { RLOG("setFilterMode: already set, skipping"); return; }
 #ifdef LUDASHI_NATIVE_X11
-    const bool changeSampler = (filterMode == 1) != (mode == 1);
+        const bool changeSampler = (filterMode == 1) != (mode == 1);
 #endif
-    filterMode=mode;
-    if (mode == 2 && sgsrPipeline == VK_NULL_HANDLE) createSgsrPipeline();
-    if (mode == 3 && fsr1Pipeline == VK_NULL_HANDLE) createFsr1Pipeline();
-    if (mode == 6) createLsrPipelines();
-    if (mode == 5 && postfxPipeline == VK_NULL_HANDLE) createPostFXPipeline();
+        filterMode=mode;
+        if (mode == 2 && sgsrPipeline == VK_NULL_HANDLE) createSgsrPipeline();
+        if (mode == 3 && fsr1Pipeline == VK_NULL_HANDLE) createFsr1Pipeline();
+        if (mode == 6) createLsrPipelines();
+        if (mode == 5 && postfxPipeline == VK_NULL_HANDLE) createPostFXPipeline();
 #ifdef LUDASHI_NATIVE_X11
-    // All filters except nearest share the same linear sampler. The native
-    // worker already selected a frame and the filter mode is in its command key.
-    if (!changeSampler && sampler != VK_NULL_HANDLE) {
+        // All filters except nearest share the same linear sampler. The native
+        // worker already selected a frame and the filter mode is in its command key.
+        if (!changeSampler && sampler != VK_NULL_HANDLE) {
+            ++nativeTextureEpoch;
+            return;
+        }
+#endif
+        vk_.DeviceWaitIdle(device);
+#ifdef LUDASHI_NATIVE_X11
+        // Updating a descriptor without UPDATE_AFTER_BIND invalidates recordings
+        // that used it, even after their submissions have finished.
         ++nativeTextureEpoch;
-        return;
+#endif
+        if (sampler!=VK_NULL_HANDLE){vk_.DestroySampler(device,sampler,nullptr);sampler=VK_NULL_HANDLE;}
+        createSampler();
+        auto updateDS=[&](VkDescriptorSet ds, VkImageView view){
+            if(ds==VK_NULL_HANDLE||view==VK_NULL_HANDLE) return;
+            VkDescriptorImageInfo dii{}; dii.imageLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            dii.imageView=view; dii.sampler=sampler;
+            VkWriteDescriptorSet wr{}; wr.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            wr.dstSet=ds; wr.dstBinding=0; wr.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            wr.descriptorCount=1; wr.pImageInfo=&dii;
+            vk_.UpdateDescriptorSets(device,1,&wr,0,nullptr);
+        };
+        for (auto& [id,wt]:texMap) updateDS(wt.ds, wt.view);
+        for (auto& [ahb,wt]:ahbImportCache) updateDS(wt.ds, wt.view);
+        if (cursorDS!=VK_NULL_HANDLE&&cursorView!=VK_NULL_HANDLE) updateDS(cursorDS, cursorView);
     }
-#endif
-    vk_.DeviceWaitIdle(device);
-#ifdef LUDASHI_NATIVE_X11
-    // Updating a descriptor without UPDATE_AFTER_BIND invalidates recordings
-    // that used it, even after their submissions have finished.
-    ++nativeTextureEpoch;
-#endif
-    if (sampler!=VK_NULL_HANDLE){vk_.DestroySampler(device,sampler,nullptr);sampler=VK_NULL_HANDLE;}
-    createSampler();
-    auto updateDS=[&](VkDescriptorSet ds, VkImageView view){
-        if(ds==VK_NULL_HANDLE||view==VK_NULL_HANDLE) return;
-        VkDescriptorImageInfo dii{}; dii.imageLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        dii.imageView=view; dii.sampler=sampler;
-        VkWriteDescriptorSet wr{}; wr.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        wr.dstSet=ds; wr.dstBinding=0; wr.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        wr.descriptorCount=1; wr.pImageInfo=&dii;
-        vk_.UpdateDescriptorSets(device,1,&wr,0,nullptr);
-    };
-    for (auto& [id,wt]:texMap) updateDS(wt.ds, wt.view);
-    for (auto& [ahb,wt]:ahbImportCache) updateDS(wt.ds, wt.view);
-    if (cursorDS!=VK_NULL_HANDLE&&cursorView!=VK_NULL_HANDLE) updateDS(cursorDS, cursorView);
     requestRender();
 }
 
 void VulkanRendererContext::setStretchMode(int mode) {
-    RLOG("setStretchMode: %d -> %d", stretchMode, mode);
-    if (stretchMode == mode) return;
-    stretchMode = mode;
-    if (mode == 1 && stretchPipeline == VK_NULL_HANDLE) createStretchPipeline();
+    {
+        std::lock_guard<std::mutex> lk(renderMutex);
+        RLOG("setStretchMode: %d -> %d", stretchMode, mode);
+        if (stretchMode == mode) return;
+        stretchMode = mode;
+        if (mode == 1 && stretchPipeline == VK_NULL_HANDLE) createStretchPipeline();
+    }
     requestRender();
 }
 
@@ -2849,13 +2861,20 @@ void VulkanRendererContext::setSwapRB(bool enabled) {
 }
 
 void VulkanRendererContext::setPresentMode(VkPresentModeKHR mode) {
-    bool supported = false;
-    for (auto pm : availablePresentModes) if (pm == mode) { supported = true; break; }
-    VkPresentModeKHR target = supported ? mode : VK_PRESENT_MODE_FIFO_KHR;
-    RLOG("setPresentMode: requested=%d supported=%d -> applying=%d",(int)mode,(int)supported,(int)target);
-    if (requestedPresentMode==target) { RLOG("setPresentMode: already set, skipping"); return; }
-    requestedPresentMode=target;
-    fbResized.store(true); dirtyCV.notify_one();
+    {
+        std::lock_guard<std::mutex> lk(renderMutex);
+        bool supported = false;
+        for (auto pm : availablePresentModes) if (pm == mode) { supported = true; break; }
+        VkPresentModeKHR target = supported ? mode : VK_PRESENT_MODE_FIFO_KHR;
+        RLOG("setPresentMode: requested=%d supported=%d -> applying=%d",(int)mode,(int)supported,(int)target);
+        if (requestedPresentMode==target) { RLOG("setPresentMode: already set, skipping"); return; }
+        requestedPresentMode=target;
+    }
+    {
+        std::lock_guard<std::mutex> dlk(dirtyMutex);
+        fbResized.store(true);
+    }
+    dirtyCV.notify_one();
 }
 
 void VulkanRendererContext::configureFrameGeneration(bool enabled, const char* cachePath,

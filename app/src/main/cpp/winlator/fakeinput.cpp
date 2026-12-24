@@ -87,6 +87,7 @@ namespace Logger {
 	}
 }
 
+static std::mutex ff_mutex;
 static std::unordered_map<int, struct ff_effect> ff_effects;
 static int next_ff_id = 0;
 
@@ -115,7 +116,7 @@ void send_vibration(int strong, int weak, uint16_t duration_ms, uint16_t slot) {
   data[1] = (uint16_t)weak;
   data[2] = duration_ms;
   data[3] = slot;
-  send(sock, data, sizeof(data), 0);
+  send(sock, data, sizeof(data), MSG_NOSIGNAL);
   syscall(SYS_close, sock);
 }
 
@@ -132,7 +133,8 @@ __attribute__((visibility("hidden")))
 char *from_real_to_fake_path(const char *pathname) {
 	const char *event = strrchr(pathname, '/') + 1;
 	char *fake_path;
-	asprintf(&fake_path, "%s/%s", hook_dir, event);
+	if (asprintf(&fake_path, "%s/%s", hook_dir, event) < 0)
+		return nullptr;
 	return fake_path;
 }
 
@@ -169,10 +171,14 @@ EXPORT int open(const char *pathname, int flags, ...) {
 	if (!my_open)
     	*(void **)&my_open = dlsym(RTLD_NEXT, "open");
 
+	char *allocated = nullptr;
 	if (pathname) {
 		if (strstr(pathname, "/dev/input/event")) {
-		    pathname = from_real_to_fake_path(pathname);
-		    isFromInput = true;
+		    allocated = from_real_to_fake_path(pathname);
+		    if (allocated) {
+		        pathname = allocated;
+		        isFromInput = true;
+		    }
 		}
 		else if (!strcmp(pathname, "/dev/input")) {
 			pathname = hook_dir;
@@ -187,7 +193,7 @@ EXPORT int open(const char *pathname, int flags, ...) {
 	if (isFromInput) {
 		Logger::log("Adding controller, fd %d event %s\n", fd, get_event(pathname));
 		controller_add(fd, get_event(pathname));
-        free((void*)pathname);
+        free(allocated);
     }
 	    
 	return fd;
@@ -214,10 +220,14 @@ EXPORT int openat(int dirfd, const char *pathname, int flags, ...) {
     if (!my_openat)
     	*(void **)&my_openat = dlsym(RTLD_NEXT, "openat");
     
+    char *allocated = nullptr;
     if (pathname) {
         if (strstr(pathname, "/dev/input/event")) {
-            pathname = from_real_to_fake_path(pathname);
-            isFromInput = true;
+            allocated = from_real_to_fake_path(pathname);
+            if (allocated) {
+                pathname = allocated;
+                isFromInput = true;
+            }
         }
         else if (!strcmp(pathname, "/dev/input")) {                                    
             pathname = hook_dir;             
@@ -232,7 +242,7 @@ EXPORT int openat(int dirfd, const char *pathname, int flags, ...) {
     if (isFromInput) {
         Logger::log("Adding controller, fd %d event %s\n", fd, get_event(pathname));
         controller_add(fd, get_event(pathname));
-        free((void*)pathname);
+        free(allocated);
     }
 
     return fd;
@@ -242,14 +252,16 @@ EXPORT int stat(const char *pathname, struct stat *statbuf) {
 	if (!my_stat)
 		*(void **)&my_stat = dlsym(RTLD_NEXT, "stat");
 
-     const char *event = nullptr;
-     int event_number = -1;
+    char *allocated = nullptr;
+    int event_number = -1;
 
 	if (pathname) {
 		if (strstr(pathname, "/dev/input/event")) {
-		    pathname = from_real_to_fake_path(pathname);
-		    event = get_event(pathname);
-		    event_number = get_event_number(event);
+		    allocated = from_real_to_fake_path(pathname);
+		    if (allocated) {
+		        pathname = allocated;
+		        event_number = get_event_number(get_event(pathname));
+		    }
 		}
 		else if (!strcmp(pathname, "/dev/input")) {                                    
 		    pathname = hook_dir;             
@@ -257,8 +269,9 @@ EXPORT int stat(const char *pathname, struct stat *statbuf) {
 	}
 
 	int ret = my_stat(pathname, statbuf);
+    free(allocated);
     
-    if (event && event_number >= 0) {
+    if (ret == 0 && statbuf && event_number >= 0) {
 		statbuf->st_rdev = makedev(1, event_number);
 	}
 
@@ -271,9 +284,11 @@ EXPORT int fstat(int fd, struct stat *buf) {
 
     int ret = my_fstat(fd, buf);
 
-    auto controller = controller_event(fd);
-    if (controller != nullptr) {
-        buf->st_rdev = makedev(1, get_event_number(controller->c_str()));
+    if (ret == 0 && buf) {
+        auto controller = controller_event(fd);
+        if (controller != nullptr) {
+            buf->st_rdev = makedev(1, get_event_number(controller->c_str()));
+        }
     }
 
     return ret;
@@ -296,16 +311,20 @@ EXPORT int inotify_add_watch(int fd, const char *pathname, uint32_t mask) {
 	if (!my_inotify_add_watch)
 		*(void **)&my_inotify_add_watch = dlsym(RTLD_NEXT, "inotify_add_watch");
 
+    char *allocated = nullptr;
     if (pathname) {
         if (strstr(pathname, "/dev/input/event")) {
-            pathname = from_real_to_fake_path(pathname);
+            allocated = from_real_to_fake_path(pathname);
+            if (allocated) pathname = allocated;
         }
         else if (!strcmp(pathname, "/dev/input")) {
             pathname = hook_dir;
     	}
     }
 
-    return my_inotify_add_watch(fd, pathname, mask);
+    int ret = my_inotify_add_watch(fd, pathname, mask);
+    free(allocated);
+    return ret;
 }
 
 EXPORT int ioctl(int fd, int op, ...) {
@@ -323,14 +342,21 @@ EXPORT int ioctl(int fd, int op, ...) {
 
 	int type = (op >> 8 & 0xFF);
 	int number = (op >> 0 & 0xFF);
+	size_t arg_size = _IOC_SIZE(op);
 	const char *event = controller->c_str();
 	int event_number = get_event_number(event);
+
+	auto copy_out = [&](const void *src, size_t src_size) -> int {
+		if (!argp) return -1;
+		size_t n = std::min(src_size, arg_size);
+		if (n > 0) memcpy(argp, src, n);
+		return 0;
+	};
 
     if (type == 0x45 && number == 0x1) {
         Logger::log("Hooking ioctl EVIOCGVERSION for event %s\n", event);
         int version = 65536;
-        memcpy(argp, (void *)&version, sizeof(int));
-        return 0;
+        return copy_out(&version, sizeof(version));
     }
     else if (type == 0x45 && number == 0x2) {
         Logger::log("Hooking ioctl EVIOCGID for event %s\n", event);
@@ -340,17 +366,18 @@ EXPORT int ioctl(int fd, int op, ...) {
         id.vendor = 0x1234 + event_number;
         id.product = 0x5678 + event_number;
         id.version = 0x0110;
-        memcpy(argp, (void *)&id, sizeof(id));
-        return 0;
+        return copy_out(&id, sizeof(id));
     }
     else if (type == 0x45 && number == 0x6) {
     	Logger::log("Hooking ioctl EVIOCGNAME for event %s\n", event);
-    	char *name;
-    	
-    	asprintf(&name, "Generic HID Gamepad %d", event_number);
-    	
-    	strcpy((char *)argp, name);
-    	return 0;
+    	if (!argp || arg_size == 0) return -1;
+    	char name[64];
+    	int len = snprintf(name, sizeof(name), "Generic HID Gamepad %d", event_number);
+    	if (len < 0) return -1;
+    	size_t copy_len = std::min((size_t)len, arg_size - 1);
+    	memcpy(argp, name, copy_len);
+    	((char *)argp)[copy_len] = '\0';
+    	return (int)(copy_len + 1);
     }
     else if (type == 0x45 && number == 0x9) {
         Logger::log("Hooking ioctl EVIOCGPROP for event %s\n", event);
@@ -358,22 +385,21 @@ EXPORT int ioctl(int fd, int op, ...) {
     }
     else if (type == 0x45 && number == 0x18) {
     	Logger::log("Hooking ioctl EVIOCGKEY(len) for event %s\n", event);
-    	char bitmask[KEY_MAX / 8] = {0};
-        memcpy(argp, (void *)&bitmask, sizeof(bitmask));
-        return 0;
+    	char bitmask[KEY_MAX / 8 + 1] = {0};
+        return copy_out(bitmask, sizeof(bitmask));
     }
     else if (type == 0x45 && number == 0x20) {
     	Logger::log("Hooking ioctl EVIOCGBIT(0, len) for event %s\n", event);
-        char bitmask[EV_MAX / 8] = {0};
+        char bitmask[EV_MAX / 8 + 1] = {0};
         bitmask[EV_SYN / 8] |= (1 << (EV_SYN % 8));
         bitmask[EV_KEY / 8] |= (1 << (EV_KEY % 8));
         bitmask[EV_ABS / 8] |= (1 << (EV_ABS % 8));
-    	memcpy(argp, (void *)&bitmask, sizeof(bitmask));
-    	return 0;	
+        bitmask[EV_FF / 8] |= (1 << (EV_FF % 8));
+    	return copy_out(bitmask, sizeof(bitmask));
     }
     else if (type == 0x45 && number == 0x21) {
         Logger::log("Hooking ioctl EVIOCGBIT(EV_KEY, len) for event %s\n", event);
-        char bitmask[KEY_MAX / 8] = {0};
+        char bitmask[KEY_MAX / 8 + 1] = {0};
         for (int i = 0x130; i <= 0x13e; i++) {
             if (i == 0x130)
                 bitmask[BTN_A / 8] |= (1 << (BTN_A % 8));
@@ -390,18 +416,16 @@ EXPORT int ioctl(int fd, int op, ...) {
             else
                 bitmask[i / 8] |= (1 << (i % 8));
         }
-        memcpy(argp, (void *)&bitmask, sizeof(bitmask));
-        return 0;
+        return copy_out(bitmask, sizeof(bitmask));
     }
     else if (type == 0x45 && number == 0x22) {
     	Logger::log("Hooking ioctl EVIOCGBIT(EV_REL, len) for event %s\n", event);
-    	char bitmask[REL_MAX / 8] = {0};
-    	memcpy(argp, (void *)&bitmask, sizeof(bitmask));
-    	return 0;
+    	char bitmask[REL_MAX / 8 + 1] = {0};
+    	return copy_out(bitmask, sizeof(bitmask));
     }
     else if (type == 0x45 && number == 0x23) {
     	Logger::log("Hooking ioctl EVIOCGBIT(EV_ABS, len) for event %s\n", event);
-    	char bitmask[ABS_MAX / 8] = {0};
+    	char bitmask[ABS_MAX / 8 + 1] = {0};
     	bitmask[ABS_X / 8] |= (1 << (ABS_X % 8));
     	bitmask[ABS_Y / 8] |= (1 << (ABS_Y % 8));
     	bitmask[ABS_RX / 8] |= (1 << (ABS_RX % 8));
@@ -410,41 +434,47 @@ EXPORT int ioctl(int fd, int op, ...) {
     	bitmask[ABS_BRAKE / 8] |= (1 << (ABS_BRAKE % 8));
     	bitmask[ABS_HAT0X / 8] |= (1 << (ABS_HAT0X % 8));
     	bitmask[ABS_HAT0Y / 8] |= (1 << (ABS_HAT0Y % 8));
-    	memcpy(argp, (void *)&bitmask, sizeof(bitmask));
-    	return 0;
+    	return copy_out(bitmask, sizeof(bitmask));
     }
     else if (type == 0x45 && number == 0x35) {
         Logger::log("Hooking ioctl EVIOCGBIT(EV_FF, len) for event %s\n", event);
-        char bitmask[FF_MAX / 8] = {0};
+        char bitmask[FF_MAX / 8 + 1] = {0};
         bitmask[FF_RUMBLE / 8] |= (1 << (FF_RUMBLE % 8));
         bitmask[FF_PERIODIC / 8] |= (1 << (FF_PERIODIC % 8));
-        memcpy(argp, (void *)&bitmask, sizeof(bitmask));
-        return 0;
+        return copy_out(bitmask, sizeof(bitmask));
     }
     else if (type == 0x45 && number == 0x80) {
-        struct ff_effect *effect = (struct ff_effect *)argp;
-        if (effect->id == -1) {
-            effect->id = next_ff_id++;
+        if (!argp) return -1;
+        struct ff_effect effect_copy;
+        {
+            std::lock_guard<std::mutex> lock(ff_mutex);
+            struct ff_effect *effect = (struct ff_effect *)argp;
+            if (effect->id == -1) {
+                effect->id = next_ff_id++;
+            }
+            ff_effects[effect->id] = *effect;
+            effect_copy = *effect;
         }
-        ff_effects[effect->id] = *effect;
 
-        uint16_t duration = effect->replay.length;
-        if (effect->type == FF_RUMBLE) {
-            send_vibration(effect->u.rumble.strong_magnitude, effect->u.rumble.weak_magnitude, duration, (uint16_t)event_number);
-        } else if (effect->type == FF_PERIODIC) {
-            send_vibration(effect->u.periodic.magnitude, effect->u.periodic.magnitude, duration, (uint16_t)event_number);
+        uint16_t duration = effect_copy.replay.length;
+        if (effect_copy.type == FF_RUMBLE) {
+            send_vibration(effect_copy.u.rumble.strong_magnitude, effect_copy.u.rumble.weak_magnitude, duration, (uint16_t)event_number);
+        } else if (effect_copy.type == FF_PERIODIC) {
+            send_vibration(effect_copy.u.periodic.magnitude, effect_copy.u.periodic.magnitude, duration, (uint16_t)event_number);
         }
         return 0;
     }
     else if (type == 0x45 && number == 0x81) {
-        int id = (intptr_t)argp;
-        ff_effects.erase(id);
+        int id = (int)(intptr_t)argp;
+        {
+            std::lock_guard<std::mutex> lock(ff_mutex);
+            ff_effects.erase(id);
+        }
         return 0;
     }
     else if (type == 0x45 && number == 0x84) {
         int max_effects = 16;
-        memcpy(argp, &max_effects, sizeof(int));
-        return 0;
+        return copy_out(&max_effects, sizeof(max_effects));
     }
     else if (type == 0x45 && number >= 0x40 && number <= 0x51) {
     	Logger::log("Hooking ioctl EVIOCGABS(ABS) for event %s\n", event);
@@ -465,8 +495,7 @@ EXPORT int ioctl(int fd, int op, ...) {
     		abs_info.minimum = -1;
     		abs_info.maximum = 1;
     	}
-    	memcpy(argp, (void *)&abs_info, sizeof(abs_info));
-    	return 0;
+    	return copy_out(&abs_info, sizeof(abs_info));
     }
     else if (type == 0x45 && number == 0x90) {
     	Logger::log("Hooking ioctl EVIOCGRAB for event %s\n", event);
@@ -475,10 +504,14 @@ EXPORT int ioctl(int fd, int op, ...) {
     }
     else if (type == 0x6A && number == 0x13) {
     	Logger::log("Hooking ioctl JSIOCGNAME(len) for event %s\n", event);
-    	char *name;
-        asprintf(&name, "Generic HID Gamepad %d", event_number);
-    	strcpy((char *)argp, name);
-    	return 0;
+    	if (!argp || arg_size == 0) return -1;
+    	char name[64];
+        int len = snprintf(name, sizeof(name), "Generic HID Gamepad %d", event_number);
+        if (len < 0) return -1;
+        size_t copy_len = std::min((size_t)len, arg_size - 1);
+        memcpy(argp, name, copy_len);
+        ((char *)argp)[copy_len] = '\0';
+    	return (int)(copy_len + 1);
     }
     else {
     	Logger::log("Unhandled evdev ioctl, type %d number %d\n", type, number);
@@ -535,15 +568,24 @@ static void check_ff_event(const struct input_event *ev, uint16_t slot) {
     int id = ev->code;
     int value = ev->value;
     if (value > 0) {
-      auto it = ff_effects.find(id);
-      if (it != ff_effects.end()) {
-        uint16_t duration = it->second.replay.length;
-        if (it->second.type == FF_RUMBLE) {
-          send_vibration(it->second.u.rumble.strong_magnitude,
-                         it->second.u.rumble.weak_magnitude, duration, slot);
-        } else if (it->second.type == FF_PERIODIC) {
-          send_vibration(it->second.u.periodic.magnitude,
-                         it->second.u.periodic.magnitude, duration, slot);
+      struct ff_effect effect_copy;
+      bool found = false;
+      {
+        std::lock_guard<std::mutex> lock(ff_mutex);
+        auto it = ff_effects.find(id);
+        if (it != ff_effects.end()) {
+          effect_copy = it->second;
+          found = true;
+        }
+      }
+      if (found) {
+        uint16_t duration = effect_copy.replay.length;
+        if (effect_copy.type == FF_RUMBLE) {
+          send_vibration(effect_copy.u.rumble.strong_magnitude,
+                         effect_copy.u.rumble.weak_magnitude, duration, slot);
+        } else if (effect_copy.type == FF_PERIODIC) {
+          send_vibration(effect_copy.u.periodic.magnitude,
+                         effect_copy.u.periodic.magnitude, duration, slot);
         }
       }
     } else {
@@ -558,7 +600,7 @@ EXPORT ssize_t write(int fd, const void *buf, size_t count) {
 
   auto controller = controller_event(fd);
   if (controller != nullptr) {
-    if (count == sizeof(struct input_event)) {
+    if (buf && count == sizeof(struct input_event)) {
       const struct input_event *ev = (const struct input_event *)buf;
       uint16_t slot = (uint16_t)get_event_number(controller->c_str());
       check_ff_event(ev, slot);
@@ -574,25 +616,32 @@ EXPORT ssize_t write(int fd, const void *buf, size_t count) {
 }
 
 EXPORT ssize_t writev(int fd, const struct iovec *iov, int iovcnt) {
+  if (iovcnt <= 0 || !iov)
+    return syscall(SYS_writev, fd, iov, iovcnt);
+
   auto controller = controller_event(fd);
   if (controller != nullptr) {
     uint16_t slot = (uint16_t)get_event_number(controller->c_str());
     // Separate FF control events from regular input events.
     // FF events must not be written to the fake evdev file (see write() above).
-    struct iovec filtered[iovcnt];
-    int filtered_count = 0;
+    std::vector<struct iovec> filtered;
+    filtered.reserve((size_t)iovcnt);
+    size_t ff_bytes = 0;
     for (int i = 0; i < iovcnt; i++) {
-      if (iov[i].iov_len == sizeof(struct input_event)) {
+      if (iov[i].iov_base && iov[i].iov_len == sizeof(struct input_event)) {
         const struct input_event *ev = (const struct input_event *)iov[i].iov_base;
         check_ff_event(ev, slot);
-        if (ev->type == EV_FF)
+        if (ev->type == EV_FF) {
+          ff_bytes += iov[i].iov_len;
           continue;
+        }
       }
-      filtered[filtered_count++] = iov[i];
+      filtered.push_back(iov[i]);
     }
-    if (filtered_count == 0)
-      return (ssize_t)(iovcnt * sizeof(struct input_event));
-    return syscall(SYS_writev, fd, filtered, filtered_count);
+    if (filtered.empty())
+      return (ssize_t)ff_bytes;
+    ssize_t written = syscall(SYS_writev, fd, filtered.data(), (int)filtered.size());
+    return written < 0 ? written : written + (ssize_t)ff_bytes;
   }
   return syscall(SYS_writev, fd, iov, iovcnt);
 }

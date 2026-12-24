@@ -12,7 +12,7 @@ import java.nio.channels.FileChannel;
 public class FakeInputWriter {
     private static final String TAG = "FakeInputWriter";
     private static final int EVENT_SIZE = 24;
-    private static final int MAX_EVENTS_PER_UPDATE = 20; // Buttons + axes + sync
+    private static final int MAX_EVENTS_PER_UPDATE = 32; // Up to 10 buttons * 2 + 8 axes + sync
     private static final int BUFFER_SIZE = EVENT_SIZE * MAX_EVENTS_PER_UPDATE;
 
     // Event types
@@ -197,6 +197,8 @@ public class FakeInputWriter {
     }
 
     private void writeEvent(short type, short code, int value) {
+        if (buffer.remaining() < EVENT_SIZE)
+            return;
         long timeMs = System.currentTimeMillis();
         buffer.putLong(timeMs / 1000);
         buffer.putLong((timeMs % 1000) * 1000);
@@ -223,7 +225,7 @@ public class FakeInputWriter {
         writeEvent(EV_ABS, code, value);
     }
 
-    public void writeGamepadState(GamepadState state) {
+    public synchronized void writeGamepadState(GamepadState state) {
         if (!isOpen && !open())
             return;
 

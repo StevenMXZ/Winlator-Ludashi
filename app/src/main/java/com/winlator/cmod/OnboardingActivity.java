@@ -295,16 +295,20 @@ public class OnboardingActivity extends AppCompatActivity {
     // Accessed only by the serial catalog worker.
     private String appliedProfiles;
     private String appliedFreedreno;
+    private String appliedGladio;
 
     private void loadCatalog() {
         final String url = preferences.getString("downloadable_contents_url", ContentsManager.REMOTE_PROFILES);
         enqueueCatalogWork(() -> {
             String cached = ComponentCatalogCache.read(this, "profiles", url);
             String freedreno = ComponentCatalogCache.read(this, "freedreno", ContentsManager.FREEDRENO_RELEASES);
+            String gladio = ComponentCatalogCache.read(this, "gladio", ContentsManager.GLADIO_RELEASES);
             if (cached != null) contentsManager.setRemoteProfiles(cached, false);
             if (freedreno != null) contentsManager.setFreedrenoReleases(freedreno, false);
+            if (gladio != null) contentsManager.setGladioReleases(gladio, false);
             appliedProfiles = cached;
             appliedFreedreno = freedreno;
+            appliedGladio = gladio;
             contentsManager.syncContents();
             rebuildCatalog();
             publishCatalogSnapshot();
@@ -328,6 +332,18 @@ public class OnboardingActivity extends AppCompatActivity {
                 if (json != null && !json.equals(appliedFreedreno)) {
                     appliedFreedreno = json;
                     contentsManager.setFreedrenoReleases(json);
+                    rebuildCatalog();
+                    publishCatalogSnapshot();
+                }
+                runOnUiThread(() -> { if (!isDestroyed()) maybeAutoInstall(); });
+            });
+        });
+        catalogNetwork.execute(() -> {
+            String json = ComponentCatalogCache.refresh(this, "gladio", ContentsManager.GLADIO_RELEASES);
+            enqueueCatalogWork(() -> {
+                if (json != null && !json.equals(appliedGladio)) {
+                    appliedGladio = json;
+                    contentsManager.setGladioReleases(json);
                     rebuildCatalog();
                     publishCatalogSnapshot();
                 }
@@ -364,7 +380,8 @@ public class OnboardingActivity extends AppCompatActivity {
                 if (!seen.add(key)) continue;
                 rebuilt.add(item);
                 ComponentItem current = newest.get(typeName);
-                if (!typeName.equals("Freedreno") && (current == null || item.versionCode > current.versionCode))
+                if (!typeName.equals("Freedreno") && !typeName.equals("Gladio")
+                        && (current == null || item.versionCode > current.versionCode))
                     newest.put(typeName, item);
             }
         }
@@ -433,6 +450,7 @@ public class OnboardingActivity extends AppCompatActivity {
         if (key.contains("vkd3d")) return "VKD3D";
         if (key.contains("dxvk")) return "DXVK";
         if (key.equals("freedreno")) return "Freedreno";
+        if (key.equals("gladio")) return "Gladio";
         if (key.contains("proton")) return "Proton";
         if (key.contains("wine")) return "Wine";
         return "";
@@ -530,9 +548,14 @@ public class OnboardingActivity extends AppCompatActivity {
             String displayName = componentDisplayName(item);
             try {
                 if (!download(item.url, archive, displayName)) throw new Exception("Download failed");
-                if (item.profile != null && item.profile.type == ContentProfile.ContentType.CONTENT_TYPE_FREEDRENO) {
+                if (item.profile != null && (item.profile.type == ContentProfile.ContentType.CONTENT_TYPE_FREEDRENO
+                        || item.profile.type == ContentProfile.ContentType.CONTENT_TYPE_GLADIO)) {
                     postInstallProgress("Installing " + displayName, 72);
-                    new com.winlator.cmod.contents.OpenGLDriverManager(this).install(Uri.fromFile(archive));
+                    if (item.profile.type == ContentProfile.ContentType.CONTENT_TYPE_GLADIO) {
+                        new com.winlator.cmod.contents.GladioPackageManager(this).install(Uri.fromFile(archive));
+                    } else {
+                        new com.winlator.cmod.contents.OpenGLDriverManager(this).install(Uri.fromFile(archive));
+                    }
                     contentsManager.syncContents();
                     rebuildCatalog();
                     postInstallProgress("Installed " + displayName, 100);
