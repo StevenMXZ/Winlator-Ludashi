@@ -257,9 +257,9 @@ object LibraryComposeHost {
                             override fun onArtworkNeeded(path: String, kind: String) { if (SteamLibrary.appId(path) != null) SteamLibrary.requestArtwork(context, path, kind) else if (GogLibrary.id(path) != null) GogLibrary.requestArt(context, path) else if (LudashiStore.fromPath(path) != null) StoreSessions.requestArt(context, path) else callbacks.onArtworkNeeded(path, kind) }
                         } }
                         pendingStoreRemoval.value?.let { path ->
-                            val store = LudashiStore.ITCH
+                            val store = LudashiStore.fromPath(path) ?: return@let
                             val id = android.net.Uri.decode(path.substringAfter("://"))
-                            val record = itch.installed[storeHash(id).take(32)]
+                            val record = (if (store == LudashiStore.EPIC) epic else itch).installed[storeHash(id).take(32)]
                             if (record != null) AlertDialog(
                                 onDismissRequest = { pendingStoreRemoval.value = null },
                                 title = { Text(uiStr(R.string.store_remove_library)) },
@@ -289,10 +289,11 @@ object LibraryComposeHost {
                             val configuration = androidx.compose.ui.platform.LocalConfiguration.current
                             if (configuration.screenWidthDp <= configuration.screenHeightDp) {
                                 SteamDownloadPanel(steam)
-                                if (gogEnabled && gog.busy) GogDownloadPanel(gog, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
-                                if (itchEnabled && itch.busy) StoreTransferPanel(LudashiStore.ITCH, itch, Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                                if (gogEnabled && (gog.busy || gog.incompleteTransfers().isNotEmpty())) GogDownloadPanel(gog, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                                if (itchEnabled && (itch.busy || itch.incompleteTransfers().isNotEmpty())) StoreTransferPanel(LudashiStore.ITCH, itch, Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                                if (epicEnabled && (epic.busy || epic.incompleteTransfers().isNotEmpty())) StoreTransferPanel(LudashiStore.EPIC, epic, Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
                             } else {
-                                LandscapeDownloadStrip(steam, gog.takeIf { gogEnabled }, itch.takeIf { itchEnabled })
+                                LandscapeDownloadStrip(steam, gog.takeIf { gogEnabled }, itch.takeIf { itchEnabled }, epic.takeIf { epicEnabled })
                             }
                             Box(Modifier.weight(1f)) {
                                 LibraryRootWithoutEmptyDescription(merged, grid.value, query.value, selectedShortcutPath, combined, showAddGames, steamFilterAvailable)

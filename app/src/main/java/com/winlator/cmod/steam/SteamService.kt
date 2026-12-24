@@ -541,7 +541,7 @@ object SteamSession {
         com.winlator.cmod.stores.DownloadNotifications.update(
             context, gameNotifId, "steam", "Steam", name, 0, 0,
             com.winlator.cmod.ui.uiStr(R.string.gog_downloading), true,
-            coverPath = gameCoverPath, storageDir = dir
+            coverPath = gameCoverPath, storageDir = dir, gameKey = id.toString()
         )
         try {
             s.downloadApp(id, depots.map { it.id }.toIntArray(), depots.map { it.manifest }.toLongArray(),
@@ -561,7 +561,7 @@ object SteamSession {
                             context, gameNotifId, "steam", "Steam", name, downloadDone, downloadTotal,
                             com.winlator.cmod.ui.uiStr(if (verifying) R.string.steam_download_verifying else R.string.gog_downloading),
                             speed = if (verifying) null else reading?.bytesPerSecond ?: 0L,
-                            coverPath = gameCoverPath, storageDir = dir
+                            coverPath = gameCoverPath, storageDir = dir, gameKey = id.toString()
                         )
                         status = "$name: depot ${depotsDone + 1}/$depotsTotal — ${if (depotTotal > 0) depotDone * 100 / depotTotal else 0}%" + if (verifying) " (verifying)" else ""
                     }
@@ -569,6 +569,8 @@ object SteamSession {
                         android.util.Log.i("SteamDownload", "app=$id complete=$success bytes=$bytesWritten depots=$depotsCompleted skipped=$depotsSkipped error=$error")
                         work {
                             var finalized = false
+                            val savedDone = downloadDone
+                            val savedTotal = downloadTotal
                             try {
                                 if (success) {
                                     val record = SteamStorage.record(info, dir, branch, language)
@@ -602,13 +604,31 @@ object SteamSession {
                             } finally {
                                 downloading = false
                                 downloadMeter = null
-                                com.winlator.cmod.stores.DownloadNotifications.cancel(context, gameNotifId)
                                 if (!closing) {
                                     SteamService.updateSessionNotification(context, if (finalized) null else status)
-                                    if (finalized) com.winlator.cmod.stores.DownloadNotifications.completed(
-                                        context, gameNotifId, "steam", "Steam", name,
-                                        coverPath = gameCoverPath, storageDir = dir
-                                    )
+                                    when {
+                                        finalized -> {
+                                            com.winlator.cmod.stores.DownloadNotifications.cancel(context, gameNotifId)
+                                            com.winlator.cmod.stores.DownloadNotifications.completed(
+                                                context, gameNotifId, "steam", "Steam", name,
+                                                coverPath = gameCoverPath, storageDir = dir
+                                            )
+                                        }
+                                        gameActive || error == "cancelled" -> {
+                                            com.winlator.cmod.stores.DownloadNotifications.paused(
+                                                context, gameNotifId, "steam", "Steam", name, id.toString(),
+                                                savedDone, savedTotal, coverPath = gameCoverPath, storageDir = dir
+                                            )
+                                        }
+                                        else -> {
+                                            com.winlator.cmod.stores.DownloadNotifications.failed(
+                                                context, gameNotifId, "steam", "Steam", name, id.toString(),
+                                                savedDone, savedTotal, status, coverPath = gameCoverPath, storageDir = dir
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    com.winlator.cmod.stores.DownloadNotifications.cancel(context, gameNotifId)
                                 }
                             }
                             if (finalized) {

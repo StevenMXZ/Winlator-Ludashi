@@ -223,7 +223,7 @@ class EGLNativeRenderer final : public NativeRenderer {
         if (!cursor && targetBuffer) {
             bool consumed = false;
             auto fx = effectProcessor.Process(d->ID(), targetBuffer, d->GetWidth(), d->GetHeight(),
-                                              d->HardwareBufferFormat(), -1, &consumed);
+                                              d->HardwareBufferFormat(), -1, &consumed, /*forceRgbaForBgra=*/false);
             if (fx.buffer) {
                 targetBuffer = fx.buffer;
                 if (fx.fence >= 0) {
@@ -367,7 +367,6 @@ class EGLNativeRenderer final : public NativeRenderer {
         }
         auto fence = eglCreateSyncKHR(display, EGL_SYNC_FENCE_KHR, nullptr);
         Require(fence != EGL_NO_SYNC_KHR, "Cannot create X++ EGL retirement fence");
-        glFlush();
         if (!eglSwapBuffers(display, surface)) {
             eglDestroySyncKHR(display, fence);
             throw std::runtime_error("X++ EGL swap failed");

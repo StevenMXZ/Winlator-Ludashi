@@ -326,20 +326,22 @@ std::unique_ptr<VulkanTexture> EffectComposer::createVulkanTexture(AHardwareBuff
         return nullptr;
     }
 
-    VkImageViewCreateInfo imageViewCreateInfo{};
-    imageViewCreateInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    imageViewCreateInfo.image = texture->image;
-    imageViewCreateInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    imageViewCreateInfo.format = vkFormat;
-    imageViewCreateInfo.components = componentsMapping;
-    imageViewCreateInfo.subresourceRange = subresourceRange;
+    if (usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
+        VkImageViewCreateInfo imageViewCreateInfo{};
+        imageViewCreateInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        imageViewCreateInfo.image = texture->image;
+        imageViewCreateInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        imageViewCreateInfo.format = vkFormat;
+        imageViewCreateInfo.components = componentsMapping;
+        imageViewCreateInfo.subresourceRange = subresourceRange;
 
-    result = vkCreateImageView(device, &imageViewCreateInfo, nullptr, &texture->imageView);
-    if (result != VK_SUCCESS) {
-        printf("Failed to create texture image view, result %d", result);
-        vkFreeMemory(device, texture->memory, nullptr);
-        vkDestroyImage(device, texture->image, nullptr);
-        return nullptr;
+        result = vkCreateImageView(device, &imageViewCreateInfo, nullptr, &texture->imageView);
+        if (result != VK_SUCCESS) {
+            printf("Failed to create texture image view, result %d", result);
+            vkFreeMemory(device, texture->memory, nullptr);
+            vkDestroyImage(device, texture->image, nullptr);
+            return nullptr;
+        }
     }
 
     texture->imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -364,7 +366,7 @@ void EffectComposer::destroyVulkanTexture(std::unique_ptr<VulkanTexture> texture
         AHardwareBuffer_release(texture->buffer);
 }
 
-std::unique_ptr<ComposerTexture> EffectComposer::createComposerTexture(AHardwareBuffer *buffer, int width, int height, bool forceRgbaOutput) {
+std::unique_ptr<ComposerTexture> EffectComposer::createComposerTexture(AHardwareBuffer *buffer, int width, int height, bool forceRgbaOutput, bool wantBlitOnly) {
     if (!initialized || !buffer || width <= 0 || height <= 0)
         return nullptr;
 
@@ -372,33 +374,44 @@ std::unique_ptr<ComposerTexture> EffectComposer::createComposerTexture(AHardware
     AHardwareBuffer_Desc srcDesc{};
     AHardwareBuffer_describe(buffer, &srcDesc);
 
-    texture->base = createVulkanTexture(buffer, width, height, srcDesc.format, VK_IMAGE_USAGE_SAMPLED_BIT);
+    const int storageFormat = pickStorageAhbFormat(srcDesc.format, forceRgbaOutput);
+    VkFormatProperties srcProps{}, dstProps{};
+    vkGetPhysicalDeviceFormatProperties(physicalDevice, from_ahardwarebuffer_format(srcDesc.format), &srcProps);
+    vkGetPhysicalDeviceFormatProperties(physicalDevice, from_ahardwarebuffer_format(storageFormat), &dstProps);
+    texture->canBlit = (srcProps.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) &&
+                       (dstProps.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT);
+    texture->blitOnly = wantBlitOnly && texture->canBlit;
+
+    const VkImageUsageFlags baseUsage = texture->blitOnly
+        ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+        : (VK_IMAGE_USAGE_SAMPLED_BIT | (texture->canBlit ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0));
+    texture->base = createVulkanTexture(buffer, width, height, srcDesc.format, baseUsage);
     if (!texture->base)
         return nullptr;
 
-    const int storageFormat = pickStorageAhbFormat(srcDesc.format, forceRgbaOutput);
     AHardwareBuffer_Desc outDesc = srcDesc;
     outDesc.format = storageFormat;
+    outDesc.usage &= ~(AHARDWAREBUFFER_USAGE_CPU_READ_MASK | AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK);
     outDesc.usage |= AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
 
-    for (size_t i = 0; i < texture->staging.size(); i++) {
-        texture->staging[i] = createVulkanTexture(nullptr, width, height, storageFormat, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
-        if (!texture->staging[i]) {
-            destroyComposerTexture(std::move(texture));
-            return nullptr;
-        }
-    }
-
+    const VkImageUsageFlags outUsage = texture->blitOnly
+        ? VK_IMAGE_USAGE_TRANSFER_DST_BIT
+        : (VK_IMAGE_USAGE_STORAGE_BIT | (texture->canBlit ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0));
     for (size_t i = 0; i < texture->output.size(); i++) {
         AHardwareBuffer *hardwareBuffer = nullptr;
         int res = AHardwareBuffer_allocate(&outDesc, &hardwareBuffer);
         if (res != 0 || !hardwareBuffer) {
-            printf("Failed to allocate destination AHardwareBuffer, result %d", res);
-            destroyComposerTexture(std::move(texture));
-            return nullptr;
+            AHardwareBuffer_Desc fallbackDesc = outDesc;
+            fallbackDesc.usage = srcDesc.usage | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
+            res = AHardwareBuffer_allocate(&fallbackDesc, &hardwareBuffer);
+            if (res != 0 || !hardwareBuffer) {
+                printf("Failed to allocate destination AHardwareBuffer, result %d", res);
+                destroyComposerTexture(std::move(texture));
+                return nullptr;
+            }
         }
 
-        texture->output[i] = createVulkanTexture(hardwareBuffer, width, height, storageFormat, VK_IMAGE_USAGE_STORAGE_BIT);
+        texture->output[i] = createVulkanTexture(hardwareBuffer, width, height, storageFormat, outUsage);
         if (!texture->output[i]) {
             AHardwareBuffer_release(hardwareBuffer);
             destroyComposerTexture(std::move(texture));
@@ -406,118 +419,128 @@ std::unique_ptr<ComposerTexture> EffectComposer::createComposerTexture(AHardware
         }
     }
 
-    for (size_t i = 0; i < texture->stagingSets.size(); i++) {
-        auto *descriptorPool = poolsBuffer.findFreePool(device);
-        VkDescriptorSetAllocateInfo allocInfo{};
-        allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        allocInfo.descriptorPool = descriptorPool->handle;
-        allocInfo.descriptorSetCount = 1;
-        allocInfo.pSetLayouts = &descriptorSetLayout;
-
-        if (vkAllocateDescriptorSets(device, &allocInfo, &texture->stagingSets[i]) != VK_SUCCESS) {
-            destroyComposerTexture(std::move(texture));
-            return nullptr;
+    if (!texture->blitOnly) {
+        for (size_t i = 0; i < texture->staging.size(); i++) {
+            texture->staging[i] = createVulkanTexture(nullptr, width, height, storageFormat, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
+            if (!texture->staging[i]) {
+                destroyComposerTexture(std::move(texture));
+                return nullptr;
+            }
         }
-        poolsBuffer.addDescriptorBinding(texture->stagingSets[i], descriptorPool);
-    }
 
-    for (size_t i = 0; i < texture->outputSets.size(); i++) {
-        auto *descriptorPool = poolsBuffer.findFreePool(device);
-        VkDescriptorSetAllocateInfo allocInfo{};
-        allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        allocInfo.descriptorPool = descriptorPool->handle;
-        allocInfo.descriptorSetCount = 1;
-        allocInfo.pSetLayouts = &descriptorSetLayout;
+        for (size_t i = 0; i < texture->stagingSets.size(); i++) {
+            auto *descriptorPool = poolsBuffer.findFreePool(device);
+            VkDescriptorSetAllocateInfo allocInfo{};
+            allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            allocInfo.descriptorPool = descriptorPool->handle;
+            allocInfo.descriptorSetCount = 1;
+            allocInfo.pSetLayouts = &descriptorSetLayout;
 
-        if (vkAllocateDescriptorSets(device, &allocInfo, &texture->outputSets[i]) != VK_SUCCESS) {
-            destroyComposerTexture(std::move(texture));
-            return nullptr;
+            if (vkAllocateDescriptorSets(device, &allocInfo, &texture->stagingSets[i]) != VK_SUCCESS) {
+                destroyComposerTexture(std::move(texture));
+                return nullptr;
+            }
+            poolsBuffer.addDescriptorBinding(texture->stagingSets[i], descriptorPool);
         }
-        poolsBuffer.addDescriptorBinding(texture->outputSets[i], descriptorPool);
-    }
 
-    std::array<std::pair<VulkanTexture *, VulkanTexture *>, 4> stagingPairs = {{
-        {texture->base.get(), texture->staging[0].get()},
-        {texture->base.get(), texture->staging[1].get()},
-        {texture->staging[0].get(), texture->staging[1].get()},
-        {texture->staging[1].get(), texture->staging[0].get()}
-    }};
+        for (size_t i = 0; i < texture->outputSets.size(); i++) {
+            auto *descriptorPool = poolsBuffer.findFreePool(device);
+            VkDescriptorSetAllocateInfo allocInfo{};
+            allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            allocInfo.descriptorPool = descriptorPool->handle;
+            allocInfo.descriptorSetCount = 1;
+            allocInfo.pSetLayouts = &descriptorSetLayout;
 
-    for (size_t index = 0; index < stagingPairs.size(); index++) {
-        auto *src = stagingPairs[index].first;
-        auto *dst = stagingPairs[index].second;
-        VkDescriptorSet descriptorSet = texture->stagingSets[index];
+            if (vkAllocateDescriptorSets(device, &allocInfo, &texture->outputSets[i]) != VK_SUCCESS) {
+                destroyComposerTexture(std::move(texture));
+                return nullptr;
+            }
+            poolsBuffer.addDescriptorBinding(texture->outputSets[i], descriptorPool);
+        }
 
-        VkDescriptorImageInfo srcImageInfo{};
-        srcImageInfo.imageView = src->imageView;
-        srcImageInfo.imageLayout = src == texture->base.get() ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+        std::array<std::pair<VulkanTexture *, VulkanTexture *>, 4> stagingPairs = {{
+            {texture->base.get(), texture->staging[0].get()},
+            {texture->base.get(), texture->staging[1].get()},
+            {texture->staging[0].get(), texture->staging[1].get()},
+            {texture->staging[1].get(), texture->staging[0].get()}
+        }};
 
-        VkDescriptorImageInfo dstImageInfo{};
-        dstImageInfo.imageView = dst->imageView;
-        dstImageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        for (size_t index = 0; index < stagingPairs.size(); index++) {
+            auto *src = stagingPairs[index].first;
+            auto *dst = stagingPairs[index].second;
+            VkDescriptorSet descriptorSet = texture->stagingSets[index];
 
-        VkWriteDescriptorSet descWrites[2]{};
-        descWrites[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        descWrites[0].dstSet = descriptorSet;
-        descWrites[0].dstBinding = 0;
-        descWrites[0].descriptorCount = 1;
-        descWrites[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-        descWrites[0].pImageInfo = &srcImageInfo;
+            VkDescriptorImageInfo srcImageInfo{};
+            srcImageInfo.imageView = src->imageView;
+            srcImageInfo.imageLayout = src == texture->base.get() ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
 
-        descWrites[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        descWrites[1].dstSet = descriptorSet;
-        descWrites[1].dstBinding = 1;
-        descWrites[1].descriptorCount = 1;
-        descWrites[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        descWrites[1].pImageInfo = &dstImageInfo;
+            VkDescriptorImageInfo dstImageInfo{};
+            dstImageInfo.imageView = dst->imageView;
+            dstImageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
 
-        vkUpdateDescriptorSets(device, 2, descWrites, 0, nullptr);
-        auto *pool = poolsBuffer.getPoolForSet(descriptorSet);
-        pool->addImageBind(descriptorSet, src->image);
-        pool->addImageBind(descriptorSet, dst->image);
-    }
+            VkWriteDescriptorSet descWrites[2]{};
+            descWrites[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            descWrites[0].dstSet = descriptorSet;
+            descWrites[0].dstBinding = 0;
+            descWrites[0].descriptorCount = 1;
+            descWrites[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+            descWrites[0].pImageInfo = &srcImageInfo;
 
-    std::array<std::pair<VulkanTexture *, VulkanTexture *>, 6> outputPairs = {{
-        {texture->base.get(), texture->output[0].get()},
-        {texture->base.get(), texture->output[1].get()},
-        {texture->staging[0].get(), texture->output[0].get()},
-        {texture->staging[0].get(), texture->output[1].get()},
-        {texture->staging[1].get(), texture->output[0].get()},
-        {texture->staging[1].get(), texture->output[1].get()}
-    }};
+            descWrites[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            descWrites[1].dstSet = descriptorSet;
+            descWrites[1].dstBinding = 1;
+            descWrites[1].descriptorCount = 1;
+            descWrites[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            descWrites[1].pImageInfo = &dstImageInfo;
 
-    for (size_t index = 0; index < outputPairs.size(); index++) {
-        auto *src = outputPairs[index].first;
-        auto *dst = outputPairs[index].second;
-        VkDescriptorSet descriptorSet = texture->outputSets[index];
+            vkUpdateDescriptorSets(device, 2, descWrites, 0, nullptr);
+            auto *pool = poolsBuffer.getPoolForSet(descriptorSet);
+            pool->addImageBind(descriptorSet, src->image);
+            pool->addImageBind(descriptorSet, dst->image);
+        }
 
-        VkDescriptorImageInfo srcImageInfo{};
-        srcImageInfo.imageView = src->imageView;
-        srcImageInfo.imageLayout = src == texture->base.get() ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+        std::array<std::pair<VulkanTexture *, VulkanTexture *>, 6> outputPairs = {{
+            {texture->base.get(), texture->output[0].get()},
+            {texture->base.get(), texture->output[1].get()},
+            {texture->staging[0].get(), texture->output[0].get()},
+            {texture->staging[0].get(), texture->output[1].get()},
+            {texture->staging[1].get(), texture->output[0].get()},
+            {texture->staging[1].get(), texture->output[1].get()}
+        }};
 
-        VkDescriptorImageInfo dstImageInfo{};
-        dstImageInfo.imageView = dst->imageView;
-        dstImageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        for (size_t index = 0; index < outputPairs.size(); index++) {
+            auto *src = outputPairs[index].first;
+            auto *dst = outputPairs[index].second;
+            VkDescriptorSet descriptorSet = texture->outputSets[index];
 
-        VkWriteDescriptorSet descWrites[2]{};
-        descWrites[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        descWrites[0].dstSet = descriptorSet;
-        descWrites[0].dstBinding = 0;
-        descWrites[0].descriptorCount = 1;
-        descWrites[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-        descWrites[0].pImageInfo = &srcImageInfo;
+            VkDescriptorImageInfo srcImageInfo{};
+            srcImageInfo.imageView = src->imageView;
+            srcImageInfo.imageLayout = src == texture->base.get() ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
 
-        descWrites[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        descWrites[1].dstSet = descriptorSet;
-        descWrites[1].dstBinding = 1;
-        descWrites[1].descriptorCount = 1;
-        descWrites[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        descWrites[1].pImageInfo = &dstImageInfo;
+            VkDescriptorImageInfo dstImageInfo{};
+            dstImageInfo.imageView = dst->imageView;
+            dstImageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
 
-        vkUpdateDescriptorSets(device, 2, descWrites, 0, nullptr);
-        auto *pool = poolsBuffer.getPoolForSet(descriptorSet);
-        pool->addImageBind(descriptorSet, src->image);
-        pool->addImageBind(descriptorSet, dst->image);
+            VkWriteDescriptorSet descWrites[2]{};
+            descWrites[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            descWrites[0].dstSet = descriptorSet;
+            descWrites[0].dstBinding = 0;
+            descWrites[0].descriptorCount = 1;
+            descWrites[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+            descWrites[0].pImageInfo = &srcImageInfo;
+
+            descWrites[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            descWrites[1].dstSet = descriptorSet;
+            descWrites[1].dstBinding = 1;
+            descWrites[1].descriptorCount = 1;
+            descWrites[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            descWrites[1].pImageInfo = &dstImageInfo;
+
+            vkUpdateDescriptorSets(device, 2, descWrites, 0, nullptr);
+            auto *pool = poolsBuffer.getPoolForSet(descriptorSet);
+            pool->addImageBind(descriptorSet, src->image);
+            pool->addImageBind(descriptorSet, dst->image);
+        }
     }
 
     if (texture->ring.init(device, commandPool) != VK_SUCCESS) {
@@ -664,15 +687,21 @@ std::pair<VulkanTexture *, int> EffectComposer::apply(Drawable *drawable, int sy
     if (chainCount == 0)
         return {nullptr, -1};
 
+    const bool wantBlitOnly = (chainCount == 1 && chain[0] == copyRgbaEffect.get());
+
     if (!drawable->composerTexture) {
-        drawable->composerTexture = createComposerTexture(drawable->ahb, drawable->width, drawable->height, isDisplayXBgra);
+        drawable->composerTexture = createComposerTexture(drawable->ahb, drawable->width, drawable->height, isDisplayXBgra, wantBlitOnly);
         if (!drawable->composerTexture) return {nullptr, -1};
         drawable->composerTexture->sizeChanged = false;
-    } else if (drawable->composerTexture->sizeChanged) {
-        destroyComposerTexture(std::move(drawable->composerTexture));
-        drawable->composerTexture = createComposerTexture(drawable->ahb, drawable->width, drawable->height, isDisplayXBgra);
-        if (!drawable->composerTexture) return {nullptr, -1};
-        drawable->composerTexture->sizeChanged = false;
+    } else {
+        const bool modeMismatch = (drawable->composerTexture->blitOnly && !wantBlitOnly) ||
+                                  (!drawable->composerTexture->blitOnly && wantBlitOnly && drawable->composerTexture->canBlit);
+        if (drawable->composerTexture->sizeChanged || modeMismatch) {
+            destroyComposerTexture(std::move(drawable->composerTexture));
+            drawable->composerTexture = createComposerTexture(drawable->ahb, drawable->width, drawable->height, isDisplayXBgra, wantBlitOnly);
+            if (!drawable->composerTexture) return {nullptr, -1};
+            drawable->composerTexture->sizeChanged = false;
+        }
     }
 
     auto &composerTexture = drawable->composerTexture;
@@ -693,28 +722,52 @@ std::pair<VulkanTexture *, int> EffectComposer::apply(Drawable *drawable, int sy
     VulkanTexture *srcTexture = composerTexture->base.get();
     VulkanTexture *dstTexture = nullptr;
 
-    for (size_t i = 0; i < chainCount; i++) {
-        const bool isLast = (i == chainCount - 1);
-        VkDescriptorSet descriptorSet = isLast
-            ? composerTexture->getOutputSet(srcTexture)
-            : composerTexture->getStagingSet(srcTexture);
-        dstTexture = isLast
-            ? composerTexture->getOutput()
-            : composerTexture->getStaging();
-
+    const bool blitOnly = composerTexture->blitOnly;
+    if (blitOnly) {
+        dstTexture = composerTexture->getOutput();
         srcTexture->transition(
             commandBuffer,
-            srcTexture == composerTexture->base.get() ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL,
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_ACCESS_SHADER_READ_BIT);
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_ACCESS_TRANSFER_READ_BIT);
         dstTexture->transition(
             commandBuffer,
-            VK_IMAGE_LAYOUT_GENERAL,
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_ACCESS_SHADER_WRITE_BIT);
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_ACCESS_TRANSFER_WRITE_BIT);
+        VkImageBlit blit{};
+        blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        blit.srcOffsets[1] = {srcTexture->width, srcTexture->height, 1};
+        blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        blit.dstOffsets[1] = {dstTexture->width, dstTexture->height, 1};
+        vkCmdBlitImage(commandBuffer,
+                       srcTexture->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       dstTexture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       1, &blit, VK_FILTER_NEAREST);
+    } else {
+        for (size_t i = 0; i < chainCount; i++) {
+            const bool isLast = (i == chainCount - 1);
+            VkDescriptorSet descriptorSet = isLast
+                ? composerTexture->getOutputSet(srcTexture)
+                : composerTexture->getStagingSet(srcTexture);
+            dstTexture = isLast
+                ? composerTexture->getOutput()
+                : composerTexture->getStaging();
 
-        chain[i]->apply(commandBuffer, srcTexture, dstTexture, descriptorSet);
-        srcTexture = dstTexture;
+            srcTexture->transition(
+                commandBuffer,
+                srcTexture == composerTexture->base.get() ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_ACCESS_SHADER_READ_BIT);
+            dstTexture->transition(
+                commandBuffer,
+                VK_IMAGE_LAYOUT_GENERAL,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_ACCESS_SHADER_WRITE_BIT);
+
+            chain[i]->apply(commandBuffer, srcTexture, dstTexture, descriptorSet);
+            srcTexture = dstTexture;
+        }
     }
 
     vkEndCommandBuffer(commandBuffer);
@@ -866,16 +919,11 @@ static int postFXIdForName(const std::string& name) {
     if (name == "natural") return 4;
     if (name == "vibrance") return 5;
     if (name == "curves") return 6;
-    if (name == "caslite") return 7;
     if (name == "technicolor") return 8;
     if (name == "levels") return 9;
     if (name == "cinematic") return 11;
     if (name == "competitive") return 13;
-    if (name == "adaptivesharpen") return 14;
     if (name == "arcade") return 16;
-    if (name == "upscalesharp") return 18;
-    if (name == "pixelclean") return 19;
-    if (name == "colorboost") return 21;
     return 0;
 }
 

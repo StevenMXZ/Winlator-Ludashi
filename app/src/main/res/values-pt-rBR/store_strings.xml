@@ -83,4 +83,6 @@
     <string name="steam_friend_code">Código de amigo</string>
     <string name="steam_friend_code_copied">Código de amigo copiado</string>
     <string name="steam_profile_link">Link do perfil</string>
+    <string name="store_notif_free_space">%1$s livres</string>
+    <string name="store_notif_retry">Repetir</string>
 </resources>

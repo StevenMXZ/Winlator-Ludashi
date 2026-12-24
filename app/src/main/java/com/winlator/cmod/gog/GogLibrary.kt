@@ -19,7 +19,14 @@ internal data class GogState(
     val signedIn: Boolean = false, val loading: Boolean = false, val error: String = "",
     val activeId: String = "", val stage: String = "", val done: Long = 0, val total: Long = 0, val speed: Long = 0,
     val busy: Boolean = false, val cancellable: Boolean = true, val revision: Int = 0
-)
+) {
+    fun incompleteTransfers(): List<JSONObject> = transfers.values
+        .filter {
+            val s = it.optString("status")
+            s != "completed" && s != "cancelled"
+        }
+        .sortedByDescending { it.optLong("updated") }
+}
 
 object GogLibrary {
     internal val mutable = MutableStateFlow(GogState())

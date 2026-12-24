@@ -12,6 +12,7 @@
     <string name="hud_cpu_temp">Temp. CPU</string>
     <string name="hud_battery_temp">Temp. bateria</string>
     <string name="hud_battery_level">Bateria %</string>
+    <string name="hud_battery_eta">Tempo bat.</string>
     <string name="hud_gpu_name">Nome da GPU</string>
     <string name="hud_renderer">Renderizador</string>
     <string name="hud_cpu_frequency">Frequência da CPU</string>

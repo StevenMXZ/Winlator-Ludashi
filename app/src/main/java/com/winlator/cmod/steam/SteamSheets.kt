@@ -100,7 +100,7 @@ object SteamSheets {
             if (SteamSession.installErrorAppId == id && SteamSession.installError.isNotBlank()) Text(SteamSession.installError,
                 Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.error)
             SteamStoreDetails(id, installed, state)
-            if (state.downloading && state.id == id) SteamDownloadPanel(state)
+            if (state.id == id && (state.downloading || (!installed && state.name.isNotBlank()))) SteamDownloadPanel(state)
             else if (!state.signedIn) {
                 Text(steamStatusText(state.status), Modifier.padding(horizontal = 16.dp, vertical = 4.dp).heightIn(max = 48.dp), style = MaterialTheme.typography.bodySmall)
                 if (!state.restoring && !state.gameActive) TextButton(modifier = Modifier.padding(horizontal = 16.dp), onClick = {

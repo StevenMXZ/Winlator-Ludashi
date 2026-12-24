@@ -31,19 +31,45 @@ class GogDownloadService : Service() {
         val installer = intent?.getStringExtra("installer")
         if (gameId == null || installer == null || containerId <= 0) { stopSelf(); return START_NOT_STICKY }
         if (!stopped.compareAndSet(false, true)) return START_NOT_STICKY
-        startForeground(311, com.winlator.cmod.stores.DownloadNotifications.build(this, "gog-downloads", "GOG", getString(R.string.gog_preparing)))
+        val notifId = com.winlator.cmod.stores.DownloadNotifications.gameNotificationId("GOG", gameId)
+        com.winlator.cmod.stores.DownloadNotifications.cancel(this, notifId)
+        val previous = GogLibrary.mutable.value.transfers[gameId]
+        val prevDone = previous?.optLong("done", 0L)?.coerceAtLeast(0L) ?: 0L
+        val prevTotal = previous?.optLong("total", 0L)?.coerceAtLeast(0L) ?: 0L
+        val prevTitle = previous?.optString("title").orEmpty()
+        val gogCoverStart = com.winlator.cmod.stores.DownloadNotifications.resolveGogCover(this, gameId)
+        startForeground(311, com.winlator.cmod.stores.DownloadNotifications.build(this, "gog-downloads", "GOG", prevTitle.ifBlank { getString(R.string.gog_preparing) }, prevDone, prevTotal, getString(R.string.gog_preparing), coverPath = gogCoverStart, gameKey = gameId))
         GogLibrary.cancelRequested = false
         GogLibrary.cancelled = false
-        GogLibrary.mutable.update { it.copy(busy = true, cancellable = true, activeId = gameId, stage = getString(R.string.gog_preparing), error = "", done = 0, total = 0, speed = 0) }
+        GogLibrary.mutable.update { it.copy(busy = true, cancellable = true, activeId = gameId, stage = getString(R.string.gog_preparing), error = "", done = prevDone, total = prevTotal, speed = 0) }
         GogLibrary.worker.execute {
             try { install(gameId, containerId, JSONObject(installer)) }
             catch (error: Exception) {
                 val state = GogLibrary.mutable.value
                 val paused = GogLibrary.cancelled || com.winlator.cmod.stores.StoreSessions.paused
+                val cancelReq = GogLibrary.cancelRequested
                 val message = if (paused) "" else error.message ?: "GOG installation failed"
                 val game = state.games.find { it.id == gameId } ?: state.transfers[gameId]?.let { runCatching { GogGame.parse(it) }.getOrNull() }
-                if (game != null) runCatching { GogTransfers.save(this, game, if (paused) { if (GogLibrary.cancelRequested) "cancelled" else "paused" } else "failed", state.done, state.total, containerId, installer, message) }
-                GogLibrary.mutable.update { it.copy(error = message) }
+                val downloadDir = File(com.winlator.cmod.stores.StoreDownloadPreferences.folder(this, "gog"), gameId)
+                val retained = runCatching {
+                    downloadDir.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() }
+                }.getOrDefault(0L).let { if (it > 0L) it else state.done }
+                val totalSize = state.total.coerceAtLeast(retained)
+                if (game != null) {
+                    val status = if (paused) { if (cancelReq) "cancelled" else "paused" } else "failed"
+                    runCatching { GogTransfers.save(this, game, status, retained, totalSize, containerId, installer, message) }
+                    val gogCover = com.winlator.cmod.stores.DownloadNotifications.resolveGogCover(this, gameId)
+                    if (!cancelReq) {
+                        if (paused) {
+                            com.winlator.cmod.stores.DownloadNotifications.paused(this, notifId, "gog-downloads", "GOG", game.title, gameId, retained, totalSize, coverPath = gogCover, storageDir = downloadDir)
+                        } else {
+                            com.winlator.cmod.stores.DownloadNotifications.failed(this, notifId, "gog-downloads", "GOG", game.title, gameId, retained, totalSize, message, coverPath = gogCover, storageDir = downloadDir)
+                        }
+                    } else {
+                        com.winlator.cmod.stores.DownloadNotifications.cancel(this, notifId)
+                    }
+                }
+                GogLibrary.mutable.update { it.copy(error = message, done = retained) }
             }
             finally {
                 GogLibrary.mutable.update { it.copy(busy = false, cancellable = true, stage = "") }
@@ -61,7 +87,8 @@ class GogDownloadService : Service() {
         check(Innoextract.isAvailable(this)) { "The GOG installer extractor is unavailable" }
         check(GogLibrary.mutable.value.installed[id] == null) { "This GOG game is already installed" }
         val game = GogLibrary.mutable.value.games.find { it.id == id } ?: GogLibrary.mutable.value.transfers[id]?.let { GogGame.parse(it) } ?: error("GOG game is missing from the library")
-        GogTransfers.save(this, game, "preparing", 0, 0, containerId, installer.toString())
+        val existing = GogLibrary.mutable.value.transfers[id]
+        GogTransfers.save(this, game, "preparing", existing?.optLong("done", 0L) ?: 0L, existing?.optLong("total", 0L) ?: 0L, containerId, installer.toString())
         val container = ContainerManager(this).getContainerById(containerId) ?: error("Container no longer exists")
         val downloads = File(com.winlator.cmod.stores.StoreDownloadPreferences.folder(this, "gog"), id).apply { mkdirs() }
         val parts = installer.getJSONArray("files")
@@ -104,7 +131,7 @@ class GogDownloadService : Service() {
                         lastUpdate = now
                     }
                     val gogCover = com.winlator.cmod.stores.DownloadNotifications.resolveGogCover(this, id)
-                    com.winlator.cmod.stores.DownloadNotifications.update(this, 311, "gog-downloads", "GOG", game.title, completed + done, GogLibrary.mutable.value.total, getString(R.string.gog_downloading), speed = speed, coverPath = gogCover, storageDir = downloads)
+                    com.winlator.cmod.stores.DownloadNotifications.update(this, 311, "gog-downloads", "GOG", game.title, completed + done, GogLibrary.mutable.value.total, getString(R.string.gog_downloading), speed = speed, coverPath = gogCover, storageDir = downloads, gameKey = id)
                     if (now - lastSaved >= 1000) {
                         val current = GogLibrary.mutable.value
                         GogTransfers.save(this, game, "downloading", current.done, current.total, containerId, installer.toString())

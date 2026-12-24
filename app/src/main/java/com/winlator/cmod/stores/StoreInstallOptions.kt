@@ -106,8 +106,19 @@ internal fun preferredStoreUpload(uploads: List<StoreUpload>, locale: Locale): I
             if (extra == null && gog.activeId == gameId) GogDownloadPanel(gog)
             else if (extra != null && remote?.activeGame?.id == gameId) StoreTransferPanel(extra, remote)
         }
+        if (extra == null && (!busy || gog.activeId != gameId)) {
+            gog.transfers[gameId]?.takeIf {
+                val s = it.optString("status")
+                s != "completed" && s != "cancelled"
+            }?.let {
+                GogDownloadPanel(gog, transfer = it)
+            }
+        }
         if (extra != null && remote != null && remote.activeGame?.id != gameId) {
-            remote.transfers[storeHash(gameId).take(32)]?.takeIf { it.optString("status") != "completed" }?.let {
+            remote.transfers[storeHash(gameId).take(32)]?.takeIf {
+                val s = it.optString("status")
+                s != "completed" && s != "cancelled"
+            }?.let {
                 StoreTransferPanel(extra, remote, transfer = it)
             }
         }

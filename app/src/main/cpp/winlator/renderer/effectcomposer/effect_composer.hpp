@@ -83,7 +83,7 @@ class EffectComposer {
         VkDevice device = VK_NULL_HANDLE;
         VkDescriptorSetLayout descriptorSetLayout = VK_NULL_HANDLE;
 
-        std::unique_ptr<ComposerTexture> createComposerTexture(AHardwareBuffer *buffer, int width, int height, bool forceRgbaOutput = false);
+        std::unique_ptr<ComposerTexture> createComposerTexture(AHardwareBuffer *buffer, int width, int height, bool forceRgbaOutput = false, bool wantBlitOnly = false);
         std::unique_ptr<ComposerTexture> createComposerTexture(AHardwareBuffer *buffer, int width, int height, EGLRenderer *renderer);
 
         void destroyComposerTexture(std::unique_ptr<ComposerTexture> composerTexture);

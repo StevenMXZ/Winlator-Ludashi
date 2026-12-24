@@ -2114,6 +2114,41 @@ public class XServerDisplayActivity extends AppCompatActivity {
         }
     }
 
+    public int getVulkanPostFXMode() {
+        int fallback = safeParseInt(getGraphicsPreference("graphicsPostFXMode"));
+        return Math.max(0, Math.min(21, preferences.getInt("vulkan_postfx_mode", fallback)));
+    }
+
+    public void setVulkanPostFXMode(int mode) {
+        int safe = Math.max(0, Math.min(21, mode));
+        preferences.edit().putInt("vulkan_postfx_mode", safe).apply();
+        if (xServerView instanceof VulkanRendererControls) {
+            VulkanRendererControls vk = (VulkanRendererControls) xServerView;
+            if (safe > 0) {
+                vk.setSharpness(getVulkanPostFXStrength());
+            }
+            vk.setPostFXMode(safe);
+        }
+        if (safe <= 4) {
+            Spinner spPostFX = findViewById(R.id.SPPostFXMode);
+            if (spPostFX != null && spPostFX.getAdapter() != null && safe < spPostFX.getAdapter().getCount()) {
+                spPostFX.setSelection(safe, false);
+            }
+        }
+    }
+
+    public float getVulkanPostFXStrength() {
+        return Math.max(0f, Math.min(1f, preferences.getFloat("vulkan_postfx_strength", 0.65f)));
+    }
+
+    public void setVulkanPostFXStrength(float strength) {
+        float safe = Math.max(0f, Math.min(1f, strength));
+        preferences.edit().putFloat("vulkan_postfx_strength", safe).apply();
+        if (xServerView instanceof VulkanRendererControls) {
+            ((VulkanRendererControls) xServerView).setSharpness(safe);
+        }
+    }
+
     public int getTonemapCurve() {
         return Math.max(0, Math.min(2, preferences.getInt("tonemap_curve_v2", 0)));
     }

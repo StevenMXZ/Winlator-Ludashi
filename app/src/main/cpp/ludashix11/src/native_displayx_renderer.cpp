@@ -595,7 +595,7 @@ class DisplayXNativeRenderer final : public NativeRenderer {
     }
     bool ReadyToDraw() const override {
         std::lock_guard lock(queue->mutex);
-        return queue->pending.size() < (config.performanceMode ? 3u : 1u);
+        return queue->pending.size() < (config.performanceMode ? 16u : 1u);
     }
     size_t PollCompleted(size_t limit) override {
         std::lock_guard lock(queue->mutex);

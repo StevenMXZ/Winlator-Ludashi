@@ -47,10 +47,16 @@ class StoreDownloadService : Service() {
             val sameUpload = upload != null && previousUpload != null && previousUpload.optString("id") == upload.optString("id") &&
                 previousUpload.optString("name") == upload.optString("name")
             val root = StoreTransfers.partialRoot(this@StoreDownloadService, game, previous.takeIf { sameUpload })
+            val prevDone = if (sameUpload) previous?.optLong("done", 0L)?.coerceAtLeast(0L) ?: 0L else 0L
+            val prevTotal = if (sameUpload) previous?.optLong("total", 0L)?.coerceAtLeast(0L) ?: 0L else 0L
+            val gameNotifId = DownloadNotifications.gameNotificationId(selected.title, game.key)
+            val storeCover = DownloadNotifications.resolveStoreCover(this@StoreDownloadService, selected.id, game.key)
+            DownloadNotifications.cancel(this@StoreDownloadService, gameNotifId)
             fun persist(status: String, done: Long, total: Long, error: String = "") =
                 StoreTransfers.save(this@StoreDownloadService, game, status, done, total, container, uploadJson, root, error)
-            state.update { it.copy(activeGame = game, loading = false, stage = preparing, done = 0, total = 0, speed = 0, error = "") }
+            state.update { it.copy(activeGame = game, loading = false, stage = preparing, done = prevDone, total = prevTotal, speed = 0, error = "") }
             StoreSessions.setLibraryVisibility(this@StoreDownloadService, selected, game.id, true)
+            var currentStorageDir: File? = null
             try {
                 StoreNetwork.check(this@StoreDownloadService, selected)
                 val source = upload ?: error("Choose a Windows download")
@@ -58,12 +64,12 @@ class StoreDownloadService : Service() {
                     StoreTransfers.removePartial(StoreTransfers.partialRoot(this@StoreDownloadService, game, previous), game, previousUpload)
                 }
                 val downloadFolder = StoreTransfers.partialFolder(root, game, source)
+                currentStorageDir = downloadFolder
                 check((staging.mkdirs() || staging.isDirectory) && (downloadFolder.mkdirs() || downloadFolder.isDirectory)) {
                     "Could not create game download directories"
                 }
-                val storeCover = DownloadNotifications.resolveStoreCover(this@StoreDownloadService, selected.id, game.key)
-                DownloadNotifications.update(this@StoreDownloadService, 312, "store-downloads", selected.title, game.title, 0, 0, preparing, true, coverPath = storeCover, storageDir = downloadFolder)
-                persist("preparing", 0, 0)
+                DownloadNotifications.update(this@StoreDownloadService, 312, "store-downloads", selected.title, game.title, prevDone, prevTotal, preparing, true, coverPath = storeCover, storageDir = downloadFolder, gameKey = game.key)
+                persist("preparing", prevDone, prevTotal)
                 var meter = TransferMeter()
                 var base = 0L
                 var last = -200L
@@ -75,7 +81,7 @@ class StoreDownloadService : Service() {
                     last = now
                     state.update { it.copy(done = done, speed = speed) }
                     val current = state.value
-                    DownloadNotifications.update(this@StoreDownloadService, 312, "store-downloads", selected.title, game.title, done, current.total, current.stage, speed = speed, coverPath = storeCover, storageDir = downloadFolder)
+                    DownloadNotifications.update(this@StoreDownloadService, 312, "store-downloads", selected.title, game.title, done, current.total, current.stage, speed = speed, coverPath = storeCover, storageDir = downloadFolder, gameKey = game.key)
                     if (now - lastSaved >= 1000) {
                         persist("downloading", done, current.total)
                         lastSaved = now
@@ -90,7 +96,7 @@ class StoreDownloadService : Service() {
                         stagingFolder = staging,
                         onStage = { stageText ->
                             state.update { it.copy(stage = stageText, speed = 0) }
-                            DownloadNotifications.update(this@StoreDownloadService, 312, "store-downloads", selected.title, game.title, state.value.done, state.value.total, stageText, state.value.total <= 0, coverPath = storeCover, storageDir = downloadFolder)
+                            DownloadNotifications.update(this@StoreDownloadService, 312, "store-downloads", selected.title, game.title, state.value.done, state.value.total, stageText, state.value.total <= 0, coverPath = storeCover, storageDir = downloadFolder, gameKey = game.key)
                         },
                         onTotal = { totalBytes, alreadyDone ->
                             meter = TransferMeter()
@@ -112,7 +118,7 @@ class StoreDownloadService : Service() {
                         launchCommand = outcome.launchCommand
                     )
                     persist("completed", outcome.bytesDownloaded, outcome.bytesDownloaded)
-                    DownloadNotifications.completed(this@StoreDownloadService, DownloadNotifications.gameNotificationId(selected.title, game.key), "store-downloads", selected.title, game.title, coverPath = storeCover, storageDir = downloadFolder)
+                    DownloadNotifications.completed(this@StoreDownloadService, gameNotifId, "store-downloads", selected.title, game.title, coverPath = storeCover, storageDir = downloadFolder)
                     runCatching { StoreTransfers.removePartial(root, game, source) }
                 } else {
                     val selectedUpload = StoreUpload(source.getString("id"), source.getString("name"), source.optLong("size"))
@@ -134,7 +140,7 @@ class StoreDownloadService : Service() {
                     persist("installing", bytes, bytes)
                     StoreInstalls.publish(this@StoreDownloadService, game, staging, container)
                     persist("completed", bytes, bytes)
-                    DownloadNotifications.completed(this@StoreDownloadService, DownloadNotifications.gameNotificationId(selected.title, game.key), "store-downloads", selected.title, game.title, coverPath = storeCover, storageDir = downloadFolder)
+                    DownloadNotifications.completed(this@StoreDownloadService, gameNotifId, "store-downloads", selected.title, game.title, coverPath = storeCover, storageDir = downloadFolder)
                     runCatching { StoreTransfers.removePartial(root, game, source) }
                 }
             } catch (error: Exception) {
@@ -145,8 +151,14 @@ class StoreDownloadService : Service() {
                     if (selected == LudashiStore.EPIC) EgsDownloader.retainedBytes(pf)
                     else StoreTransfers.partialArchive(pf, candidate).length()
                 }.getOrDefault(0L) } ?: 0L
-                persist(if (stopped) "paused" else "failed", retained, state.value.total, message)
+                val totalSize = state.value.total.coerceAtLeast(retained)
+                persist(if (stopped) "paused" else "failed", retained, totalSize, message)
                 state.update { it.copy(error = message) }
+                if (stopped) {
+                    DownloadNotifications.paused(this@StoreDownloadService, gameNotifId, "store-downloads", selected.title, game.title, game.key, retained, totalSize, coverPath = storeCover, storageDir = currentStorageDir)
+                } else {
+                    DownloadNotifications.failed(this@StoreDownloadService, gameNotifId, "store-downloads", selected.title, game.title, game.key, retained, totalSize, message, coverPath = storeCover, storageDir = currentStorageDir)
+                }
             } finally {
                 StoreSessions.discard(folder)
                 state.update { it.copy(activeGame = null, stage = "", speed = 0) }

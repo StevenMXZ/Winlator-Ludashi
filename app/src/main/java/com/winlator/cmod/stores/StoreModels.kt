@@ -52,6 +52,13 @@ internal data class StoreSnapshot(
 
     fun gameForTransfer(record: JSONObject?): StoreGame? =
         if (record == null) activeGame else StoreGame.parse(record.getJSONObject("game"))
+
+    fun incompleteTransfers(): List<JSONObject> = transfers.values
+        .filter {
+            val s = it.optString("status")
+            s != "completed" && s != "cancelled"
+        }
+        .sortedByDescending { it.optLong("updated") }
 }
 internal fun atomicStoreFile(file: File, content: String) {
     file.parentFile?.mkdirs()

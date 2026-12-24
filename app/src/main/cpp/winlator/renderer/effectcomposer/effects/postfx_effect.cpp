@@ -24,6 +24,18 @@ VkResult PostFXEffect::create() {
         return result;
     }
 
+    VkSpecializationMapEntry specEntry = {
+        .constantID = 0,
+        .offset = 0,
+        .size = sizeof(int)
+    };
+    VkSpecializationInfo specInfo = {
+        .mapEntryCount = 1,
+        .pMapEntries = &specEntry,
+        .dataSize = sizeof(int),
+        .pData = &effectId
+    };
+
     VkPipelineShaderStageCreateInfo shaderStageInfo = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
         .pNext = nullptr,
@@ -31,7 +43,7 @@ VkResult PostFXEffect::create() {
         .stage = VK_SHADER_STAGE_COMPUTE_BIT,
         .module = module,
         .pName = "main",
-        .pSpecializationInfo = nullptr
+        .pSpecializationInfo = &specInfo
     };
 
     VkPushConstantRange pushConstants = {

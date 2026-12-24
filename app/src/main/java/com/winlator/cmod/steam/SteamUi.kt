@@ -33,23 +33,74 @@ data class SteamUiSnapshot(val signedIn: Boolean, val gameActive: Boolean, val s
 }
 
 @Composable fun SteamDownloadPanel(state: SteamUiSnapshot) {
-    if (!state.downloading) return
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var confirmDelete by remember(state.id) { mutableStateOf(false) }
+    val installed = remember(state.id, state.downloading, state.tick) {
+        state.id > 0 && java.io.File(context.filesDir, "steam-library/${state.id}.json").isFile
+    }
+    val hasPaused = !state.downloading && state.id > 0 && state.name.isNotBlank() && !installed
+    if (!state.downloading && !hasPaused) return
+    val failure = if (hasPaused && SteamSession.installErrorAppId == state.id) SteamSession.installError.takeIf { it.isNotBlank() } else null
+    val progressColor = when {
+        state.downloading -> MaterialTheme.colorScheme.primary
+        failure != null -> MaterialTheme.colorScheme.error
+        else -> androidx.compose.ui.graphics.Color(0xFFFBBF24)
+    }
     OutlinedCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
-        Row(Modifier.padding(12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            SteamAppArt(state.id, "cover", Modifier.size(44.dp, 66.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(state.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    if (state.total > 0) LinearProgressIndicator(progress = { (state.done.toFloat() / state.total).coerceIn(0f, 1f) }, modifier = Modifier.weight(1f))
-                    else LinearProgressIndicator(modifier = Modifier.weight(1f))
-                    IconButton(onClick = { SteamSession.cancel() }, modifier = Modifier.size(36.dp)) {
-                        Icon(androidx.compose.material.icons.Icons.Outlined.Pause, uiStr(R.string.steam_ui_pause_download))
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SteamAppArt(state.id, "cover", Modifier.size(44.dp, 66.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(state.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                    if (state.downloading || state.total > 0) {
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            if (state.total > 0) LinearProgressIndicator(
+                                progress = { (state.done.toFloat() / state.total).coerceIn(0f, 1f) },
+                                modifier = Modifier.weight(1f),
+                                color = progressColor
+                            ) else LinearProgressIndicator(modifier = Modifier.weight(1f), color = progressColor)
+                            if (state.downloading) IconButton(onClick = { SteamSession.cancel() }, modifier = Modifier.size(36.dp)) {
+                                Icon(androidx.compose.material.icons.Icons.Outlined.Pause, uiStr(R.string.steam_ui_pause_download))
+                            }
+                        }
                     }
+                    Text(
+                        if (state.downloading) downloadTimingText(state)
+                        else "Steam · " + uiStr(if (failure != null) R.string.store_download_failed else R.string.store_download_paused),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (failure != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (state.total > 0) Text("${state.done / 1048576} / ${state.total / 1048576} MB", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Text(downloadTimingText(state), style = MaterialTheme.typography.labelSmall)
-                Text("${state.done / 1048576} / ${state.total / 1048576} MB", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (hasPaused) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        enabled = state.signedIn && !state.gameActive && SteamSession.installRequestId == 0,
+                        onClick = { SteamSession.install(state.id) }
+                    ) { Text(uiStr(if (failure != null) R.string.store_retry_download else R.string.steam_ui_resume)) }
+                    TextButton(
+                        enabled = !state.gameActive,
+                        onClick = { confirmDelete = true }
+                    ) { Text(uiStr(R.string.steam_download_cancel_delete), color = MaterialTheme.colorScheme.error) }
+                }
+                if (failure != null) Text(steamStatusText(failure), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
         }
+    }
+    if (confirmDelete && hasPaused) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(uiStr(R.string.steam_download_cancel_delete)) },
+            text = { Text(uiStr(R.string.steam_download_cancel_confirm)) },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(uiStr(R.string.steam_ui_cancel)) } },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    SteamSession.discardPaused(state.id)
+                }) { Text(uiStr(R.string.steam_download_cancel_delete), color = MaterialTheme.colorScheme.error) }
+            }
+        )
     }
 }
 

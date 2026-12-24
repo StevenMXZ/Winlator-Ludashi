@@ -146,6 +146,8 @@ struct SyncRing {
 
 struct ComposerTexture {
     bool sizeChanged = false;
+    bool canBlit = false;
+    bool blitOnly = false;
     std::unique_ptr<VulkanTexture> base;
 
     uint32_t currentStaging = 0;

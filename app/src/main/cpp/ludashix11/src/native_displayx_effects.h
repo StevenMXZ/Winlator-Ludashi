@@ -54,7 +54,8 @@ public:
                                  int srcHeight,
                                  uint32_t cachedFormat,
                                  int syncFd,
-                                 bool *consumedInputFence);
+                                 bool *consumedInputFence,
+                                 bool forceRgbaForBgra = true);
 
     void EvictUnused(const std::unordered_set<uint64_t>& liveDrawableIds);
     void Reset();

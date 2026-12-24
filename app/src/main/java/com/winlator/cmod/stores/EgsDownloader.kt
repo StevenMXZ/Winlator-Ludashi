@@ -152,7 +152,10 @@ internal object EgsDownloader {
             StoreNetwork.check(context, LudashiStore.EPIC)
             try {
                 return StoreNetwork.bytes(context, LudashiStore.EPIC, url, max = 96 * 1024 * 1024)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
+                StoreNetwork.check(context, LudashiStore.EPIC)
                 lastError = e
             }
         }
@@ -183,7 +186,10 @@ internal object EgsDownloader {
                 }
                 onWorkingCdn(idx)
                 return data
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
+                StoreNetwork.check(context, LudashiStore.EPIC)
                 lastError = e
                 if (attempt >= 1) Thread.sleep(250L * attempt)
             }

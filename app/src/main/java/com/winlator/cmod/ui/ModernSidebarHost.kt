@@ -132,6 +132,9 @@ class ModernSidebarController internal constructor(internal val activity: XServe
             else -> R.id.BTItemFPS
         }
         activity.findViewById<View>(button)?.performClick()
+        if (panel == R.id.LLSubFPS) {
+            (root.findViewWithTag<View>("complete-options") as? CompleteHudOptions)?.syncLayout()
+        }
         if (opened && panel == R.id.LLSubGraphics) activity.requestSidebarRuntimeStatus()
         else activity.cancelSidebarRuntimeStatus()
         if (opened && panel != R.id.LLSubTaskManager) {
@@ -603,6 +606,7 @@ internal data class SidebarFieldSnapshot(
 private fun hudMetrics(group: ViewGroup): List<Triple<String, Boolean, Boolean>> {
     val values = mutableListOf<Triple<String, Boolean, Boolean>>()
     fun visit(view: View) {
+        if (view.visibility != View.VISIBLE) return
         if (view is CompoundButton) values.add(Triple(view.text.toString(), view.isChecked, view.isEnabled))
         else if (view is ViewGroup) for (i in 0 until view.childCount) visit(view.getChildAt(i))
     }
@@ -992,16 +996,11 @@ private fun ScreenEffectsChipCard(activity: XServerDisplayActivity) {
             "natural" to "Natural",
             "vibrance" to "Vibrance",
             "curves" to "Curves",
-            "caslite" to "CAS Lite",
             "technicolor" to "Technicolor",
             "levels" to "Levels",
             "cinematic" to "Cinematic",
             "competitive" to "Competitive",
-            "adaptivesharpen" to "Adaptive Sharp",
-            "arcade" to "Arcade",
-            "upscalesharp" to "Upscale Sharp",
-            "pixelclean" to "Pixel Clean",
-            "colorboost" to "Color Boost"
+            "arcade" to "Arcade"
         )
     }
     var activeSet by remember(activity) {
@@ -1149,77 +1148,79 @@ private fun ManualTonemapCard(activity: XServerDisplayActivity) {
 
 @Composable
 private fun VulkanEffectsCard(state: ModernSidebarController) {
-    val refresh = remember(state) { { state.refresh() } }
-    val rawFields = state.fields(R.id.LLSubScreen)
-    val postFxField = rawFields.firstOrNull { it.view.id == R.id.SPPostFXMode }
-    val reshadeEffectField = rawFields.firstOrNull { it.view.id == R.id.SPReshadeEffect }
-    val reshadeStrengthField = rawFields.firstOrNull { it.view.id == R.id.SBReshadeStrength }
+    val activity = state.activity
+    val effects = remember {
+        listOf(
+            3 to "HDR",
+            12 to "Vivid",
+            15 to "Filmic",
+            10 to "Game Clarity",
+            20 to "Anime Edge",
+            2 to "CRT",
+            1 to "DLS",
+            4 to "Natural",
+            5 to "Vibrance",
+            6 to "Curves",
+            8 to "Technicolor",
+            9 to "Levels",
+            11 to "Cinematic",
+            13 to "Competitive",
+            16 to "Arcade",
+            17 to "Retro CRT",
+            19 to "Pixel Clean",
+            21 to "Color Boost"
+        )
+    }
+    var selectedMode by remember(activity) { mutableIntStateOf(activity.vulkanPostFXMode) }
+    var strength by remember(activity) { mutableFloatStateOf(activity.vulkanPostFXStrength) }
 
-    if (postFxField == null && reshadeEffectField == null && reshadeStrengthField == null) return
+    fun selectMode(mode: Int) {
+        val next = if (selectedMode == mode) 0 else mode
+        selectedMode = next
+        activity.setVulkanPostFXMode(next)
+    }
 
     SidebarPanelCard {
-        SidebarSectionTitle("Post-FX & ReShade")
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            SidebarSectionTitle("Screen Effects")
+            Spacer(Modifier.weight(1f))
+            if (selectedMode != 0) {
+                Text(
+                    text = "Clear",
+                    style = SidebarText.caption().copy(fontWeight = FontWeight.SemiBold),
+                    color = controlAccentColor(),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            selectedMode = 0
+                            activity.setVulkanPostFXMode(0)
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
         Spacer(Modifier.height(8.dp))
-        if (postFxField != null) {
-            val spinner = postFxField.view as? Spinner
-            val snap = postFxField.snapshot
-            if (spinner != null && snap.options.isNotEmpty()) {
-                var idx by remember(snap.selected) { mutableIntStateOf(snap.selected) }
-                SidebarDropdownField(
-                    caption = uiStr(R.string.sidebar_post_effect),
-                    options = snap.options,
-                    selectedIndex = idx.coerceIn(0, snap.options.lastIndex),
-                    enabled = snap.enabled,
-                    onSelect = { next ->
-                        idx = next
-                        spinner.setSelection(next)
-                        refresh()
-                    }
-                )
+        effects.chunked(2).forEachIndexed { rowIdx, pair ->
+            if (rowIdx > 0) Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                pair.forEach { (id, label) ->
+                    ModePill(label, selectedMode == id, true, Modifier.weight(1f)) { selectMode(id) }
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
             }
         }
-        if (postFxField != null && (reshadeEffectField != null || reshadeStrengthField != null)) {
-            HorizontalDivider(Modifier.padding(vertical = 8.dp), color = dividerColor())
-        }
-        if (reshadeEffectField != null) {
-            val spinner = reshadeEffectField.view as? Spinner
-            val snap = reshadeEffectField.snapshot
-            if (spinner != null && snap.options.isNotEmpty()) {
-                var idx by remember(snap.selected) { mutableIntStateOf(snap.selected) }
-                SidebarDropdownField(
-                    caption = "ReShade",
-                    options = snap.options,
-                    selectedIndex = idx.coerceIn(0, snap.options.lastIndex),
-                    enabled = snap.enabled,
-                    onSelect = { next ->
-                        idx = next
-                        spinner.setSelection(next)
-                        refresh()
-                    }
-                )
-            }
-        }
-        if (reshadeStrengthField != null) {
-            val seekBar = reshadeStrengthField.view as? android.widget.SeekBar
-            val snap = reshadeStrengthField.snapshot
-            if (seekBar != null) {
-                val safeMax = snap.max.coerceAtLeast(1f)
-                var value by remember(snap.value) { mutableFloatStateOf(snap.value.coerceIn(0f, safeMax)) }
-                Spacer(Modifier.height(6.dp))
-                SidebarSlider(
-                    label = uiStr(R.string.sidebar_strength),
-                    valueText = "${value.roundToInt()}%",
-                    value = value,
-                    onValueChange = {
-                        value = it
-                        val target = it.roundToInt()
-                        if (seekBar.progress != target) seekBar.progress = target
-                    },
-                    valueRange = 0f..safeMax,
-                    enabled = snap.enabled,
-                    onValueChangeFinished = refresh
-                )
-            }
+        if (selectedMode != 0) {
+            Spacer(Modifier.height(10.dp))
+            SidebarSlider(
+                label = uiStr(R.string.sidebar_strength),
+                valueText = "${(strength * 100f).roundToInt()}%",
+                value = strength,
+                onValueChange = {
+                    strength = it
+                    activity.setVulkanPostFXStrength(it)
+                },
+                valueRange = 0f..1f
+            )
         }
     }
 }
@@ -1276,12 +1277,13 @@ private fun HudCheckboxGrid(group: ViewGroup, metrics: List<Triple<String, Boole
                 val fields = if (row is ViewGroup)
                     (0 until row.childCount).map { row.getChildAt(it) }
                 else listOf(row)
-                val checkboxes = fields.filterIsInstance<android.widget.CheckBox>()
+                val checkboxes = fields.filterIsInstance<android.widget.CheckBox>().filter { it.visibility == View.VISIBLE }
                 if (checkboxes.isNotEmpty()) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         checkboxes.forEach { field ->
                             HudMetricCell(field, field.isChecked, Modifier.weight(1f), refresh)
                         }
+                        if (checkboxes.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
             }

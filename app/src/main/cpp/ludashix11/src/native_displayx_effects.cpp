@@ -182,6 +182,8 @@ struct Entry {
     int width = 0;
     int height = 0;
     uint32_t format = 0;
+    bool canBlit = false;
+    bool blitOnly = false;
     VkDescriptorPool pool = VK_NULL_HANDLE;
     std::unique_ptr<VkTex> base;
     std::array<std::unique_ptr<VkTex>, 2> staging;
@@ -191,6 +193,7 @@ struct Entry {
     uint32_t curStaging = 0;
     uint32_t curOutput = 0;
     Ring ring;
+    std::array<VkCommandBuffer, 4> blitCbs{};
 
     VkTex *NextStaging() { auto *t = staging[curStaging].get(); curStaging ^= 1; return t; }
     VkDescriptorSet StagingSet(VkTex *src) {
@@ -226,7 +229,6 @@ struct DisplayXEffectProcessor::Impl {
     std::vector<PipelineObj> effectPipelines;
     PipelineObj copyRgbaPipeline;
     PipelineObj tonemapPipeline;
-    PipelineObj postfxPipeline;
     DisplayXTonemapParams tonemapParams{};
     bool effectsDirty = false;
 
@@ -244,7 +246,8 @@ struct DisplayXEffectProcessor::Impl {
         p = {};
     }
 
-    bool CreatePipeline(const uint32_t *code, size_t codeBytes, size_t pushSize, bool isTonemap, PipelineObj &out) {
+    bool CreatePipeline(const uint32_t *code, size_t codeBytes, size_t pushSize, bool isTonemap, PipelineObj &out,
+                        const VkSpecializationInfo *specInfo = nullptr) {
         VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         smci.codeSize = codeBytes;
         smci.pCode = code;
@@ -263,7 +266,7 @@ struct DisplayXEffectProcessor::Impl {
         }
 
         VkComputePipelineCreateInfo cpci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        cpci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr};
+        cpci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", specInfo};
         cpci.layout = out.layout;
         const VkResult res = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpci, nullptr, &out.pipeline);
         vkDestroyShaderModule(device, mod, nullptr);
@@ -376,8 +379,6 @@ struct DisplayXEffectProcessor::Impl {
 
         CreatePipeline(copy_rgba_spv, sizeof(copy_rgba_spv), sizeof(BasicPushConstants), false, copyRgbaPipeline);
         CreatePipeline(tonemap_spv, sizeof(tonemap_spv), sizeof(TonemapPushConstants), true, tonemapPipeline);
-        CreatePipeline(postfx_spv, sizeof(postfx_spv), sizeof(PostFXPushConstants), false, postfxPipeline);
-        postfxPipeline.isPostFX = true;
         initialized = true;
         effectsDirty = true;
         XPP_FX_LOG("Initialized lazy X++ DisplayX EffectComposer");
@@ -389,16 +390,11 @@ struct DisplayXEffectProcessor::Impl {
         if (name == "natural") return 4;
         if (name == "vibrance") return 5;
         if (name == "curves") return 6;
-        if (name == "caslite") return 7;
         if (name == "technicolor") return 8;
         if (name == "levels") return 9;
         if (name == "cinematic") return 11;
         if (name == "competitive") return 13;
-        if (name == "adaptivesharpen") return 14;
         if (name == "arcade") return 16;
-        if (name == "upscalesharp") return 18;
-        if (name == "pixelclean") return 19;
-        if (name == "colorboost") return 21;
         return 0;
     }
 
@@ -416,14 +412,16 @@ struct DisplayXEffectProcessor::Impl {
             else if (name == "vivid") ok = CreatePipeline(vivid_spv, sizeof(vivid_spv), sizeof(BasicPushConstants), false, p);
             else if (name == "filmic") ok = CreatePipeline(filmic_spv, sizeof(filmic_spv), sizeof(BasicPushConstants), false, p);
             else if (name == "gameclarity") ok = CreatePipeline(gameclarity_spv, sizeof(gameclarity_spv), sizeof(BasicPushConstants), false, p);
-            else if (const int fxId = PostFXIdForName(name); fxId != 0 && postfxPipeline.pipeline) {
-                p.layout = postfxPipeline.layout;
-                p.pipeline = postfxPipeline.pipeline;
-                p.isPostFX = true;
-                p.ownsHandles = false;
-                p.effectId = fxId;
-                p.strength = 0.55f;
-                ok = true;
+            else if (const int fxId = PostFXIdForName(name); fxId != 0) {
+                VkSpecializationMapEntry entry{0, 0, sizeof(int)};
+                VkSpecializationInfo spec{1, &entry, sizeof(int), &fxId};
+                ok = CreatePipeline(postfx_spv, sizeof(postfx_spv), sizeof(PostFXPushConstants), false, p, &spec);
+                if (ok) {
+                    p.isPostFX = true;
+                    p.ownsHandles = true;
+                    p.effectId = fxId;
+                    p.strength = 0.55f;
+                }
             }
             if (ok) effectPipelines.push_back(p);
         }
@@ -486,16 +484,18 @@ struct DisplayXEffectProcessor::Impl {
             return nullptr;
         }
 
-        VkImageViewCreateInfo ivci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-        ivci.image = tex->image;
-        ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        ivci.format = vkFmt;
-        ivci.components = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
-        ivci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        if (vkCreateImageView(device, &ivci, nullptr, &tex->view) != VK_SUCCESS) {
-            vkFreeMemory(device, tex->memory, nullptr);
-            vkDestroyImage(device, tex->image, nullptr);
-            return nullptr;
+        if (usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
+            VkImageViewCreateInfo ivci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            ivci.image = tex->image;
+            ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            ivci.format = vkFmt;
+            ivci.components = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
+            ivci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            if (vkCreateImageView(device, &ivci, nullptr, &tex->view) != VK_SUCCESS) {
+                vkFreeMemory(device, tex->memory, nullptr);
+                vkDestroyImage(device, tex->image, nullptr);
+                return nullptr;
+            }
         }
 
         tex->width = width;
@@ -520,6 +520,10 @@ struct DisplayXEffectProcessor::Impl {
         if (!e) return;
         if (device) {
             e->ring.WaitAll(device);
+            if (e->blitCbs[0]) {
+                vkFreeCommandBuffers(device, commandPool, static_cast<uint32_t>(e->blitCbs.size()), e->blitCbs.data());
+                e->blitCbs.fill(VK_NULL_HANDLE);
+            }
             e->ring.Destroy(device, commandPool);
             if (e->pool) vkDestroyDescriptorPool(device, e->pool, nullptr);
         }
@@ -530,32 +534,47 @@ struct DisplayXEffectProcessor::Impl {
     }
 
     std::unique_ptr<Entry> CreateEntryLocked(AHardwareBuffer *srcAhb, int width, int height,
-                                             const AHardwareBuffer_Desc &srcDesc, bool forceRgba) {
+                                             const AHardwareBuffer_Desc &srcDesc, bool forceRgba,
+                                             bool wantBlitOnly) {
         auto e = std::make_unique<Entry>();
         e->srcAhb = srcAhb;
         e->width = width;
         e->height = height;
         e->format = srcDesc.format;
 
-        e->base = CreateTexLocked(srcAhb, false, width, height, srcDesc.format, VK_IMAGE_USAGE_SAMPLED_BIT);
+        const uint32_t storageFmt = PickStorageFormatLocked(srcDesc.format, forceRgba);
+        VkFormatProperties srcProps{}, dstProps{};
+        vkGetPhysicalDeviceFormatProperties(physicalDevice, FromAhbFormat(srcDesc.format), &srcProps);
+        vkGetPhysicalDeviceFormatProperties(physicalDevice, FromAhbFormat(storageFmt), &dstProps);
+        e->canBlit = (srcProps.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) &&
+                     (dstProps.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT);
+        e->blitOnly = wantBlitOnly && e->canBlit;
+
+        const VkImageUsageFlags baseUsage = e->blitOnly
+            ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+            : (VK_IMAGE_USAGE_SAMPLED_BIT | (e->canBlit ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0));
+        e->base = CreateTexLocked(srcAhb, false, width, height, srcDesc.format, baseUsage);
         if (!e->base) return nullptr;
 
-        const uint32_t storageFmt = PickStorageFormatLocked(srcDesc.format, forceRgba);
         AHardwareBuffer_Desc outDesc = srcDesc;
         outDesc.format = storageFmt;
+        outDesc.usage &= ~(AHARDWAREBUFFER_USAGE_CPU_READ_MASK | AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK);
         outDesc.usage |= AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
 
-        for (auto &st : e->staging) {
-            st = CreateTexLocked(nullptr, false, width, height, storageFmt, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
-            if (!st) { DestroyEntryLocked(e); return nullptr; }
-        }
+        const VkImageUsageFlags outUsage = e->blitOnly
+            ? VK_IMAGE_USAGE_TRANSFER_DST_BIT
+            : (VK_IMAGE_USAGE_STORAGE_BIT | (e->canBlit ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0));
         for (auto &out : e->output) {
             AHardwareBuffer *hw = nullptr;
             if (AHardwareBuffer_allocate(&outDesc, &hw) != 0 || !hw) {
-                DestroyEntryLocked(e);
-                return nullptr;
+                AHardwareBuffer_Desc fallbackDesc = outDesc;
+                fallbackDesc.usage = srcDesc.usage | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
+                if (AHardwareBuffer_allocate(&fallbackDesc, &hw) != 0 || !hw) {
+                    DestroyEntryLocked(e);
+                    return nullptr;
+                }
             }
-            out = CreateTexLocked(hw, true, width, height, storageFmt, VK_IMAGE_USAGE_STORAGE_BIT);
+            out = CreateTexLocked(hw, true, width, height, storageFmt, outUsage);
             if (!out) {
                 AHardwareBuffer_release(hw);
                 DestroyEntryLocked(e);
@@ -563,61 +582,125 @@ struct DisplayXEffectProcessor::Impl {
             }
         }
 
-        VkDescriptorPoolSize poolSizes[2]{
-            {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 10},
-            {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 10}
-        };
-        VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        dpci.maxSets = 10;
-        dpci.poolSizeCount = 2;
-        dpci.pPoolSizes = poolSizes;
-        if (vkCreateDescriptorPool(device, &dpci, nullptr, &e->pool) != VK_SUCCESS) {
-            DestroyEntryLocked(e);
-            return nullptr;
-        }
+        if (!e->blitOnly) {
+            for (auto &st : e->staging) {
+                st = CreateTexLocked(nullptr, false, width, height, storageFmt, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
+                if (!st) { DestroyEntryLocked(e); return nullptr; }
+            }
 
-        auto allocSet = [&](VkDescriptorSet &set) {
-            VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-            ai.descriptorPool = e->pool;
-            ai.descriptorSetCount = 1;
-            ai.pSetLayouts = &setLayout;
-            return vkAllocateDescriptorSets(device, &ai, &set) == VK_SUCCESS;
-        };
-        auto writeSet = [&](VkDescriptorSet set, VkTex *src, VkTex *dst) {
-            VkDescriptorImageInfo si{VK_NULL_HANDLE, src->view, src == e->base.get() ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
-            VkDescriptorImageInfo di{VK_NULL_HANDLE, dst->view, VK_IMAGE_LAYOUT_GENERAL};
-            VkWriteDescriptorSet ws[2]{};
-            ws[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &si, nullptr, nullptr};
-            ws[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &di, nullptr, nullptr};
-            vkUpdateDescriptorSets(device, 2, ws, 0, nullptr);
-        };
+            VkDescriptorPoolSize poolSizes[2]{
+                {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 10},
+                {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 10}
+            };
+            VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+            dpci.maxSets = 10;
+            dpci.poolSizeCount = 2;
+            dpci.pPoolSizes = poolSizes;
+            if (vkCreateDescriptorPool(device, &dpci, nullptr, &e->pool) != VK_SUCCESS) {
+                DestroyEntryLocked(e);
+                return nullptr;
+            }
 
-        std::array<std::pair<VkTex*, VkTex*>, 4> stagingPairs{{
-            {e->base.get(), e->staging[0].get()},
-            {e->base.get(), e->staging[1].get()},
-            {e->staging[0].get(), e->staging[1].get()},
-            {e->staging[1].get(), e->staging[0].get()}
-        }};
-        for (size_t i = 0; i < stagingPairs.size(); ++i) {
-            if (!allocSet(e->stagingSets[i])) { DestroyEntryLocked(e); return nullptr; }
-            writeSet(e->stagingSets[i], stagingPairs[i].first, stagingPairs[i].second);
-        }
-        std::array<std::pair<VkTex*, VkTex*>, 6> outputPairs{{
-            {e->base.get(), e->output[0].get()},
-            {e->base.get(), e->output[1].get()},
-            {e->staging[0].get(), e->output[0].get()},
-            {e->staging[0].get(), e->output[1].get()},
-            {e->staging[1].get(), e->output[0].get()},
-            {e->staging[1].get(), e->output[1].get()}
-        }};
-        for (size_t i = 0; i < outputPairs.size(); ++i) {
-            if (!allocSet(e->outputSets[i])) { DestroyEntryLocked(e); return nullptr; }
-            writeSet(e->outputSets[i], outputPairs[i].first, outputPairs[i].second);
+            auto allocSet = [&](VkDescriptorSet &set) {
+                VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+                ai.descriptorPool = e->pool;
+                ai.descriptorSetCount = 1;
+                ai.pSetLayouts = &setLayout;
+                return vkAllocateDescriptorSets(device, &ai, &set) == VK_SUCCESS;
+            };
+            auto writeSet = [&](VkDescriptorSet set, VkTex *src, VkTex *dst) {
+                VkDescriptorImageInfo si{VK_NULL_HANDLE, src->view, src == e->base.get() ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
+                VkDescriptorImageInfo di{VK_NULL_HANDLE, dst->view, VK_IMAGE_LAYOUT_GENERAL};
+                VkWriteDescriptorSet ws[2]{};
+                ws[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &si, nullptr, nullptr};
+                ws[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &di, nullptr, nullptr};
+                vkUpdateDescriptorSets(device, 2, ws, 0, nullptr);
+            };
+
+            std::array<std::pair<VkTex*, VkTex*>, 4> stagingPairs{{
+                {e->base.get(), e->staging[0].get()},
+                {e->base.get(), e->staging[1].get()},
+                {e->staging[0].get(), e->staging[1].get()},
+                {e->staging[1].get(), e->staging[0].get()}
+            }};
+            for (size_t i = 0; i < stagingPairs.size(); ++i) {
+                if (!allocSet(e->stagingSets[i])) { DestroyEntryLocked(e); return nullptr; }
+                writeSet(e->stagingSets[i], stagingPairs[i].first, stagingPairs[i].second);
+            }
+            std::array<std::pair<VkTex*, VkTex*>, 6> outputPairs{{
+                {e->base.get(), e->output[0].get()},
+                {e->base.get(), e->output[1].get()},
+                {e->staging[0].get(), e->output[0].get()},
+                {e->staging[0].get(), e->output[1].get()},
+                {e->staging[1].get(), e->output[0].get()},
+                {e->staging[1].get(), e->output[1].get()}
+            }};
+            for (size_t i = 0; i < outputPairs.size(); ++i) {
+                if (!allocSet(e->outputSets[i])) { DestroyEntryLocked(e); return nullptr; }
+                writeSet(e->outputSets[i], outputPairs[i].first, outputPairs[i].second);
+            }
         }
 
         if (!e->ring.Init(device, commandPool)) {
             DestroyEntryLocked(e);
             return nullptr;
+        }
+        if (e->blitOnly) {
+            VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+            cbai.commandPool = commandPool;
+            cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            cbai.commandBufferCount = static_cast<uint32_t>(e->blitCbs.size());
+            if (vkAllocateCommandBuffers(device, &cbai, e->blitCbs.data()) != VK_SUCCESS) {
+                DestroyEntryLocked(e);
+                return nullptr;
+            }
+            for (size_t s = 0; s < e->blitCbs.size(); ++s) {
+                VkCommandBuffer cb = e->blitCbs[s];
+                VkTex *src = e->base.get();
+                VkTex *dst = e->output[s & 1].get();
+                VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+                if (vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) {
+                    DestroyEntryLocked(e);
+                    return nullptr;
+                }
+                VkImageMemoryBarrier barriers[2]{};
+                barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                barriers[0].srcAccessMask = 0;
+                barriers[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                barriers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                barriers[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                barriers[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                barriers[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                barriers[0].image = src->image;
+                barriers[0].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+
+                barriers[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                barriers[1].srcAccessMask = 0;
+                barriers[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                barriers[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                barriers[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                barriers[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                barriers[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                barriers[1].image = dst->image;
+                barriers[1].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+
+                vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                                     VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                                     0, nullptr, 0, nullptr, 2, barriers);
+
+                VkImageBlit blit{};
+                blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                blit.srcOffsets[1] = {src->width, src->height, 1};
+                blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                blit.dstOffsets[1] = {dst->width, dst->height, 1};
+                vkCmdBlitImage(cb, src->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               dst->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                               1, &blit, VK_FILTER_NEAREST);
+                if (vkEndCommandBuffer(cb) != VK_SUCCESS) {
+                    DestroyEntryLocked(e);
+                    return nullptr;
+                }
+            }
         }
         return e;
     }
@@ -630,7 +713,6 @@ struct DisplayXEffectProcessor::Impl {
         effectPipelines.clear();
         DestroyPipelineObj(copyRgbaPipeline);
         DestroyPipelineObj(tonemapPipeline);
-        DestroyPipelineObj(postfxPipeline);
         if (setLayout) { vkDestroyDescriptorSetLayout(device, setLayout, nullptr); setLayout = VK_NULL_HANDLE; }
         if (commandPool) { vkDestroyCommandPool(device, commandPool, nullptr); commandPool = VK_NULL_HANDLE; }
         if (device) { vkDestroyDevice(device, nullptr); device = VK_NULL_HANDLE; }
@@ -676,29 +758,33 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
                                                       int srcHeight,
                                                       uint32_t cachedFormat,
                                                       int syncFd,
-                                                      bool *consumedInputFence) {
+                                                      bool *consumedInputFence,
+                                                      bool forceRgbaForBgra) {
     if (consumedInputFence) *consumedInputFence = false;
     if (!srcBuffer || srcWidth <= 0 || srcHeight <= 0) return {};
 
     // Lock-free zero-overhead bypass: skip mutex and AHardwareBuffer_describe entirely
-    // on normal RGBA frames when no effects, tonemap, invert, or soft stretch are active.
+    // when no effects, tonemap, invert, or soft stretch are active (and either the
+    // caller samples BGRA natively like EGL, or the buffer is already RGBA).
+    const bool bypassActive = impl->fastBypass.load(std::memory_order_acquire);
+    if (!forceRgbaForBgra && bypassActive) return {};
+
     const bool knownRgba = (cachedFormat == AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM ||
                             cachedFormat == AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM);
-    if (knownRgba && impl->fastBypass.load(std::memory_order_acquire)) return {};
+    if (knownRgba && bypassActive) return {};
 
     const bool isBgra = (cachedFormat == HAL_PIXEL_FORMAT_BGRA_8888);
     if (cachedFormat == 0) {
         AHardwareBuffer_Desc desc{};
         AHardwareBuffer_describe(srcBuffer, &desc);
         cachedFormat = desc.format;
-        if (cachedFormat != HAL_PIXEL_FORMAT_BGRA_8888 &&
-            impl->fastBypass.load(std::memory_order_acquire)) return {};
+        if (cachedFormat != HAL_PIXEL_FORMAT_BGRA_8888 && bypassActive) return {};
     }
 
     std::lock_guard lock(impl->mutex);
     const bool hasEffects = !impl->requestedEffects.empty();
     const bool hasTonemap = impl->tonemapParams.IsActive();
-    const bool effectiveBgra = isBgra || (cachedFormat == HAL_PIXEL_FORMAT_BGRA_8888);
+    const bool effectiveBgra = forceRgbaForBgra && (isBgra || (cachedFormat == HAL_PIXEL_FORMAT_BGRA_8888));
     if (!hasEffects && !hasTonemap && !effectiveBgra) return {};
 
     if (!impl->EnsureInitializedLocked()) return {};
@@ -714,10 +800,13 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
     if (effectiveBgra && chainCount == 0 && impl->copyRgbaPipeline.pipeline) push(&impl->copyRgbaPipeline);
     if (chainCount == 0) return {};
 
+    const bool wantBlitOnly = (chainCount == 1 && chain[0] == &impl->copyRgbaPipeline);
+
     auto it = impl->cache.find(drawableId);
     if (it != impl->cache.end()) {
         auto &e = it->second;
-        if (e->srcAhb != srcBuffer || e->width != srcWidth || e->height != srcHeight || e->format != cachedFormat) {
+        const bool modeMismatch = (e->blitOnly && !wantBlitOnly) || (!e->blitOnly && wantBlitOnly && e->canBlit);
+        if (e->srcAhb != srcBuffer || e->width != srcWidth || e->height != srcHeight || e->format != cachedFormat || modeMismatch) {
             impl->DestroyEntryLocked(e);
             impl->cache.erase(it);
             it = impl->cache.end();
@@ -726,7 +815,7 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
     if (it == impl->cache.end()) {
         AHardwareBuffer_Desc srcDesc{};
         AHardwareBuffer_describe(srcBuffer, &srcDesc);
-        auto created = impl->CreateEntryLocked(srcBuffer, srcWidth, srcHeight, srcDesc, effectiveBgra);
+        auto created = impl->CreateEntryLocked(srcBuffer, srcWidth, srcHeight, srcDesc, effectiveBgra, wantBlitOnly);
         if (!created) return {};
         it = impl->cache.emplace(drawableId, std::move(created)).first;
     }
@@ -740,48 +829,57 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
 
     vkWaitForFences(impl->device, 1, &fence, VK_TRUE, UINT64_MAX);
     vkResetFences(impl->device, 1, &fence);
-    vkResetCommandBuffer(cb, 0);
-
-    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cb, &bi);
 
     VkTex *src = entry.base.get();
     VkTex *dst = nullptr;
-    for (size_t i = 0; i < chainCount; ++i) {
-        const bool isLast = (i == chainCount - 1);
-        VkDescriptorSet set = isLast ? entry.OutputSet(src) : entry.StagingSet(src);
-        dst = isLast ? entry.NextOutput() : entry.NextStaging();
+    const bool blitOnly = entry.blitOnly;
+    if (blitOnly) {
+        cb = entry.blitCbs[slot];
+        dst = entry.output[slot & 1].get();
+    } else {
+        vkResetCommandBuffer(cb, 0);
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        vkBeginCommandBuffer(cb, &bi);
 
-        src->Transition(cb,
-                        src == entry.base.get() ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL,
-                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-        dst->Transition(cb, VK_IMAGE_LAYOUT_GENERAL,
-                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+        for (size_t i = 0; i < chainCount; ++i) {
+            const bool isLast = (i == chainCount - 1);
+            VkDescriptorSet set = isLast ? entry.OutputSet(src) : entry.StagingSet(src);
+            dst = isLast ? entry.NextOutput() : entry.NextStaging();
 
-        const auto *p = chain[i];
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pipeline);
-        if (p->isTonemap) {
-            TonemapPushConstants pc{src->width, src->height, dst->width, dst->height,
-                                    impl->tonemapParams.curve, impl->tonemapParams.brightness,
-                                    impl->tonemapParams.exposure, impl->tonemapParams.contrast,
-                                    impl->tonemapParams.saturation, impl->tonemapParams.gamma,
-                                    impl->tonemapParams.softStretch};
-            vkCmdPushConstants(cb, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
-        } else if (p->isPostFX) {
-            PostFXPushConstants pc{src->width, src->height, dst->width, dst->height,
-                                   p->effectId, p->strength};
-            vkCmdPushConstants(cb, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
-        } else {
-            BasicPushConstants pc{src->width, src->height, dst->width, dst->height};
-            vkCmdPushConstants(cb, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+            src->Transition(cb,
+                            src == entry.base.get() ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL,
+                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+            dst->Transition(cb, VK_IMAGE_LAYOUT_GENERAL,
+                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+
+            const auto *p = chain[i];
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pipeline);
+            if (p->isTonemap) {
+                TonemapPushConstants pc{src->width, src->height, dst->width, dst->height,
+                                        impl->tonemapParams.curve, impl->tonemapParams.brightness,
+                                        impl->tonemapParams.exposure, impl->tonemapParams.contrast,
+                                        impl->tonemapParams.saturation, impl->tonemapParams.gamma,
+                                        impl->tonemapParams.softStretch};
+                vkCmdPushConstants(cb, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+            } else if (p->isPostFX) {
+                PostFXPushConstants pc{src->width, src->height, dst->width, dst->height,
+                                       p->effectId, p->strength};
+                vkCmdPushConstants(cb, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+            } else {
+                BasicPushConstants pc{src->width, src->height, dst->width, dst->height};
+                vkCmdPushConstants(cb, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+            }
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->layout, 0, 1, &set, 0, nullptr);
+            if (p == &impl->copyRgbaPipeline)
+                vkCmdDispatch(cb, (src->width + 31) / 32, (src->height + 7) / 8, 1);
+            else
+                vkCmdDispatch(cb, (src->width + 15) / 16, (src->height + 15) / 16, 1);
+            src = dst;
         }
-        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->layout, 0, 1, &set, 0, nullptr);
-        vkCmdDispatch(cb, (src->width + 15) / 16, (src->height + 15) / 16, 1);
-        src = dst;
-    }
 
-    vkEndCommandBuffer(cb);
+        vkEndCommandBuffer(cb);
+    }
 
     bool imported = false;
     if (syncFd >= 0 && impl->pfnImportSemaphoreFdKHR) {
@@ -794,7 +892,7 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
         if (imported && consumedInputFence) *consumedInputFence = true;
     }
 
-    VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkPipelineStageFlags waitStage = blitOnly ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.waitSemaphoreCount = imported ? 1 : 0;
     si.pWaitSemaphores = imported ? &waitSem : nullptr;

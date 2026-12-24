@@ -6,6 +6,8 @@ layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 layout(set = 0, binding = 0) uniform texture2D uTexture;
 layout(set = 0, binding = 1) uniform writeonly image2D dstImage;
 
+layout(constant_id = 0) const int EFFECT_ID = 0;
+
 layout(push_constant) uniform Registers {
     int srcWidth;
     int srcHeight;
@@ -15,26 +17,8 @@ layout(push_constant) uniform Registers {
     float strength;
 } registers;
 
-vec3 fetchTexel(ivec2 p) {
-    ivec2 maxCoord = max(ivec2(registers.srcWidth - 1, registers.srcHeight - 1), ivec2(0));
+vec3 fetchTexel(ivec2 p, ivec2 maxCoord) {
     return texelFetch(uTexture, clamp(p, ivec2(0), maxCoord), 0).rgb;
-}
-
-vec4 fetchTexel4(ivec2 p) {
-    ivec2 maxCoord = max(ivec2(registers.srcWidth - 1, registers.srcHeight - 1), ivec2(0));
-    return texelFetch(uTexture, clamp(p, ivec2(0), maxCoord), 0);
-}
-
-vec3 sampleTex(vec2 uv) {
-    vec2 size = max(vec2(registers.srcWidth, registers.srcHeight), vec2(1.0));
-    vec2 pos = uv * size - 0.5;
-    ivec2 p0 = ivec2(floor(pos));
-    vec2 f = pos - vec2(p0);
-    vec3 c00 = fetchTexel(p0);
-    vec3 c10 = fetchTexel(p0 + ivec2(1, 0));
-    vec3 c01 = fetchTexel(p0 + ivec2(0, 1));
-    vec3 c11 = fetchTexel(p0 + ivec2(1, 1));
-    return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
 }
 
 float luma(vec3 c) {
@@ -60,19 +44,18 @@ vec3 acesTonemap(vec3 c) {
     return clamp((c * (a * c + b)) / (c * (f * c + d) + e), 0.0, 1.0);
 }
 
-vec3 blurCross(ivec2 coord) {
-    return (fetchTexel(coord + ivec2( 0, -1))
-          + fetchTexel(coord + ivec2( 0,  1))
-          + fetchTexel(coord + ivec2(-1,  0))
-          + fetchTexel(coord + ivec2( 1,  0))) * 0.25;
+vec3 blurCross(ivec2 coord, ivec2 maxCoord) {
+    return (fetchTexel(coord + ivec2( 0, -1), maxCoord)
+          + fetchTexel(coord + ivec2( 0,  1), maxCoord)
+          + fetchTexel(coord + ivec2(-1,  0), maxCoord)
+          + fetchTexel(coord + ivec2( 1,  0), maxCoord)) * 0.25;
 }
 
-vec3 adaptiveSharpen(ivec2 coord, float amount) {
-    vec3 c = fetchTexel(coord);
-    vec3 n = fetchTexel(coord + ivec2( 0, -1));
-    vec3 s = fetchTexel(coord + ivec2( 0,  1));
-    vec3 w = fetchTexel(coord + ivec2(-1,  0));
-    vec3 e = fetchTexel(coord + ivec2( 1,  0));
+vec3 adaptiveSharpen(vec3 c, ivec2 coord, ivec2 maxCoord, float amount) {
+    vec3 n = fetchTexel(coord + ivec2( 0, -1), maxCoord);
+    vec3 s = fetchTexel(coord + ivec2( 0,  1), maxCoord);
+    vec3 w = fetchTexel(coord + ivec2(-1,  0), maxCoord);
+    vec3 e = fetchTexel(coord + ivec2( 1,  0), maxCoord);
     vec3 localMin = min(c, min(min(n, s), min(w, e)));
     vec3 localMax = max(c, max(max(n, s), max(w, e)));
     vec3 range = localMax - localMin;
@@ -82,59 +65,26 @@ vec3 adaptiveSharpen(ivec2 coord, float amount) {
     return clamp(c + (c - blur) * amount * adaptive, 0.0, 1.0);
 }
 
-float cubicWeight(float x) {
-    x = abs(x);
-    if (x <= 1.0) return 1.5 * x * x * x - 2.5 * x * x + 1.0;
-    if (x < 2.0) return -0.5 * x * x * x + 2.5 * x * x - 4.0 * x + 2.0;
-    return 0.0;
-}
-
-vec3 sampleCatmullRom(vec2 uv) {
-    vec2 size = max(vec2(registers.srcWidth, registers.srcHeight), vec2(1.0));
-    vec2 p = uv * size - 0.5;
-    vec2 base = floor(p);
-    vec2 f = p - base;
-    vec3 sum = vec3(0.0);
-    float weightSum = 0.0;
-    for (int y = -1; y <= 2; y++) {
-        float wy = cubicWeight(float(y) - f.y);
-        int py = int(base.y) + y;
-        for (int x = -1; x <= 2; x++) {
-            float w = cubicWeight(float(x) - f.x) * wy;
-            sum += fetchTexel(ivec2(int(base.x) + x, py)) * w;
-            weightSum += w;
-        }
-    }
-    return clamp(sum / max(weightSum, 1e-5), 0.0, 1.0);
-}
-
-vec3 applyDLS(ivec2 coord, float sharp) {
+vec3 applyDLS(vec3 orig, ivec2 coord, ivec2 maxCoord, float sharp) {
     float SAT = 1.0 + sharp * 0.20;
     float CON = 1.0 + sharp * 0.12;
     float SHARP = sharp * 1.2;
-    vec3 orig = fetchTexel(coord);
     vec3 c = clamp((orig - 0.5) * CON + 0.5, 0.0, 1.0);
     float gray = dot(c, vec3(0.299, 0.587, 0.114));
     c = mix(vec3(gray), c, SAT);
-    vec3 blur = blurCross(coord);
+    vec3 blur = blurCross(coord, maxCoord);
     return clamp(c + (orig - blur) * SHARP, 0.0, 1.0);
 }
 
-vec3 applyNatural(ivec2 coord) {
-    mat3 toYIQ = mat3( 0.299,  0.596,  0.212,
-                       0.587, -0.275, -0.523,
-                       0.114, -0.321,  0.311);
-    mat3 toRGB = mat3( 1.0,         1.0,         1.0,
-                       0.95568806, -0.27158179, -1.10817732,
-                       0.61985809, -0.64687381,  1.70506455);
-    vec3 c = fetchTexel(coord);
-    vec3 t = c * toYIQ;
-    t = vec3(pow(max(t.r, 0.0), 1.12), t.g * 1.2, t.b * 1.2);
-    return clamp(t * toRGB, 0.0, 1.0);
+// Exact algebraic equivalent of RGB -> YIQ -> (pow(Y, 1.12), I*1.2, Q*1.2) -> RGB:
+// column 0 of YIQ->RGB is (1,1,1) and scaling I/Q uniformly by 1.2 is chroma scaling around Y.
+vec3 applyNatural(vec3 c) {
+    float y = dot(c, vec3(0.299, 0.587, 0.114));
+    float yGamma = pow(max(y, 0.0), 1.12);
+    return clamp(vec3(yGamma) + (c - vec3(y)) * 1.2, 0.0, 1.0);
 }
 
-vec3 applyVibrance(ivec2 coord, float strength) {
-    vec3 c = fetchTexel(coord);
+vec3 applyVibrance(vec3 c, float strength) {
     float hi = max(c.r, max(c.g, c.b));
     float lo = min(c.r, min(c.g, c.b));
     float saturation = hi - lo;
@@ -143,19 +93,17 @@ vec3 applyVibrance(ivec2 coord, float strength) {
     return adjustSaturation(c, gain);
 }
 
-vec3 applyCurves(ivec2 coord, float strength) {
-    vec3 c = fetchTexel(coord);
+vec3 applyCurves(vec3 c, float strength) {
     vec3 sCurve = c * c * (3.0 - 2.0 * c);
     float amount = mix(0.18, 0.78, clamp(strength, 0.0, 1.0));
     return clamp(mix(c, sCurve, amount), 0.0, 1.0);
 }
 
-vec3 applyCASLite(ivec2 coord, float strength) {
-    return adaptiveSharpen(coord, mix(0.22, 0.90, clamp(strength, 0.0, 1.0)));
+vec3 applyCASLite(vec3 c, ivec2 coord, ivec2 maxCoord, float strength) {
+    return adaptiveSharpen(c, coord, maxCoord, mix(0.22, 0.90, clamp(strength, 0.0, 1.0)));
 }
 
-vec3 applyTechnicolor(ivec2 coord, float strength) {
-    vec3 c = fetchTexel(coord);
+vec3 applyTechnicolor(vec3 c, float strength) {
     vec3 warm = vec3(
         c.r * 1.10 + c.g * 0.04 - c.b * 0.03,
         c.g * 1.04 + c.r * 0.02,
@@ -166,8 +114,7 @@ vec3 applyTechnicolor(ivec2 coord, float strength) {
     return mix(c, warm, amount);
 }
 
-vec3 applyLevels(ivec2 coord, float strength) {
-    vec3 c = fetchTexel(coord);
+vec3 applyLevels(vec3 c, float strength) {
     float s = clamp(strength, 0.0, 1.0);
     float blackPoint = mix(0.012, 0.055, s);
     float whitePoint = mix(0.992, 0.955, s);
@@ -176,9 +123,8 @@ vec3 applyLevels(ivec2 coord, float strength) {
     return pow(leveled, vec3(gamma));
 }
 
-vec3 applyCinematicProfile(ivec2 coord, float strength) {
+vec3 applyCinematicProfile(vec3 base, float strength) {
     float s = clamp(strength, 0.0, 1.0);
-    vec3 base = fetchTexel(coord);
     vec3 film = acesTonemap(base * mix(1.03, 1.22, s));
     vec3 c = mix(base, film, mix(0.40, 0.78, s));
     float y = luma(c);
@@ -191,150 +137,32 @@ vec3 applyCinematicProfile(ivec2 coord, float strength) {
     return clamp(c, 0.0, 1.0);
 }
 
-vec3 applyCompetitiveProfile(ivec2 coord, float strength) {
+vec3 applyCompetitiveProfile(vec3 base, ivec2 coord, ivec2 maxCoord, float strength) {
     float s = clamp(strength, 0.0, 1.0);
-    vec3 base = fetchTexel(coord);
     vec3 lifted = pow(max(base, vec3(0.0)), vec3(mix(0.94, 0.82, s)));
     lifted = mix(lifted, acesTonemap(lifted * 1.08), 0.25 + 0.20 * s);
-    vec3 sharp = adaptiveSharpen(coord, mix(0.38, 1.05, s));
+    vec3 sharp = adaptiveSharpen(base, coord, maxCoord, mix(0.38, 1.05, s));
     vec3 c = mix(lifted, sharp, mix(0.42, 0.70, s));
     c = adjustSaturation(c, mix(1.03, 1.13, s));
     c = adjustContrast(c, mix(1.01, 1.06, s));
     return clamp(c, 0.0, 1.0);
 }
 
-vec3 applyAdaptiveSharpenProfile(ivec2 coord, float strength) {
+vec3 applyAdaptiveSharpenProfile(vec3 base, ivec2 coord, ivec2 maxCoord, float strength) {
     float s = clamp(strength, 0.0, 1.0);
-    return adaptiveSharpen(coord, mix(0.42, 1.40, s));
+    return adaptiveSharpen(base, coord, maxCoord, mix(0.42, 1.40, s));
 }
 
-vec3 applyArcadeProfile(ivec2 coord, float strength) {
+vec3 applyArcadeProfile(vec3 base, ivec2 coord, ivec2 maxCoord, float strength) {
     float s = clamp(strength, 0.0, 1.0);
-    vec3 c = fetchTexel(coord);
-    c = pow(max(c, vec3(0.0)), vec3(mix(0.97, 0.88, s)));
+    vec3 c = pow(max(base, vec3(0.0)), vec3(mix(0.97, 0.88, s)));
     c = adjustContrast(c, mix(1.06, 1.18, s));
     c = adjustSaturation(c, mix(1.18, 1.42, s));
     c.r *= mix(1.01, 1.055, s);
     c.b *= mix(1.00, 0.965, s);
-    vec3 sharp = adaptiveSharpen(coord, mix(0.22, 0.65, s));
+    vec3 sharp = adaptiveSharpen(base, coord, maxCoord, mix(0.22, 0.65, s));
     c = mix(c, sharp, mix(0.18, 0.42, s));
     return clamp(c, 0.0, 1.0);
-}
-
-vec3 applyUpscaleSharp(ivec2 coord, vec2 uv, float strength) {
-    float s = clamp(strength, 0.0, 1.0);
-    vec3 c = sampleCatmullRom(uv);
-    vec3 blur = blurCross(coord);
-    return clamp(c + (c - blur) * mix(0.12, 0.55, s), 0.0, 1.0);
-}
-
-vec3 applyPixelClean(ivec2 coord, float strength) {
-    vec3 c = fetchTexel(coord);
-    float s = clamp(strength, 0.0, 1.0);
-    c = adjustContrast(c, mix(1.0, 1.08, s));
-    return adjustSaturation(c, mix(1.0, 1.08, s));
-}
-
-vec3 applyColorBoost(ivec2 coord, vec2 uv, float strength) {
-    float s = clamp(strength, 0.0, 1.0);
-    vec2 texel = 1.0 / max(vec2(registers.srcWidth, registers.srcHeight), vec2(1.0));
-
-    vec3 c  = fetchTexel(coord);
-    vec3 n  = fetchTexel(coord + ivec2( 0, -1));
-    vec3 so = fetchTexel(coord + ivec2( 0,  1));
-    vec3 w  = fetchTexel(coord + ivec2(-1,  0));
-    vec3 e  = fetchTexel(coord + ivec2( 1,  0));
-    vec3 nw = fetchTexel(coord + ivec2(-1, -1));
-    vec3 ne = fetchTexel(coord + ivec2( 1, -1));
-    vec3 sw = fetchTexel(coord + ivec2(-1,  1));
-    vec3 se = fetchTexel(coord + ivec2( 1,  1));
-
-    vec3 crossAvg = (n + so + w + e) * 0.25;
-    vec3 diagAvg  = (nw + ne + sw + se) * 0.25;
-    vec3 localBase = c * 0.36 + crossAvg * 0.44 + diagAvg * 0.20;
-
-    float yc = luma(c);
-    float yb = luma(localBase);
-    float yn = luma(n), ys = luma(so), yw = luma(w), ye = luma(e);
-    float ynw = luma(nw), yne = luma(ne), ysw = luma(sw), yse = luma(se);
-    float minY = min(yc, min(min(yn, ys), min(min(yw, ye), min(min(ynw, yne), min(ysw, yse)))));
-    float maxY = max(yc, max(max(yn, ys), max(max(yw, ye), max(max(ynw, yne), max(ysw, yse)))));
-    float localRange = maxY - minY;
-    float structure = smoothstep(0.006, 0.09, localRange);
-    float midtone = smoothstep(0.04, 0.20, yc) * (1.0 - smoothstep(0.80, 1.00, yc));
-
-    vec3 result = c;
-
-    float localDetail = clamp(yc - yb, -0.28, 0.28);
-    result += vec3(localDetail * structure * mix(0.55, 1.35, s));
-
-    float darkDelta = max(yb - yc, 0.0);
-    float contact = smoothstep(0.010, 0.07, darkDelta)
-                  * smoothstep(0.010, 0.12, localRange);
-    result *= 1.0 - contact * mix(0.10, 0.26, s);
-
-    float hi = max(c.r, max(c.g, c.b));
-    float lo = min(c.r, min(c.g, c.b));
-    float chroma = hi - lo;
-    float relativeChroma = chroma / max(yc, 0.08);
-    float neutralHighlight = 1.0 - smoothstep(0.32, 0.80, relativeChroma);
-    float brightDelta = max(yc - yb, 0.0);
-    float specular = smoothstep(0.010, 0.08, brightDelta)
-                   * smoothstep(0.22, 0.80, yc)
-                   * neutralHighlight * structure;
-    vec3 specColor = max(c - localBase, vec3(0.0));
-    result += specColor * specular * mix(0.9, 2.0, s);
-    result += vec3(specular * mix(0.012, 0.045, s));
-
-    float warmRG = smoothstep(-0.03, 0.10, c.r - c.g);
-    float warmRB = smoothstep(0.010, 0.16, c.r - c.b);
-    float warmMask = warmRG * warmRB * midtone * (1.0 - specular);
-    vec3 warmSoft = localBase * vec3(1.045, 1.010, 0.965);
-    vec3 scattered = warmSoft + (result - localBase) * 0.80;
-    result = mix(result, scattered, warmMask * mix(0.06, 0.18, s));
-
-    vec2 ringOffs[8] = vec2[](
-        vec2( 1.0, -1.0), vec2(-1.0, -1.0), vec2( 1.0,  1.0), vec2(-1.0,  1.0),
-        vec2( 0.0, -1.4), vec2( 0.0,  1.4), vec2(-1.4,  0.0), vec2( 1.4,  0.0)
-    );
-    float ringRadius = mix(3.0, 7.0, s);
-    vec3 bleed = vec3(0.0);
-    for (int i = 0; i < 8; i++) {
-        bleed += sampleTex(uv + ringOffs[i] * ringRadius * texel);
-    }
-    bleed *= 0.125;
-    float bleedLuma = luma(bleed);
-    vec3 bleedChroma = bleed - vec3(bleedLuma);
-    float sourceStrength = smoothstep(0.30, 0.80, bleedLuma);
-    float receiveMask = 1.0 - smoothstep(0.60, 0.95, yc);
-    float bleedAmount = mix(0.10, 0.30, s) * sourceStrength * receiveMask;
-    result += bleedChroma * bleedAmount * 3.0;
-    result += vec3(bleedLuma * bleedAmount * 0.5);
-
-    vec3 detailRGB = c - localBase;
-    float fineDetailMask = structure * (1.0 - smoothstep(0.45, 0.85, localRange));
-    result += detailRGB * fineDetailMask * mix(0.20, 0.55, s);
-
-    float resultY = luma(result);
-    float resultHi = max(result.r, max(result.g, result.b));
-    float resultLo = min(result.r, min(result.g, result.b));
-    float resultChroma = resultHi - resultLo;
-    float vibrance = (1.0 - smoothstep(0.22, 0.65, resultChroma))
-                   * midtone * mix(0.06, 0.16, s);
-    result = mix(vec3(resultY), result, 1.0 + vibrance);
-
-    vec3 film = acesTonemap(max(result, vec3(0.0)) * mix(1.03, 1.14, s));
-    result = mix(result, film, mix(0.10, 0.30, s));
-
-    result = adjustContrast(result, mix(1.02, 1.10, s));
-    result = adjustSaturation(result, mix(1.05, 1.20, s));
-
-    vec3 localMin = min(c, min(min(n, so), min(min(w, e), min(min(nw, ne), min(sw, se)))));
-    vec3 localMax = max(c, max(max(n, so), max(max(w, e), max(max(nw, ne), max(sw, se)))));
-    float allowance = mix(0.06, 0.16, s);
-    result = clamp(result, localMin - vec3(allowance), localMax + vec3(allowance));
-
-    return clamp(result, 0.0, 1.0);
 }
 
 void main() {
@@ -342,26 +170,22 @@ void main() {
     if (any(greaterThanEqual(coord, ivec2(registers.srcWidth, registers.srcHeight))))
         return;
 
-    vec2 uv = (vec2(coord) + 0.5) / max(vec2(registers.srcWidth, registers.srcHeight), vec2(1.0));
+    ivec2 maxCoord = ivec2(registers.srcWidth - 1, registers.srcHeight - 1);
+    vec4 src = texelFetch(uTexture, coord, 0);
     float s = registers.strength;
     vec3 rgb;
-    int id = registers.effectId;
-    if      (id == 1)  rgb = applyDLS(coord, s);
-    else if (id == 4)  rgb = applyNatural(coord);
-    else if (id == 5)  rgb = applyVibrance(coord, s);
-    else if (id == 6)  rgb = applyCurves(coord, s);
-    else if (id == 7)  rgb = applyCASLite(coord, s);
-    else if (id == 8)  rgb = applyTechnicolor(coord, s);
-    else if (id == 9)  rgb = applyLevels(coord, s);
-    else if (id == 11) rgb = applyCinematicProfile(coord, s);
-    else if (id == 13) rgb = applyCompetitiveProfile(coord, s);
-    else if (id == 14) rgb = applyAdaptiveSharpenProfile(coord, s);
-    else if (id == 16) rgb = applyArcadeProfile(coord, s);
-    else if (id == 18) rgb = applyUpscaleSharp(coord, uv, s);
-    else if (id == 19) rgb = applyPixelClean(coord, s);
-    else if (id == 21) rgb = applyColorBoost(coord, uv, s);
-    else               rgb = fetchTexel(coord);
+    if      (EFFECT_ID == 1)  rgb = applyDLS(src.rgb, coord, maxCoord, s);
+    else if (EFFECT_ID == 4)  rgb = applyNatural(src.rgb);
+    else if (EFFECT_ID == 5)  rgb = applyVibrance(src.rgb, s);
+    else if (EFFECT_ID == 6)  rgb = applyCurves(src.rgb, s);
+    else if (EFFECT_ID == 7)  rgb = applyCASLite(src.rgb, coord, maxCoord, s);
+    else if (EFFECT_ID == 8)  rgb = applyTechnicolor(src.rgb, s);
+    else if (EFFECT_ID == 9)  rgb = applyLevels(src.rgb, s);
+    else if (EFFECT_ID == 11) rgb = applyCinematicProfile(src.rgb, s);
+    else if (EFFECT_ID == 13) rgb = applyCompetitiveProfile(src.rgb, coord, maxCoord, s);
+    else if (EFFECT_ID == 14) rgb = applyAdaptiveSharpenProfile(src.rgb, coord, maxCoord, s);
+    else if (EFFECT_ID == 16) rgb = applyArcadeProfile(src.rgb, coord, maxCoord, s);
+    else                      rgb = src.rgb;
 
-    float alpha = fetchTexel4(coord).a;
-    imageStore(dstImage, coord, vec4(rgb, alpha));
+    imageStore(dstImage, coord, vec4(rgb, src.a));
 }

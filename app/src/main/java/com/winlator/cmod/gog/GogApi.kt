@@ -196,12 +196,14 @@ internal object GogApi {
         android.graphics.BitmapFactory.decodeFile(file.path, bounds)
         check(bounds.outWidth > 0 && bounds.outHeight > 0) { "GOG artwork is not an image" }
     }
+    private class VerificationFailure(message: String) : IllegalStateException(message)
     fun download(url: String, file: File, integrity: Integrity, cancelled: () -> Boolean, progress: (Long, Long) -> Unit) {
         var address = url
         val offset = file.length()
         var connection: HttpURLConnection? = null
         try {
             for (redirect in 0..8) {
+                check(!cancelled()) { "Download paused" }
                 val target = URL(address)
                 require(target.protocol == "https") { "GOG download requires HTTPS" }
                 val current = target.openConnection() as HttpURLConnection
@@ -216,19 +218,26 @@ internal object GogApi {
                     connections.remove(current); current.disconnect()
                     continue
                 }
+                if (current.responseCode == 416 && offset > 0) {
+                    file.delete()
+                    throw VerificationFailure("GOG partial file range rejected (HTTP 416)")
+                }
                 val resume = offset > 0 && current.responseCode == 206
                 check(current.responseCode == 200 || resume) { "GOG download failed (HTTP ${current.responseCode})" }
                 val length = if (resume) {
                     val range = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)").matchEntire(current.getHeaderField("Content-Range").orEmpty())
-                        ?: error("Invalid GOG download range")
-                    check(range.groupValues[1].toLong() == offset) { "Invalid GOG download offset" }
+                        ?: throw VerificationFailure("Invalid GOG download range")
+                    if (range.groupValues[1].toLong() != offset) throw VerificationFailure("Invalid GOG download offset")
                     verifiedLength(range.groupValues[3].toLong(), integrity)
                 } else verifiedLength(current.contentLengthLong, integrity)
                 current.inputStream.use { receive(it, file, length, integrity.md5, cancelled, { done -> progress(done, length) }, if (resume) offset else 0) }
                 return
             }
             error("Too many GOG download redirects")
-        } catch (error: Exception) { if (!cancelled() || file.length() == 0L) file.delete(); throw error }
+        } catch (error: Exception) {
+            if (error is VerificationFailure || file.length() == 0L) file.delete()
+            throw error
+        }
         finally { connection?.let { connections.remove(it); it.disconnect() } }
     }
     fun verifyFile(file: File, integrity: Integrity): Boolean {
@@ -249,7 +258,7 @@ internal object GogApi {
         var received = offset
         try {
             if (offset > 0) {
-                check(file.length() == offset) { "GOG partial file changed" }
+                if (file.length() != offset) throw VerificationFailure("GOG partial file changed")
                 file.inputStream().use { retained ->
                     val buffer = ByteArray(256 * 1024)
                     while (true) {
@@ -271,9 +280,19 @@ internal object GogApi {
                 }
                 output.fd.sync()
             }
-            check(expected <= 0 || received == expected) { "Incomplete GOG download. Please retry." }
-            if (!md5.isNullOrBlank()) check(digest.digest().joinToString("") { "%02x".format(it) }.equals(md5, true)) { "GOG download checksum did not match" }
-        } catch (error: Exception) { if (!cancelled() || file.length() == 0L) file.delete(); throw error }
+            if (expected > 0 && received != expected) {
+                // Keep partial data on premature stream EOF (connection drop) if incomplete;
+                // only treat overshoot as corrupt.
+                if (received > expected) throw VerificationFailure("GOG download exceeded expected size")
+                error("Incomplete GOG download. Please resume.")
+            }
+            if (!md5.isNullOrBlank() && !digest.digest().joinToString("") { "%02x".format(it) }.equals(md5, true)) {
+                throw VerificationFailure("GOG download checksum did not match")
+            }
+        } catch (error: Exception) {
+            if (error is VerificationFailure || file.length() == 0L) file.delete()
+            throw error
+        }
     }
 
 }

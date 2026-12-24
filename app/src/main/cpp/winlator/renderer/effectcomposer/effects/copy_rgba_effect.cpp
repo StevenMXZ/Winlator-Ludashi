@@ -88,7 +88,7 @@ void CopyRGBAEffect::apply(VkCommandBuffer commandBuffer, VulkanTexture *srcText
 
     vkCmdPushConstants(commandBuffer, pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), &constants);
     vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
-    vkCmdDispatch(commandBuffer, (srcTexture->width + 15) / 16, (srcTexture->height + 15) / 16, 1);
+    vkCmdDispatch(commandBuffer, (srcTexture->width + 31) / 32, (srcTexture->height + 7) / 8, 1);
 }
 
 CopyRGBAEffect::~CopyRGBAEffect() {

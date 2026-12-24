@@ -81,24 +81,26 @@ void main() {
 
     vec3 c = max(src.rgb, vec3(0.0));
 
-    // Convert sRGB -> linear for physically-based exposure & tonemapping
-    vec3 lin = pow(c, vec3(2.2));
-    lin *= exp2(registers.exposure);
-
     int curveMode = registers.curve & 0xFF;
     bool invertColors = (registers.curve & 0x100) != 0;
 
-    if (curveMode == 1) {
-        lin = tonemapReinhard(lin);
-    } else if (curveMode == 2) {
-        lin = tonemapAgX(lin);
-    } else {
-        lin = clamp(lin, 0.0, 1.0);
-    }
+    if (curveMode != 0 || abs(registers.exposure) > 0.001 || abs(registers.gamma - 1.0) > 0.001) {
+        // Convert sRGB -> linear for physically-based exposure & tonemapping
+        vec3 lin = pow(c, vec3(2.2));
+        lin *= exp2(registers.exposure);
 
-    // Back to display space with user gamma
-    float invGamma = 1.0 / max(2.2 * registers.gamma, 0.1);
-    c = pow(max(lin, vec3(0.0)), vec3(invGamma));
+        if (curveMode == 1) {
+            lin = tonemapReinhard(lin);
+        } else if (curveMode == 2) {
+            lin = tonemapAgX(lin);
+        } else {
+            lin = clamp(lin, 0.0, 1.0);
+        }
+
+        // Back to display space with user gamma
+        float invGamma = 1.0 / max(2.2 * registers.gamma, 0.1);
+        c = pow(max(lin, vec3(0.0)), vec3(invGamma));
+    }
 
     // Brightness (display-space offset for intuitive adjustment)
     c = clamp(c + vec3(registers.brightness), 0.0, 1.0);

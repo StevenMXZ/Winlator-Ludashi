@@ -338,25 +338,34 @@ internal fun StoreTransferPanel(
     transfer: JSONObject? = null
 ) {
     val context = LocalContext.current
-    if (!state.busy && transfer == null) {
+    val effectiveTransfer = transfer ?: if (!state.busy) state.incompleteTransfers().firstOrNull() else null
+    if (!state.busy && effectiveTransfer == null) {
         Text(uiStr(R.string.store_no_downloads), modifier)
         return
     }
-    val game = remember(transfer, state.activeGame) { state.gameForTransfer(transfer) }
+    val game = remember(effectiveTransfer, state.activeGame) { state.gameForTransfer(effectiveTransfer) }
     val active = game != null && state.activeGame?.id == game.id
     val scope = rememberCoroutineScope()
     var confirmDelete by remember(game?.id) { mutableStateOf(false) }
     var deleting by remember(game?.id) { mutableStateOf(false) }
-    val incomplete = !active && transfer != null && transfer.optString("status") != "completed"
+    val statusCode = effectiveTransfer?.optString("status").orEmpty()
+    val incomplete = !active && effectiveTransfer != null && statusCode != "completed" && statusCode != "cancelled"
     val label = if (active) state.stage else uiStr(
-        when (transfer?.optString("status")) {
+        when (statusCode) {
             "completed" -> R.string.store_download_complete
             "failed" -> R.string.store_download_failed
+            "cancelled" -> R.string.gog_download_cancelled
             else -> R.string.store_download_paused
         }
     )
-    val done = if (active) state.done else transfer?.optLong("done") ?: 0L
-    val total = if (active) state.total else transfer?.optLong("total") ?: 0L
+    val done = if (active) state.done else effectiveTransfer?.optLong("done") ?: 0L
+    val total = if (active) state.total else effectiveTransfer?.optLong("total") ?: 0L
+    val progressColor = when {
+        active -> MaterialTheme.colorScheme.primary
+        statusCode == "failed" -> MaterialTheme.colorScheme.error
+        statusCode == "completed" -> Color(0xFF34D399)
+        else -> Color(0xFFFBBF24)
+    }
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -365,25 +374,38 @@ internal fun StoreTransferPanel(
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                val cachedArt = remember(store.id, game?.key, state.revision) {
+                    game?.key?.let { key -> File(context.cacheDir, "${store.id}-art/$key.jpg").takeIf { it.isFile } }
+                }
                 AndroidView(
-                    factory = { android.widget.ImageView(it) },
+                    factory = { android.widget.ImageView(it).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP } },
                     update = {
-                        val image = game?.image.orEmpty()
-                        if (it.tag != image) {
-                            it.tag = image
-                            Glide.with(it).load(image).error(store.icon).into(it)
+                        val model: Any? = cachedArt ?: game?.image?.takeIf { s -> s.isNotBlank() }
+                        val tag = cachedArt?.absolutePath ?: game?.image.orEmpty()
+                        if (it.tag != tag) {
+                            it.tag = tag
+                            Glide.with(it).load(model).error(store.icon).into(it)
                         }
                     },
                     onRelease = { Glide.with(it.context.applicationContext).clear(it) },
                     modifier = Modifier.size(48.dp)
                 )
                 Column(Modifier.weight(1f)) {
-                    Text(game?.title ?: store.title, style = MaterialTheme.typography.titleSmall)
-                    Text(label, style = MaterialTheme.typography.bodySmall, color = SteamOsPalette.TextSecondary)
+                    Text(game?.title ?: store.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    Text("${store.title} · $label", style = MaterialTheme.typography.bodySmall, color = SteamOsPalette.TextSecondary, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
                 if (active) TextButton(onClick = { StoreSessions.cancel(store) }) { Text(uiStr(R.string.steam_ui_pause)) }
             }
-            if (incomplete && game != null && transfer != null) {
+            if (active || (incomplete && total > 0)) {
+                if (total > 0) LinearProgressIndicator(
+                    progress = { (done.toFloat() / total).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = progressColor
+                ) else if (active) LinearProgressIndicator(Modifier.fillMaxWidth(), color = progressColor)
+            }
+            if (active && state.speed > 0) StoreTransferStatistics(done, total, state.speed)
+            if (total > 0) Text("${done / 1048576} / ${total / 1048576} MiB", style = MaterialTheme.typography.bodySmall, color = SteamOsPalette.TextSecondary)
+            if (incomplete && game != null && effectiveTransfer != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         enabled = !state.busy && !deleting && state.signedIn && !StoreSessions.paused,
@@ -392,13 +414,13 @@ internal fun StoreTransferPanel(
                                 Intent(context, StoreDownloadService::class.java)
                                     .putExtra("store", store.id)
                                     .putExtra("game", game.json().toString())
-                                    .putExtra("container", transfer.optInt("container"))
-                                    .putExtra("upload", transfer.optString("upload"))
+                                    .putExtra("container", effectiveTransfer.optInt("container"))
+                                    .putExtra("upload", effectiveTransfer.optString("upload"))
                             )
                         },
                         modifier = Modifier.gamepadFocusRing(12.dp)
                     ) {
-                        Text(uiStr(if (transfer.optString("status") == "failed") R.string.store_retry_download else R.string.steam_ui_resume))
+                        Text(uiStr(if (statusCode == "failed") R.string.store_retry_download else R.string.steam_ui_resume))
                     }
                     OutlinedButton(
                         enabled = !state.busy && !deleting,
@@ -409,14 +431,8 @@ internal fun StoreTransferPanel(
                     }
                 }
             }
-            if (active) {
-                if (total > 0) LinearProgressIndicator(progress = { (done.toFloat() / total).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-                else LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-            if (active && state.speed > 0) StoreTransferStatistics(done, total, state.speed)
-            if (total > 0) Text("${done / 1048576} / ${total / 1048576} MiB")
-            if (!active && transfer?.optString("error").orEmpty().isNotBlank()) {
-                Text(transfer!!.optString("error"), color = MaterialTheme.colorScheme.error)
+            if (!active && effectiveTransfer?.optString("error").orEmpty().isNotBlank()) {
+                Text(effectiveTransfer!!.optString("error"), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
