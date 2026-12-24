@@ -128,6 +128,18 @@ public class XServerView extends XServerRendererView implements SurfaceHolder.Ca
         nativeSetScreenOffsetYRelativeToCursor(screenOffsetYRelativeToCursor);
     }
 
+    private int stretchMode = 0;
+
+    public void setStretchMode(int mode) {
+        stretchMode = Math.max(0, Math.min(2, mode));
+        nativeSetStretchMode(stretchMode);
+    }
+
+    @Override
+    public boolean isIntegerScaling() {
+        return stretchMode == 2;
+    }
+
     public boolean isFullscreen() {
         return fullscreen;
     }
@@ -358,6 +370,12 @@ public class XServerView extends XServerRendererView implements SurfaceHolder.Ca
     public native void nativeRemoveDirectContent(int windowId, int pixmapId);
     @FastNative
     public native void nativeSetCompositeRedirected(int windowId, boolean redirected);
+
+    public native void nativeSetScreenEffects(String effectsCsv);
+
+    public native void nativeSetTonemap(int curve, float brightness, float exposure, float contrast, float saturation, float gamma);
+
+    public native void nativeSetStretchMode(int mode);
     @Override
     public void nativeCompositeRedirect(int srcDrawableId, int dstDrawableId, short dstX, short dstY) {
         criticalCompositeRedirect(srcDrawableId, dstDrawableId, dstX, dstY);

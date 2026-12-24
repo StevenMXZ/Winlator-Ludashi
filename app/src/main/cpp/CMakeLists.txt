@@ -31,6 +31,22 @@ add_custom_target(labs_cube_shaders DEPENDS
     ${CMAKE_CURRENT_BINARY_DIR}/labs_cube_frag.h
 )
 
+set(EFFECTCOMPOSER_SHADERS color_swap copy_rgba crt hdr vivid anime filmic gameclarity tonemap postfx)
+set(EFFECTCOMPOSER_SHADER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/winlator/renderer/effectcomposer/shaders)
+set(EFFECTCOMPOSER_SHADER_HEADERS)
+foreach(SHADER ${EFFECTCOMPOSER_SHADERS})
+    add_custom_command(
+        OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${SHADER}_spv.h
+        COMMAND glslangValidator -V --vn ${SHADER}_spv -x
+                -o ${CMAKE_CURRENT_BINARY_DIR}/${SHADER}_spv.h
+                ${EFFECTCOMPOSER_SHADER_DIR}/${SHADER}.comp
+        DEPENDS ${EFFECTCOMPOSER_SHADER_DIR}/${SHADER}.comp
+        COMMENT "Compiling ${SHADER}.comp -> ${SHADER}_spv.h"
+    )
+    list(APPEND EFFECTCOMPOSER_SHADER_HEADERS ${CMAKE_CURRENT_BINARY_DIR}/${SHADER}_spv.h)
+endforeach()
+add_custom_target(effectcomposer_shaders DEPENDS ${EFFECTCOMPOSER_SHADER_HEADERS})
+
 # Add Winlator shared library
 add_library(winlator SHARED
         xr/engine.c
@@ -56,13 +72,24 @@ add_library(winlator SHARED
         winlator/renderer/view_transformation.cpp
         winlator/renderer/displayx.cpp
         winlator/renderer/effectcomposer/effect_composer.cpp
+        winlator/renderer/effectcomposer/effect_composer_pool.cpp
+        winlator/renderer/effectcomposer/effects/color_swap_effect.cpp
+        winlator/renderer/effectcomposer/effects/copy_rgba_effect.cpp
+        winlator/renderer/effectcomposer/effects/crt_effect.cpp
+        winlator/renderer/effectcomposer/effects/hdr_effect.cpp
+        winlator/renderer/effectcomposer/effects/vivid_effect.cpp
+        winlator/renderer/effectcomposer/effects/anime_effect.cpp
+        winlator/renderer/effectcomposer/effects/filmic_effect.cpp
+        winlator/renderer/effectcomposer/effects/gameclarity_effect.cpp
+        winlator/renderer/effectcomposer/effects/tonemap_effect.cpp
+        winlator/renderer/effectcomposer/effects/postfx_effect.cpp
 )
 
-add_dependencies(winlator labs_cube_shaders)
+add_dependencies(winlator labs_cube_shaders effectcomposer_shaders)
 target_include_directories(winlator PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_options(winlator PRIVATE -Wall -Wextra)
 target_compile_features(winlator PRIVATE cxx_std_17)
-target_include_directories(winlator PRIVATE winlator/renderer winlator/renderer/effectcomposer winlator/include)
+target_include_directories(winlator PRIVATE winlator/renderer winlator/renderer/effectcomposer winlator/renderer/effectcomposer/effects winlator/include)
 
 target_link_libraries(winlator
         log

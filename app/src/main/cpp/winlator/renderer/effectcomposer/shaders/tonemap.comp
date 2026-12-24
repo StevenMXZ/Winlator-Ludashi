@@ -1,0 +1,119 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform texture2D uTexture;
+layout(set = 0, binding = 1) uniform writeonly image2D dstImage;
+
+layout(push_constant) uniform Registers {
+    int srcWidth;
+    int srcHeight;
+    int dstWidth;
+    int dstHeight;
+    int curve;         // 0=Off, 1=Reinhard, 2=AgX
+    float brightness;  // -0.5..+0.5
+    float exposure;    // EV (-2.0..+2.0)
+    float contrast;    // 0.5..1.5
+    float saturation;  // 0.0..2.0
+    float gamma;       // 0.5..2.0
+    float softStretch; // 0.0=off, >0.0=curved horizontal stretch strength
+} registers;
+
+vec3 tonemapReinhard(vec3 x) {
+    return x / (vec3(1.0) + x);
+}
+
+vec3 tonemapAgX(vec3 x) {
+    const mat3 agxMat = mat3(
+        0.842479062253094, 0.0423282422610123, 0.0423756549057051,
+        0.0784335999999992, 0.878468636469772, 0.0784336,
+        0.0792237451477643, 0.0791661274605434, 0.879142973793104
+    );
+    const mat3 agxInv = mat3(
+        1.19687900512017, -0.0528968517574562, -0.0529716355144438,
+        -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
+        -0.0990297440797205, -0.0989611768448433, 1.15107367264116
+    );
+    vec3 v = max(agxMat * x, vec3(1e-6));
+    v = clamp((log2(v) + 12.47393) / 16.5, 0.0, 1.0);
+    vec3 v2 = v * v;
+    vec3 v4 = v2 * v2;
+    v = + 15.5     * v4 * v2
+        - 40.14    * v4 * v
+        + 31.96    * v4
+        - 6.868    * v2 * v
+        + 0.4298   * v2
+        + 0.1191   * v
+        - 0.00232;
+    return clamp(agxInv * v, 0.0, 1.0);
+}
+
+float softStretchCurve(float x, float prof) {
+    float sinShape = sin(1.57079632679 * x);
+    float x2 = x * x;
+    float x5 = x2 * x2 * x;
+    float quintic = 0.5 * x5 - 1.5 * x2 * x + 2.0 * x;
+    return mix(sinShape, quintic, prof);
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_WorkGroupID.xy * 16u + gl_LocalInvocationID.xy);
+    if (any(greaterThanEqual(coord, ivec2(registers.srcWidth, registers.srcHeight))))
+        return;
+
+    vec4 src;
+    if (registers.softStretch > 0.001 && registers.srcWidth > 1) {
+        float u = (float(coord.x) + 0.5) / float(registers.srcWidth);
+        float x = u * 2.0 - 1.0;
+        float curved = softStretchCurve(x, 0.5);
+        float warped = mix(x, curved, registers.softStretch);
+        float srcU = clamp(0.5 * warped + 0.5, 0.0, 1.0);
+        float fx = srcU * float(registers.srcWidth - 1);
+        int x0 = clamp(int(floor(fx)), 0, registers.srcWidth - 1);
+        int x1 = min(x0 + 1, registers.srcWidth - 1);
+        float t = fx - float(x0);
+        src = mix(texelFetch(uTexture, ivec2(x0, coord.y), 0),
+                  texelFetch(uTexture, ivec2(x1, coord.y), 0), t);
+    } else {
+        src = texelFetch(uTexture, coord, 0);
+    }
+
+    vec3 c = max(src.rgb, vec3(0.0));
+
+    // Convert sRGB -> linear for physically-based exposure & tonemapping
+    vec3 lin = pow(c, vec3(2.2));
+    lin *= exp2(registers.exposure);
+
+    int curveMode = registers.curve & 0xFF;
+    bool invertColors = (registers.curve & 0x100) != 0;
+
+    if (curveMode == 1) {
+        lin = tonemapReinhard(lin);
+    } else if (curveMode == 2) {
+        lin = tonemapAgX(lin);
+    } else {
+        lin = clamp(lin, 0.0, 1.0);
+    }
+
+    // Back to display space with user gamma
+    float invGamma = 1.0 / max(2.2 * registers.gamma, 0.1);
+    c = pow(max(lin, vec3(0.0)), vec3(invGamma));
+
+    // Brightness (display-space offset for intuitive adjustment)
+    c = clamp(c + vec3(registers.brightness), 0.0, 1.0);
+
+    // Contrast
+    c = clamp((c - 0.5) * registers.contrast + 0.5, 0.0, 1.0);
+
+    // Saturation
+    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c = clamp(mix(vec3(luma), c, registers.saturation), 0.0, 1.0);
+
+    // Swap R<->B channels (BGRA/RGBA inversion, packed in bit 0x100 of registers.curve)
+    if (invertColors) {
+        c = c.bgr;
+    }
+
+    imageStore(dstImage, coord, vec4(c, src.a));
+}

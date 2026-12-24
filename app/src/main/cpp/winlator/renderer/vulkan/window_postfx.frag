@@ -462,30 +462,45 @@ vec3 applyColorBoost(vec2 uv, float strength) {
     return clamp(result, 0.0, 1.0);
 }
 
+float softStretchCurve(float x, float prof) {
+    float sin_shape = sin(1.57079632679 * x);
+    float x2 = x * x;
+    float x5 = x2 * x2 * x;
+    float quintic = 0.5 * x5 - 1.5 * x2 * x + 2.0 * x;
+    return mix(sin_shape, quintic, prof);
+}
+
 void main() {
     vec2 uv = fragTexCoord;
+    int fxId = pc.effectId & 0xFFFF;
+    if ((pc.effectId & 0x10000) != 0) {
+        float x = uv.x * 2.0 - 1.0;
+        float curved = softStretchCurve(x, 0.5);
+        float warped = mix(x, curved, 0.5);
+        uv.x = clamp(0.5 * warped + 0.5, 0.0, 1.0);
+    }
     vec3 rgb;
-    if      (pc.effectId == 1)  rgb = applyDLS                   (uv, pc.sharpness);
-    else if (pc.effectId == 2)  rgb = applyCRT                   (uv);
-    else if (pc.effectId == 3)  rgb = applyHDR                   (uv);
-    else if (pc.effectId == 4)  rgb = applyNatural               (uv);
-    else if (pc.effectId == 5)  rgb = applyVibrance              (uv, pc.sharpness);
-    else if (pc.effectId == 6)  rgb = applyCurves                (uv, pc.sharpness);
-    else if (pc.effectId == 7)  rgb = applyCASLite               (uv, pc.sharpness);
-    else if (pc.effectId == 8)  rgb = applyTechnicolor           (uv, pc.sharpness);
-    else if (pc.effectId == 9)  rgb = applyLevels                (uv, pc.sharpness);
-    else if (pc.effectId == 10) rgb = applyGameClarity           (uv, pc.sharpness);
-    else if (pc.effectId == 11) rgb = applyCinematicProfile      (uv, pc.sharpness);
-    else if (pc.effectId == 12) rgb = applyVividProfile          (uv, pc.sharpness);
-    else if (pc.effectId == 13) rgb = applyCompetitiveProfile    (uv, pc.sharpness);
-    else if (pc.effectId == 14) rgb = applyAdaptiveSharpenProfile(uv, pc.sharpness);
-    else if (pc.effectId == 15) rgb = applyFilmicProfile         (uv, pc.sharpness);
-    else if (pc.effectId == 16) rgb = applyArcadeProfile         (uv, pc.sharpness);
-    else if (pc.effectId == 17) rgb = applyRetroCRTProfile       (uv, pc.sharpness);
-    else if (pc.effectId == 18) rgb = applyUpscaleSharp          (uv, pc.sharpness);
-    else if (pc.effectId == 19) rgb = applyPixelClean            (uv, pc.sharpness);
-    else if (pc.effectId == 20) rgb = applyAnimeEdge             (uv, pc.sharpness);
-    else if (pc.effectId == 21) rgb = applyColorBoost            (uv, pc.sharpness);
-    else                        rgb = texture(texSampler, uv).rgb;
+    if      (fxId == 1)  rgb = applyDLS                   (uv, pc.sharpness);
+    else if (fxId == 2)  rgb = applyCRT                   (uv);
+    else if (fxId == 3)  rgb = applyHDR                   (uv);
+    else if (fxId == 4)  rgb = applyNatural               (uv);
+    else if (fxId == 5)  rgb = applyVibrance              (uv, pc.sharpness);
+    else if (fxId == 6)  rgb = applyCurves                (uv, pc.sharpness);
+    else if (fxId == 7)  rgb = applyCASLite               (uv, pc.sharpness);
+    else if (fxId == 8)  rgb = applyTechnicolor           (uv, pc.sharpness);
+    else if (fxId == 9)  rgb = applyLevels                (uv, pc.sharpness);
+    else if (fxId == 10) rgb = applyGameClarity           (uv, pc.sharpness);
+    else if (fxId == 11) rgb = applyCinematicProfile      (uv, pc.sharpness);
+    else if (fxId == 12) rgb = applyVividProfile          (uv, pc.sharpness);
+    else if (fxId == 13) rgb = applyCompetitiveProfile    (uv, pc.sharpness);
+    else if (fxId == 14) rgb = applyAdaptiveSharpenProfile(uv, pc.sharpness);
+    else if (fxId == 15) rgb = applyFilmicProfile         (uv, pc.sharpness);
+    else if (fxId == 16) rgb = applyArcadeProfile         (uv, pc.sharpness);
+    else if (fxId == 17) rgb = applyRetroCRTProfile       (uv, pc.sharpness);
+    else if (fxId == 18) rgb = applyUpscaleSharp          (uv, pc.sharpness);
+    else if (fxId == 19) rgb = applyPixelClean            (uv, pc.sharpness);
+    else if (fxId == 20) rgb = applyAnimeEdge             (uv, pc.sharpness);
+    else if (fxId == 21) rgb = applyColorBoost            (uv, pc.sharpness);
+    else                 rgb = texture(texSampler, uv).rgb;
     outColor = vec4(rgb, 1.0);
 }

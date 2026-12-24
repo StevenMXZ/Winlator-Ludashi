@@ -59,6 +59,7 @@ class DisplayXPresentQueue {
     };
     std::unordered_map<Window*, Pending> pending;
     Order order;
+    std::atomic<int> pendingRequests{0};
 
     static void discard(std::unique_ptr<DisplayXPresentRequest> request) {
         if (request && request->sync_fence >= 0) close(request->sync_fence);
@@ -91,16 +92,18 @@ public:
             }
             while (!queue.empty() && queue.back()->presentMode != 2) {
                 discard(std::move(queue.back())); queue.pop_back();
+                pendingRequests.fetch_sub(1, std::memory_order_relaxed);
             }
         }
         queue.push_back(std::move(request));
+        pendingRequests.fetch_add(1, std::memory_order_relaxed);
     }
 
     Request pop() { return empty() ? nullptr : take(order.front()); }
 
     std::deque<Request> getLast() {
         std::deque<Request> result;
-        if (!empty()) result.push_back(take(order.back()));
+        if (!pending.empty()) result.push_back(take(order.back()));
         return result;
     }
 
@@ -117,6 +120,7 @@ public:
     void removeWindow(Window* window) {
         auto entry = pending.find(window);
         if (!window || entry == pending.end()) return;
+        pendingRequests.fetch_sub(static_cast<int>(entry->second.requests.size()), std::memory_order_relaxed);
         for (auto& request : entry->second.requests) discard(std::move(request));
         order.erase(entry->second.position);
         pending.erase(entry);
@@ -128,6 +132,7 @@ public:
             for (auto item = queue.begin(); item != queue.end();) {
                 if ((*item)->drawable == drawable) {
                     discard(std::move(*item)); item = queue.erase(item);
+                    pendingRequests.fetch_sub(1, std::memory_order_relaxed);
                 } else ++item;
             }
             if (queue.empty()) {
@@ -140,19 +145,21 @@ public:
         for (auto& entry : pending)
             for (auto& request : entry.second.requests) discard(std::move(request));
         pending.clear(); order.clear();
+        pendingRequests.store(0, std::memory_order_relaxed);
     }
     bool hasFifo() const {
         for (const auto& entry : pending)
             for (const auto& item : entry.second.requests) if (item->presentMode == 2) return true;
         return false;
     }
-    bool empty() const { return pending.empty(); }
+    bool empty() const { return pendingRequests.load(std::memory_order_relaxed) == 0; }
 
 private:
     Request take(Window* window) {
         auto entry = pending.find(window);
         auto& queue = entry->second.requests;
         auto request = std::move(queue.front()); queue.pop_front();
+        pendingRequests.fetch_sub(1, std::memory_order_relaxed);
         if (queue.empty()) {
             order.erase(entry->second.position); pending.erase(entry);
         } else {

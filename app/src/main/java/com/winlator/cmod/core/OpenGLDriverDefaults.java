@@ -40,7 +40,7 @@ public final class OpenGLDriverDefaults {
             data.put("graphicsDriverConfig", putConfigValue(config, "version", selectedVersion));
             if (!extraData.has("surfaceFormat")) {
                 extraData.put("surfaceFormat",
-                        "1".equals(extraData.optString("useDisplayX", "0")) ? "rgba8" : "bgra8");
+                        "1".equals(extraData.optString("useDisplayX", "1")) ? "rgba8" : "bgra8");
             }
             extraData.put(INITIALIZED, "1");
             extraData.put(AUTO_MESA_OVERRIDE, "0");

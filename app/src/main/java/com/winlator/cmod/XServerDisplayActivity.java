@@ -2050,8 +2050,14 @@ public class XServerDisplayActivity extends AppCompatActivity {
     }
 
     public boolean isSidebarSoftStretchSupported() {
-        // The 4.2 Native X11 renderer gained the same controls as Java Vulkan.
-        return supportsVulkanRendererEffects();
+        // Supported on Vulkan (Java & X++) and DisplayX (Java & X++).
+        if (supportsVulkanRendererEffects()) return true;
+        if (xServerView instanceof XServerView) return true;
+        if (xServerView instanceof com.winlator.cmod.widget.NativeX11View) {
+            String backend = ((com.winlator.cmod.widget.NativeX11View) xServerView).getBackendName();
+            return "DisplayX".equals(backend) || "EGL".equals(backend);
+        }
+        return false;
     }
 
     public int getSidebarDisplayMode() {
@@ -2069,8 +2075,12 @@ public class XServerDisplayActivity extends AppCompatActivity {
         boolean newSoft = mode == 2;
         boolean wasInteger = xServerView.isIntegerScaling();
         boolean newInteger = mode == 3;
-        if (xServerView instanceof VulkanRendererControls)
-            ((VulkanRendererControls) xServerView).setStretchMode(newInteger ? 2 : newSoft ? 1 : 0);
+        int stretchArg = newInteger ? 2 : newSoft ? 1 : 0;
+        if (xServerView instanceof VulkanRendererControls) {
+            ((VulkanRendererControls) xServerView).setStretchMode(stretchArg);
+        } else if (xServerView instanceof XServerView) {
+            ((XServerView) xServerView).setStretchMode(stretchArg);
+        }
         softStretchEnabled = newSoft;
         boolean fullscreen = mode == 1 || mode == 2;
         boolean fullscreenChanged = xServerView.isFullscreen() != fullscreen;
@@ -2079,6 +2089,92 @@ public class XServerDisplayActivity extends AppCompatActivity {
             touchpadView.toggleFullscreen();
         View softButton = findViewById(R.id.BTItemSoftStretch);
         if (softButton != null) softButton.setSelected(newSoft);
+    }
+
+    public boolean isDisplayXEffectComposerActive() {
+        if (xServerView instanceof XServerView) return true;
+        if (xServerView instanceof com.winlator.cmod.widget.NativeX11View) {
+            String backend = ((com.winlator.cmod.widget.NativeX11View) xServerView).getBackendName();
+            return "DisplayX".equals(backend) || "EGL".equals(backend);
+        }
+        return false;
+    }
+
+    public String getSidebarScreenEffectsCsv() {
+        return preferences.getString("displayx_screen_effects", "");
+    }
+
+    public void setSidebarScreenEffectsCsv(String csv) {
+        String safe = csv != null ? csv : "";
+        preferences.edit().putString("displayx_screen_effects", safe).apply();
+        if (xServerView instanceof XServerView) {
+            ((XServerView) xServerView).nativeSetScreenEffects(safe);
+        } else if (xServerView instanceof com.winlator.cmod.widget.NativeX11View) {
+            ((com.winlator.cmod.widget.NativeX11View) xServerView).setScreenEffects(safe);
+        }
+    }
+
+    public int getTonemapCurve() {
+        return Math.max(0, Math.min(2, preferences.getInt("tonemap_curve_v2", 0)));
+    }
+
+    public float getTonemapBrightness() {
+        return Math.max(-0.5f, Math.min(0.5f, preferences.getFloat("tonemap_brightness", 0f)));
+    }
+
+    public float getTonemapExposure() {
+        return Math.max(-2f, Math.min(2f, preferences.getFloat("tonemap_exposure_v2", 0f)));
+    }
+
+    public float getTonemapContrast() {
+        return Math.max(0.5f, Math.min(1.5f, preferences.getFloat("tonemap_contrast_v2", 1f)));
+    }
+
+    public float getTonemapSaturation() {
+        return Math.max(0f, Math.min(2f, preferences.getFloat("tonemap_saturation_v2", 1f)));
+    }
+
+    public float getTonemapGamma() {
+        return Math.max(0.5f, Math.min(2f, preferences.getFloat("tonemap_gamma_v2", 1f)));
+    }
+
+    public boolean getTonemapInvertColors() {
+        return preferences.getBoolean("tonemap_invert_colors", false);
+    }
+
+    public void setTonemapInvertColors(boolean invert) {
+        preferences.edit().putBoolean("tonemap_invert_colors", invert).apply();
+        applyTonemapValues(
+                getTonemapCurve(),
+                getTonemapBrightness(),
+                getTonemapExposure(),
+                getTonemapContrast(),
+                getTonemapSaturation(),
+                getTonemapGamma());
+    }
+
+    public void applyTonemapValues(int curve, float brightness, float exposure, float contrast, float saturation, float gamma) {
+        int c = Math.max(0, Math.min(2, curve));
+        float b = Math.max(-0.5f, Math.min(0.5f, brightness));
+        float e = Math.max(-2f, Math.min(2f, exposure));
+        float con = Math.max(0.5f, Math.min(1.5f, contrast));
+        float sat = Math.max(0f, Math.min(2f, saturation));
+        float gam = Math.max(0.5f, Math.min(2f, gamma));
+        boolean invert = getTonemapInvertColors();
+        preferences.edit()
+                .putInt("tonemap_curve_v2", c)
+                .putFloat("tonemap_brightness", b)
+                .putFloat("tonemap_exposure_v2", e)
+                .putFloat("tonemap_contrast_v2", con)
+                .putFloat("tonemap_saturation_v2", sat)
+                .putFloat("tonemap_gamma_v2", gam)
+                .apply();
+        int packedCurve = c | (invert ? 0x100 : 0);
+        if (xServerView instanceof XServerView) {
+            ((XServerView) xServerView).nativeSetTonemap(packedCurve, b, e, con, sat, gam);
+        } else if (xServerView instanceof com.winlator.cmod.widget.NativeX11View) {
+            ((com.winlator.cmod.widget.NativeX11View) xServerView).setTonemap(packedCurve, b, e, con, sat, gam);
+        }
     }
 
     private int activeSidebarItemId = R.id.BTItemFPS;
@@ -2574,6 +2670,29 @@ public class XServerDisplayActivity extends AppCompatActivity {
                 || ((com.winlator.cmod.widget.NativeX11View) xServerView).isVulkanBackend());
     }
 
+    private void setupSidebarEffectComposerAndTonemap(final XServerView nativeRenderer,
+                                                      final com.winlator.cmod.widget.NativeX11View nativeX11) {
+        final View effectCard = findViewById(R.id.LLEffectComposerCard);
+        final View tonemapCard = findViewById(R.id.LLManualTonemapCard);
+        if (effectCard != null) effectCard.setVisibility(View.GONE);
+        if (tonemapCard != null) tonemapCard.setVisibility(View.GONE);
+        final String xppBackend = nativeX11 != null ? nativeX11.getBackendName() : null;
+        final boolean isXppEffectComposer = "DisplayX".equals(xppBackend) || "EGL".equals(xppBackend);
+        if (nativeRenderer == null && !isXppEffectComposer) return;
+
+        // ModernSidebarHost renders the cohesive Compose Screen panel directly; here we only
+        // push persisted values to the native EffectComposer on session start.
+        final String savedCsv = getSidebarScreenEffectsCsv();
+        if (!savedCsv.isEmpty()) setSidebarScreenEffectsCsv(savedCsv);
+        applyTonemapValues(
+                getTonemapCurve(),
+                getTonemapBrightness(),
+                getTonemapExposure(),
+                getTonemapContrast(),
+                getTonemapSaturation(),
+                getTonemapGamma());
+    }
+
     private void setupSidebarGraphicsControls() {
         final boolean isVulkanRenderer = supportsVulkanRendererEffects();
 
@@ -2594,6 +2713,11 @@ public class XServerDisplayActivity extends AppCompatActivity {
         final XServerRendererView renderer = xServerView;
         final VulkanRendererControls vkRenderer = renderer instanceof VulkanRendererControls ? (VulkanRendererControls) renderer : null;
         final XServerView nativeRenderer = renderer instanceof XServerView ? (XServerView) renderer : null;
+        final com.winlator.cmod.widget.NativeX11View nativeX11 =
+                renderer instanceof com.winlator.cmod.widget.NativeX11View
+                        ? (com.winlator.cmod.widget.NativeX11View) renderer : null;
+
+        setupSidebarEffectComposerAndTonemap(nativeRenderer, nativeX11);
 
         Spinner spNativeFPS        = findViewById(R.id.SPNativeFPS);
         View    llStandardOptions  = findViewById(R.id.LLStandardOptions);
@@ -3519,9 +3643,8 @@ public class XServerDisplayActivity extends AppCompatActivity {
                 Log.d("GraphicsDriverExtraction", "Disabling Wrapper PATCH_OPCONSTCOMP SPIR-V pass");
                 envVars.put("WRAPPER_NO_PATCH_OPCONSTCOMP", "1");
             }
-        } else {
-            WineD3DConfigDialog.setEnvVars(this, dxwrapperConfig, envVars);
         }
+        WineD3DConfigDialog.setEnvVars(this, dxwrapperConfig, envVars);
 
         boolean useDRI3 = preferences.getBoolean("use_dri3", true);
         if (!useDRI3) {
@@ -3533,7 +3656,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
         // Refresh existing containers that may have received the CI-repacked
         // Gamescope wrapper instead of the repository's common wrapper asset.
         File graphicsRuntimeMarker = new File(rootDir,
-                "usr/lib/.winlator-graphics-runtime-ed4fc082-25b50a11-v8-displayx-09585d59");
+                "usr/lib/.winlator-graphics-runtime-8c76322c-a9df9199-v10-displayx-5db5d0b");
         if (firstTimeBoot || !graphicsRuntimeMarker.isFile()) {
             Log.d("XServerDisplayActivity", "Installing paired Pipetto wrapper and common graphics runtime");
             TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, "graphics_driver/wrapper" + ".tzst",
@@ -3542,7 +3665,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
             TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, "graphics_driver/extra_libs" + ".tzst",
                     rootDir);
             FileUtils.writeString(graphicsRuntimeMarker,
-                    "wrapper=ed4fc082;extra_libs=25b50a11;layers=9d57736d;opengl=split-v1;displayx=09585d59a463d2cea86837a95551fd02ee3c6e3ed3c64d9f7cae1d7bee57c75a");
+                    "wrapper=8c76322c;extra_libs=a9df9199;layers=9d57736d;opengl=split-v1;displayx=5db5d0b");
         }
 
         extractOpenGLDriver(rootDir);

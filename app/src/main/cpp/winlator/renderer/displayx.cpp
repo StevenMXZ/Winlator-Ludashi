@@ -100,24 +100,30 @@ int64_t DisplayX::getCurrentTimeNanos() {
     return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
 }
 
+static std::shared_ptr<ASurfaceControl> makeControlPtr(ASurfaceControl* control) {
+    if (!control) return nullptr;
+    return std::shared_ptr<ASurfaceControl>(control, [](ASurfaceControl* c) {
+        if (c && pfnASurfaceControlRelease) pfnASurfaceControlRelease(c);
+    });
+}
+
 void DisplayX::onFrameCallback64(int64_t frameTimeNanos, void* data) {
     std::unique_ptr<FrameCallback> callback(static_cast<FrameCallback*>(data));
     auto* self = callback->self;
     if (self->stopped || callback->generation != self->frameGeneration.load()) return;
-    if (self->stopped) return;
-   
+
     if (self->cursorUpdate && !self->paused) {
         self->cursorLock.notify();
     }
-    
-    {
+
+    if (self->presentRR.load(std::memory_order_relaxed) && !self->presentRequests.empty()) {
         auto lock = self->windowLock.lock();
         if (!self->presentRequests.empty() && self->presentRR) {
             self->requestUpdate = true;
             self->windowLock.notify();
         }
     }
-    
+
     pfnAChoreographerPostFrameCallback64(self->choreographer, DisplayX::onFrameCallback64, callback.release());
 }
 
@@ -125,17 +131,16 @@ void DisplayX::onVsyncCallback(const AChoreographerFrameCallbackData* callbackDa
     std::unique_ptr<FrameCallback> callback(static_cast<FrameCallback*>(data));
     auto* self = callback->self;
     if (self->stopped || callback->generation != self->frameGeneration.load()) return;
-   
+
     if (self->cursorUpdate && !self->paused) {
         self->cursorLock.notify();
     }
-    
+
     if (self->stopped) return;
     size_t index = pfnAChoreographerGetPreferredTimelineIndex(callbackData);
     AVsyncId id = pfnAChoreographerGetFrameTimelineVsyncId(callbackData, index);
-    
 
-    {
+    if (self->presentRR.load(std::memory_order_relaxed) && !self->presentRequests.empty()) {
         auto lock = self->windowLock.lock();
         self->vsyncId = id;
         if (!self->presentRequests.empty() && self->presentRR) {
@@ -143,7 +148,7 @@ void DisplayX::onVsyncCallback(const AChoreographerFrameCallbackData* callbackDa
             self->windowLock.notify();
         }
     }
-    
+
     pfnAChoreographerPostVsyncCallback(self->choreographer, DisplayX::onVsyncCallback, callback.release());
 }
 
@@ -207,13 +212,14 @@ void DisplayX::networkThreadLoop() {
     epoll_event stopEvent{}; stopEvent.data.fd = stopFd; stopEvent.events = EPOLLIN;
     epoll_ctl(epollFd, EPOLL_CTL_ADD, stopFd, &stopEvent);
     std::array<epoll_event, 64> events{};
-    while (!stopped) {
+    bool exiting = false;
+    while (!stopped && !exiting) {
         const int count = epoll_wait(epollFd, events.data(), events.size(), -1);
         if (count < 0) { if (errno == EINTR) continue; break; }
         if (stopped) break;
         for (int i = 0; i < count; ++i) {
             const int fd = events[i].data.fd;
-            if (fd == stopFd) { uint64_t value; read(stopFd, &value, sizeof(value)); continue; }
+            if (fd == stopFd) { uint64_t value; read(stopFd, &value, sizeof(value)); exiting = true; break; }
             if (fd == serverFd) {
                 const int client = accept4(serverFd, nullptr, nullptr, SOCK_CLOEXEC);
                 if (client >= 0) {
@@ -327,9 +333,39 @@ void DisplayX::networkThreadLoop() {
             case displayx_wire::Destroy: {
                 if (packet.size != 5 || packet.fence >= 0) { disconnect(fd); break; }
                 const uint8_t id = packet.get<uint8_t>(4);
-                auto lock = windowLock.lock();
-                const auto found = swapchains.find(key(fd, id));
-                if (found != swapchains.end()) { releaseSwapchain(*found->second); swapchains.erase(found); }
+                std::unique_ptr<DisplayXSwapchain> removed;
+                std::shared_ptr<DisplayXPeer> peer;
+                {
+                    auto lock = windowLock.lock();
+                    const auto found = swapchains.find(key(fd, id));
+                    if (found != swapchains.end()) {
+                        removed = std::move(found->second);
+                        swapchains.erase(found);
+                        releaseSwapchain(*removed);
+                    }
+                    if (auto peerIt = peers.find(fd); peerIt != peers.end())
+                        peer = peerIt->second;
+                }
+                if (removed) {
+                    {
+                        std::unique_lock<std::mutex> clock(completeMutex);
+                        completeCv.wait_for(clock, std::chrono::milliseconds(500),
+                                            [&] { return pendingCompletions == 0; });
+                    }
+                    for (auto& image : removed->images) {
+                        if (image && image->composerTexture)
+                            effectComposer->destroyComposerTexture(std::move(image->composerTexture));
+                    }
+                    removed->images.clear();
+                    removed.reset();
+                }
+                if (peer) {
+                    std::lock_guard<std::mutex> outLock(peer->outputLock);
+                    if (peer->connected && !displayx_wire::sendDestroyComplete(fd, id)) {
+                        peer->connected = false;
+                        shutdown(fd, SHUT_RDWR);
+                    }
+                }
                 break;
             }
             default:
@@ -350,8 +386,6 @@ void DisplayX::networkThreadLoop() {
 
 void DisplayX::windowThreadLoop() {
     bool restoreState = false;
-    int64_t hintTarget = 0;
-    int64_t hintPrevReport = 0;
     while (true) {
         auto lock = windowLock.lock();
         windowLock.wait(lock, [&] {
@@ -386,19 +420,27 @@ void DisplayX::windowThreadLoop() {
             pfnASurfaceTransactionSetFrameTimeline(windowTransaction, vsyncId);
             vsyncId = -1;
         }
-        if (perfMode && isPerformanceHintAPIAvailable()) {
-            const double hz = std::isfinite(xServer->refreshRate) ? std::clamp(double(xServer->refreshRate), 24., 1000.) : 60.;
-            const int64_t target = int64_t(1000000000. / (hz * 100.));
-            if (!performanceHintSession) {
-                performanceHintManager = pfnAPerformanceHintGetManager();
-                const int32_t tid = gettid();
-                if (performanceHintManager) performanceHintSession = pfnAPerformanceHintCreateSession(performanceHintManager, &tid, 1, target);
-            } else if (target != hintTarget) pfnAPerformanceHintUpdateTargetWorkDuration(performanceHintSession, target);
-            hintTarget = target;
-        } else if (performanceHintSession) {
-            pfnAPerformanceHintCloseSession(performanceHintSession); performanceHintSession = nullptr;
+        {
+            std::lock_guard<std::mutex> hlock(hintMutex);
+            if (perfMode && isPerformanceHintAPIAvailable()) {
+                const double hz = std::isfinite(xServer->refreshRate) ? std::clamp(double(xServer->refreshRate), 24., 1000.) : 60.;
+                const int64_t target = int64_t(1000000000. / (hz * 100.));
+                if (!performanceHintSession) {
+                    performanceHintManager = pfnAPerformanceHintGetManager();
+                    const int32_t tid = gettid();
+                    if (performanceHintManager) performanceHintSession = pfnAPerformanceHintCreateSession(performanceHintManager, &tid, 1, target);
+                } else if (target != hintTarget) {
+                    pfnAPerformanceHintUpdateTargetWorkDuration(performanceHintSession, target);
+                }
+                hintTarget = target;
+            } else if (performanceHintSession) {
+                pfnAPerformanceHintCloseSession(performanceHintSession);
+                performanceHintSession = nullptr;
+                hintPrevReport = 0;
+            }
         }
         auto complete = std::make_unique<OnCompleteContext>();
+        complete->self = this;
         while (!requests.empty()) {
             auto request = std::move(requests.front()); requests.pop_front();
             auto* window = request->window;
@@ -409,29 +451,34 @@ void DisplayX::windowThreadLoop() {
                 continue;
             }
             if (!window->enabled) {
-                pfnASurfaceTransactionSetBuffer(windowTransaction, window->control, nullptr, request->sync_fence);
+                pfnASurfaceTransactionSetBuffer(windowTransaction, window->control.get(), nullptr, request->sync_fence);
             } else {
                 const uint32_t colorSpace = request->colorSpace;
                 if (pfnASurfaceTransactionSetBufferDataSpace && window->displayXColorSpace != colorSpace) {
                     const auto space = colorSpace == UINT32_MAX ? ADATASPACE_UNKNOWN : colorSpaceToADataSpace(request->colorSpace);
-                    pfnASurfaceTransactionSetBufferDataSpace(windowTransaction, window->control, space);
+                    pfnASurfaceTransactionSetBufferDataSpace(windowTransaction, window->control.get(), space);
                     window->displayXColorSpace = colorSpace;
                 }
                 if (request->hasHdr && (!window->displayXHasHdr || window->displayXHdr != request->hdr)) {
                     AHdrMetadata_smpte2086 smpte{}; AHdrMetadata_cta861_3 cta{};
                     static_assert(sizeof(smpte) == 10 * sizeof(float) && sizeof(cta) == 2 * sizeof(float));
                     memcpy(&smpte, request->hdr.data(), sizeof(smpte)); memcpy(&cta, request->hdr.data() + 10, sizeof(cta));
-                    if (pfnASurfaceTransactionSetHdrMetadataSmpte2086) pfnASurfaceTransactionSetHdrMetadataSmpte2086(windowTransaction, window->control, &smpte);
-                    if (pfnASurfaceTransactionSetHdrMetadataCta8613) pfnASurfaceTransactionSetHdrMetadataCta8613(windowTransaction, window->control, &cta);
+                    if (pfnASurfaceTransactionSetHdrMetadataSmpte2086) pfnASurfaceTransactionSetHdrMetadataSmpte2086(windowTransaction, window->control.get(), &smpte);
+                    if (pfnASurfaceTransactionSetHdrMetadataCta8613) pfnASurfaceTransactionSetHdrMetadataCta8613(windowTransaction, window->control.get(), &cta);
                     window->displayXHdr = request->hdr; window->displayXHasHdr = true;
                 }
-                auto* buffer = (effectComposer->isSuitableForColorSwap(drawable) && drawable->composerTexture && drawable->composerTexture->dstBuffer)
-                    ? drawable->composerTexture->dstBuffer : drawable->ahb;
-                pfnASurfaceTransactionSetBuffer(windowTransaction, window->control, buffer, request->sync_fence);
+                AHardwareBuffer *buffer = drawable->ahb;
+                int presentFence = request->sync_fence;
+                auto effect = effectComposer->apply(drawable, request->sync_fence);
+                if (effect.first && effect.first->buffer) {
+                    buffer = effect.first->buffer;
+                    presentFence = effect.second;
+                }
+                pfnASurfaceTransactionSetBuffer(windowTransaction, window->control.get(), buffer, presentFence);
                 if (request->clientFd >= 0 && pfnASurfaceTransactionSetEnableBackPressure) {
                     const bool fifo = request->presentMode == VK_PRESENT_MODE_FIFO_KHR;
                     if (window->backPressureEnabled != fifo) {
-                        pfnASurfaceTransactionSetEnableBackPressure(windowTransaction, window->control, fifo);
+                        pfnASurfaceTransactionSetEnableBackPressure(windowTransaction, window->control.get(), fifo);
                         window->backPressureEnabled = fifo;
                     }
                 }
@@ -439,22 +486,20 @@ void DisplayX::windowThreadLoop() {
             if (drawable->isDisplayX && request->clientFd >= 0) complete->requests.push_back(std::move(request));
         }
         if (!complete->requests.empty()) {
+            {
+                std::lock_guard<std::mutex> clock(completeMutex);
+                ++pendingCompletions;
+            }
             pfnASurfaceTransactionSetOnComplete(windowTransaction, complete.release(), DisplayX::onCompleteCallback);
-        } else if (pfnASurfaceTransactionSetOnComplete) {
-            pfnASurfaceTransactionSetOnComplete(windowTransaction, nullptr, DisplayX::onEmptyCompleteCallback);
         }
         pfnASurfaceTransactionApply(windowTransaction);
-        lock.unlock();
-        if (performanceHintSession) {
-            // Report the frame-to-frame interval against a deliberately tiny target (same behaviour as upstream
-            // DisplayX) so the governor treats the window thread as always late and keeps the clocks up.
-            const int64_t now = getCurrentTimeNanos();
-            if (hintPrevReport) pfnAPerformanceHintReportActualWorkDuration(performanceHintSession, std::max<int64_t>(1, now - hintPrevReport));
-            hintPrevReport = now;
-        } else hintPrevReport = 0;
     }
-    if (performanceHintSession) pfnAPerformanceHintCloseSession(performanceHintSession);
-    performanceHintSession = nullptr; performanceHintManager = nullptr;
+    {
+        std::lock_guard<std::mutex> hlock(hintMutex);
+        if (performanceHintSession) pfnAPerformanceHintCloseSession(performanceHintSession);
+        performanceHintSession = nullptr; performanceHintManager = nullptr;
+        hintPrevReport = 0;
+    }
     if (cache && cache->vm) {
         JNIEnv* windowEnv = nullptr;
         if (cache->vm->GetEnv((void**)&windowEnv, JNI_VERSION_1_6) == JNI_OK)
@@ -466,6 +511,30 @@ void DisplayX::onEmptyCompleteCallback(void *, ASurfaceTransactionStats *) {}
 
 void DisplayX::onCompleteCallback(void *context, ASurfaceTransactionStats *) {
     std::unique_ptr<OnCompleteContext> complete(static_cast<OnCompleteContext*>(context));
+    DisplayX* self = complete->self;
+    struct CompleteGuard {
+        DisplayX* self;
+        ~CompleteGuard() {
+            if (!self) return;
+            {
+                std::lock_guard<std::mutex> clock(self->completeMutex);
+                if (self->pendingCompletions > 0) --self->pendingCompletions;
+            }
+            self->completeCv.notify_all();
+        }
+    } guard{self};
+
+    if (self) {
+        std::lock_guard<std::mutex> hlock(self->hintMutex);
+        if (self->performanceHintSession && self->perfMode.load(std::memory_order_relaxed)) {
+            // Report real completion-to-completion interval from SurfaceFlinger (16ec092).
+            const int64_t now = self->getCurrentTimeNanos();
+            if (self->hintPrevReport)
+                pfnAPerformanceHintReportActualWorkDuration(self->performanceHintSession, std::max<int64_t>(1, now - self->hintPrevReport));
+            self->hintPrevReport = now;
+        }
+    }
+
     if (complete->requests.size() == 1) {
         const auto& request = complete->requests[0];
         if (!request->peer || (request->presentId == UINT64_MAX && request->presentMode != 2)) return;
@@ -556,7 +625,7 @@ void DisplayX::cursorThreadLoop() {
 
             if (cursorVisible || (cursor && cursor->visible)) {
                 if (pfnASurfaceTransactionSetPosition) {
-                    pfnASurfaceTransactionSetPosition(cursorTransaction, cursorManager->control, x, y);
+                    pfnASurfaceTransactionSetPosition(cursorTransaction, cursorManager->control.get(), x, y);
                 }
                 else {
                     auto& cursorImage = (cursor != nullptr) ? cursor->image : rootCursor->image;
@@ -567,11 +636,11 @@ void DisplayX::cursorThreadLoop() {
                         .right = x + cursorImage->width,
                         .bottom = y + cursorImage->height
                     };
-                    pfnASurfaceTransactionSetGeometry(cursorTransaction, cursorManager->control, src, dst, 0);
+                    pfnASurfaceTransactionSetGeometry(cursorTransaction, cursorManager->control.get(), src, dst, 0);
                 }
             }
             else {
-                pfnASurfaceTransactionSetVisibility(cursorTransaction, cursorManager->control, ASURFACE_TRANSACTION_VISIBILITY_HIDE);
+                pfnASurfaceTransactionSetVisibility(cursorTransaction, cursorManager->control.get(), ASURFACE_TRANSACTION_VISIBILITY_HIDE);
             }
         }
         
@@ -657,6 +726,10 @@ void DisplayX::stop() {
     if (windowThread.joinable()) windowThread.join();
     if (cursorThread.joinable()) cursorThread.join();
     if (networkThread.joinable()) networkThread.join();
+    {
+        std::unique_lock<std::mutex> clock(completeMutex);
+        completeCv.wait_for(clock, std::chrono::milliseconds(500), [&] { return pendingCompletions == 0; });
+    }
     if (stopFd >= 0) close(stopFd);
     stopFd = -1;
     destroyRootCursorControl();
@@ -726,17 +799,16 @@ void DisplayX::queueWindowEvent(std::function<void()> func) {
 
 void DisplayX::requestWindowUpdate(Window *window) {
     auto lock = windowLock.lock();
-    
+
     if (!window || window->isHidden())
         return;
 
-    auto drawable = window->drawable.get();
-    
-    if (effectComposer->isSuitableForColorSwap(drawable))
-        effectComposer->apply(drawable);
-        
+    auto drawable = window->hasExternalContents() ? window->externalContent : window->drawable.get();
+    if (!drawable)
+        return;
+
     auto presentRequest = std::make_unique<PresentRequest>();
-    presentRequest->drawable = window->hasExternalContents() ? window->externalContent : drawable;
+    presentRequest->drawable = drawable;
     presentRequest->sync_fence = -1;
     presentRequest->presentId = UINT64_MAX;
     presentRequest->clientFd = -1;
@@ -745,7 +817,7 @@ void DisplayX::requestWindowUpdate(Window *window) {
     presentRequest->presentMode = -1;
     presentRequest->colorSpace = UINT32_MAX;
     presentRequest->imageIndex = UINT32_MAX;
-    
+
     presentRequests.push(std::move(presentRequest), true);
     if (!presentRR)
         windowLock.notify();
@@ -780,17 +852,17 @@ void DisplayX::createWindowControl(Window *window) {
 void DisplayX::createWindowControlLocked(Window *window, ASurfaceTransaction *transaction) {
     if (!window || !window->parent || !window->inputOutput || !window->parent->control || window->control || !transaction)
         return;
-        
-    window->control = pfnASurfaceControlCreate(window->parent->control, "displayx");
+
+    window->control = makeControlPtr(pfnASurfaceControlCreate(window->parent->control.get(), "displayx"));
     if (!window->control) return;
     window->displayXColorSpace = UINT32_MAX; window->displayXHasHdr = false; window->backPressureEnabled = false;
-    
-    pfnASurfaceTransactionSetBufferTransparency(transaction, window->control, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
-    pfnASurfaceTransactionSetZOrder(transaction, window->control, window->z_order);
-    pfnASurfaceTransactionSetVisibility(transaction, window->control, ASURFACE_TRANSACTION_VISIBILITY_HIDE);
-    
+
+    pfnASurfaceTransactionSetBufferTransparency(transaction, window->control.get(), ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
+    pfnASurfaceTransactionSetZOrder(transaction, window->control.get(), window->z_order);
+    pfnASurfaceTransactionSetVisibility(transaction, window->control.get(), ASURFACE_TRANSACTION_VISIBILITY_HIDE);
+
     if (pfnASurfaceTransactionSetPosition) {
-        pfnASurfaceTransactionSetPosition(transaction, window->control, window->x, window->y);
+        pfnASurfaceTransactionSetPosition(transaction, window->control.get(), window->x, window->y);
     }
     else {
         ARect src{};
@@ -800,21 +872,19 @@ void DisplayX::createWindowControlLocked(Window *window, ASurfaceTransaction *tr
             .right = window->x + window->width,
             .bottom = window->y + window->height
         };
-        pfnASurfaceTransactionSetGeometry(transaction, window->control, src, dst, 0);
-    }  
-
+        pfnASurfaceTransactionSetGeometry(transaction, window->control.get(), src, dst, 0);
+    }
 }
 
 void DisplayX::releaseWindowControls(Window* window) {
     for (auto* child : window->children) releaseWindowControls(child);
     presentRequests.removeWindow(window);
     if (window->drawable && window->drawable->composerTexture)
-        effectComposer->destroyComposerTexture(window->drawable.get());
+        effectComposer->destroyComposerTexture(std::move(window->drawable->composerTexture));
     if (window->control) {
-        pfnASurfaceTransactionSetBuffer(windowTransaction, window->control, nullptr, -1);
-        pfnASurfaceTransactionReparent(windowTransaction, window->control, nullptr);
-        pfnASurfaceControlRelease(window->control);
-        window->control = nullptr;
+        pfnASurfaceTransactionSetBuffer(windowTransaction, window->control.get(), nullptr, -1);
+        pfnASurfaceTransactionReparent(windowTransaction, window->control.get(), nullptr);
+        window->control.reset();
     }
 }
 
@@ -828,27 +898,27 @@ void DisplayX::destroyWindow(int id) {
 void DisplayX::mapWindow(Window *window) {
     if (!window || !window->control)
         return;
-    
-    pfnASurfaceTransactionSetVisibility(windowTransaction, window->control, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
+
+    pfnASurfaceTransactionSetVisibility(windowTransaction, window->control.get(), ASURFACE_TRANSACTION_VISIBILITY_SHOW);
 }
 
 void DisplayX::unmapWindow(Window *window) {
     if (!window || !window->control)
         return;
-    
-    pfnASurfaceTransactionSetBuffer(windowTransaction, window->control, nullptr, -1);
-    pfnASurfaceTransactionSetVisibility(windowTransaction, window->control, ASURFACE_TRANSACTION_VISIBILITY_HIDE);
+
+    pfnASurfaceTransactionSetBuffer(windowTransaction, window->control.get(), nullptr, -1);
+    pfnASurfaceTransactionSetVisibility(windowTransaction, window->control.get(), ASURFACE_TRANSACTION_VISIBILITY_HIDE);
 }
 
 void DisplayX::changeGeometry(Window *window, bool resized) {
     if (!window || !window->control)
         return;
-    
+
     if (resized)
-        pfnASurfaceTransactionSetBuffer(windowTransaction, window->control, nullptr, -1);
-    
+        pfnASurfaceTransactionSetBuffer(windowTransaction, window->control.get(), nullptr, -1);
+
     if (pfnASurfaceTransactionSetPosition) {
-        pfnASurfaceTransactionSetPosition(windowTransaction, window->control, window->x, window->y);
+        pfnASurfaceTransactionSetPosition(windowTransaction, window->control.get(), window->x, window->y);
     }
     else {
         ARect src{};
@@ -858,7 +928,7 @@ void DisplayX::changeGeometry(Window *window, bool resized) {
             .right = window->x + window->width,
             .bottom = window->y + window->height
         };
-        pfnASurfaceTransactionSetGeometry(windowTransaction, window->control, src, dst, 0);
+        pfnASurfaceTransactionSetGeometry(windowTransaction, window->control.get(), src, dst, 0);
     }
 }
 
@@ -866,14 +936,14 @@ void DisplayX::changeZOrder(Window *window) {
     if (!window || !window->control)
         return;
 
-    pfnASurfaceTransactionSetZOrder(windowTransaction, window->control, window->z_order);
+    pfnASurfaceTransactionSetZOrder(windowTransaction, window->control.get(), window->z_order);
 }
 
 void DisplayX::updateCursor(Cursor *cursor) {
     if (!cursorManager->control)
         return;
 
-    pfnASurfaceTransactionSetBuffer(cursorTransaction, cursorManager->control,
+    pfnASurfaceTransactionSetBuffer(cursorTransaction, cursorManager->control.get(),
         (cursor && cursor->image && cursor->visible && cursorVisible) ? cursor->image->ahb : nullptr, -1);
 }
 
@@ -882,24 +952,24 @@ void DisplayX::createRootCursorControl() {
     auto rootWindow = windowManager->getRootWindow();
     if (!rootCursor || !rootWindow || !rootWindow->control)
         return;
-    
-    cursorManager->control = pfnASurfaceControlCreate(rootWindow->control, "displayx");
+
+    cursorManager->control = makeControlPtr(pfnASurfaceControlCreate(rootWindow->control.get(), "displayx"));
     if (!cursorManager->control) return;
-    pfnASurfaceTransactionSetBufferTransparency(cursorTransaction, cursorManager->control, ASURFACE_TRANSACTION_TRANSPARENCY_TRANSLUCENT);
+    pfnASurfaceTransactionSetBufferTransparency(cursorTransaction, cursorManager->control.get(), ASURFACE_TRANSACTION_TRANSPARENCY_TRANSLUCENT);
 }
 
 void DisplayX::showCursor() {
     auto rootCursor = cursorManager->getRootCursor();
     if (!rootCursor || !rootCursor->image || !cursorManager->control)
         return;
-    
+
     ASurfaceTransaction *temp = pfnASurfaceTransactionCreate();
     if (!temp)
         return;
 
-    pfnASurfaceTransactionSetBuffer(temp, cursorManager->control, rootCursor->image->ahb, -1);
-    pfnASurfaceTransactionSetVisibility(temp, cursorManager->control, cursorVisible ? ASURFACE_TRANSACTION_VISIBILITY_SHOW : ASURFACE_TRANSACTION_VISIBILITY_HIDE);
-    pfnASurfaceTransactionSetZOrder(temp, cursorManager->control, INT32_MAX);
+    pfnASurfaceTransactionSetBuffer(temp, cursorManager->control.get(), rootCursor->image->ahb, -1);
+    pfnASurfaceTransactionSetVisibility(temp, cursorManager->control.get(), cursorVisible ? ASURFACE_TRANSACTION_VISIBILITY_SHOW : ASURFACE_TRANSACTION_VISIBILITY_HIDE);
+    pfnASurfaceTransactionSetZOrder(temp, cursorManager->control.get(), INT32_MAX);
     pfnASurfaceTransactionApply(temp);
     pfnASurfaceTransactionDelete(temp);
 }
@@ -907,10 +977,10 @@ void DisplayX::showCursor() {
 void DisplayX::reparentWindow(Window *window, Window *parent) {
     if (!window || !window->control || !parent || !parent->control)
         return;
-    
-    pfnASurfaceTransactionReparent(windowTransaction, window->control, parent->control);
+
+    pfnASurfaceTransactionReparent(windowTransaction, window->control.get(), parent->control.get());
     if (pfnASurfaceTransactionSetPosition) {
-        pfnASurfaceTransactionSetPosition(windowTransaction, window->control, window->x, window->y);
+        pfnASurfaceTransactionSetPosition(windowTransaction, window->control.get(), window->x, window->y);
     }
     else {
         ARect src{};
@@ -920,7 +990,7 @@ void DisplayX::reparentWindow(Window *window, Window *parent) {
             .right = window->x + window->width,
             .bottom = window->y + window->height
         };
-        pfnASurfaceTransactionSetGeometry(windowTransaction, window->control, src, dst, 0);
+        pfnASurfaceTransactionSetGeometry(windowTransaction, window->control.get(), src, dst, 0);
     }
 }
 
@@ -936,17 +1006,16 @@ void DisplayX::createRootWindowControl() {
     auto rootWindow = windowManager->getRootWindow();
     if (!rootWindow || !this->native_window)
         return;
-    
-    rootWindow->control = pfnASurfaceControlCreateFromWindow(this->native_window, "displayx");
+
+    rootWindow->control = makeControlPtr(pfnASurfaceControlCreateFromWindow(this->native_window, "displayx"));
     if (!rootWindow->control) return;
-    pfnASurfaceTransactionSetBufferTransparency(windowTransaction, rootWindow->control, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
+    pfnASurfaceTransactionSetBufferTransparency(windowTransaction, rootWindow->control.get(), ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
 }
 
 void DisplayX::destroyRootWindowControl() {
     auto rootWindow = windowManager->getRootWindow();
     if (rootWindow && rootWindow->control) {
-        pfnASurfaceControlRelease(rootWindow->control);
-        rootWindow->control = nullptr;
+        rootWindow->control.reset();
     }
     if (this->native_window) {
         ANativeWindow_release(this->native_window);
@@ -958,62 +1027,82 @@ void DisplayX::destroyRootCursorControl() {
     auto rootCursor = cursorManager->getRootCursor();
     if (!rootCursor || !cursorManager->control)
         return;
-    
 
-    pfnASurfaceControlRelease(cursorManager->control);
-    cursorManager->control = nullptr;
+    cursorManager->control.reset();
+}
+
+void DisplayX::applyRootWindowGeometry(ASurfaceTransaction *transaction) {
+    auto rootWindow = windowManager->getRootWindow();
+    if (!rootWindow || !rootWindow->control || !transaction)
+        return;
+
+    viewTransformation.update(surfaceWidth, surfaceHeight, rootWindow->width, rootWindow->height);
+
+    ARect src{0, 0, rootWindow->width, rootWindow->height};
+    ARect dst{};
+
+    if (stretchMode == 2 && rootWindow->width > 0 && rootWindow->height > 0) {
+        int scale = std::min(surfaceWidth / rootWindow->width, surfaceHeight / rootWindow->height);
+        if (scale >= 1) {
+            int drawW = rootWindow->width * scale;
+            int drawH = rootWindow->height * scale;
+            dst.left = (surfaceWidth - drawW) / 2;
+            dst.top = (surfaceHeight - drawH) / 2;
+            dst.right = dst.left + drawW;
+            dst.bottom = dst.top + drawH;
+        } else {
+            dst.left = viewTransformation.viewOffsetX;
+            dst.top = viewTransformation.viewOffsetY;
+            dst.right = viewTransformation.viewOffsetX + viewTransformation.viewWidth;
+            dst.bottom = viewTransformation.viewOffsetY + viewTransformation.viewHeight;
+        }
+    } else if (fullscreen || stretchMode == 1) {
+        dst.left = 0;
+        dst.top = 0;
+        dst.right = surfaceWidth;
+        dst.bottom = surfaceHeight;
+    } else {
+        dst.left = viewTransformation.viewOffsetX;
+        dst.top = viewTransformation.viewOffsetY;
+        dst.right = viewTransformation.viewOffsetX + viewTransformation.viewWidth;
+        dst.bottom = viewTransformation.viewOffsetY + viewTransformation.viewHeight;
+    }
+
+    pfnASurfaceTransactionSetGeometry(transaction, rootWindow->control.get(), src, dst, 0);
 }
 
 void DisplayX::resizeRootWindow() {
     auto rootWindow = windowManager->getRootWindow();
     if (!rootWindow || !rootWindow->control)
         return;
-    
-    viewTransformation.update(surfaceWidth, surfaceHeight, rootWindow->width, rootWindow->height);
-    
-    ARect src{0, 0, rootWindow->width, rootWindow->height};
-    ARect dst{};
-    
-    if (fullscreen) {
-        dst.left = 0;
-        dst.top = 0;
-        dst.right = surfaceWidth;
-        dst.bottom = surfaceHeight;
-    }
-    else {
-        dst.left = viewTransformation.viewOffsetX;
-        dst.top = viewTransformation.viewOffsetY;
-        dst.right = viewTransformation.viewOffsetX + viewTransformation.viewWidth;
-        dst.bottom = viewTransformation.viewOffsetY + viewTransformation.viewHeight;
-    }
-    
-    pfnASurfaceTransactionSetGeometry(windowTransaction, rootWindow->control, src, dst, 0);
+
+    applyRootWindowGeometry(windowTransaction);
     if (rootWindow->drawable && rootWindow->drawable->ahb)
-        pfnASurfaceTransactionSetBuffer(windowTransaction, rootWindow->control, rootWindow->drawable->ahb, -1);
-    pfnASurfaceTransactionSetZOrder(windowTransaction, rootWindow->control, rootWindow->z_order);
+        pfnASurfaceTransactionSetBuffer(windowTransaction, rootWindow->control.get(), rootWindow->drawable->ahb, -1);
+    pfnASurfaceTransactionSetZOrder(windowTransaction, rootWindow->control.get(), rootWindow->z_order);
 }
 
 void DisplayX::restoreControlState() {
     auto rootWindow = windowManager->getRootWindow();
     if (!rootWindow)
         return;
-    
+
     std::function<void(Window*)> restore = [&](Window* parent) {
         for (auto* window : parent->children) {
             createWindowControlLocked(window, windowTransaction);
             if (window->control && parent->control) {
-                pfnASurfaceTransactionReparent(windowTransaction, window->control, parent->control);
-                pfnASurfaceTransactionSetVisibility(windowTransaction, window->control,
+                pfnASurfaceTransactionReparent(windowTransaction, window->control.get(), parent->control.get());
+                pfnASurfaceTransactionSetVisibility(windowTransaction, window->control.get(),
                     window->mapped ? ASURFACE_TRANSACTION_VISIBILITY_SHOW : ASURFACE_TRANSACTION_VISIBILITY_HIDE);
             }
             restore(window);
         }
     };
     restore(rootWindow);
-        
+
     if (cursorManager->control && rootWindow->control) {
         auto lock = cursorLock.lock();
-        pfnASurfaceTransactionReparent(cursorTransaction, cursorManager->control, rootWindow->control);
+        pfnASurfaceTransactionReparent(cursorTransaction, cursorManager->control.get(), rootWindow->control.get());
         cursorUpdate = true;
         cursorLock.notify();
     }
@@ -1038,28 +1127,54 @@ void DisplayX::toggleFullscreen() {
     ASurfaceTransaction *temp = pfnASurfaceTransactionCreate();
     if (!temp)
         return;
-    
+
     fullscreen = !fullscreen;
-    
-    ARect src{0, 0, rootWindow->width, rootWindow->height};
-    ARect dst{};
-    
-    if (fullscreen) {
-        dst.left = 0;
-        dst.top = 0;
-        dst.right = surfaceWidth;
-        dst.bottom = surfaceHeight;
-    }
-    else {
-        dst.left = viewTransformation.viewOffsetX;
-        dst.top = viewTransformation.viewOffsetY;
-        dst.right = viewTransformation.viewOffsetX + viewTransformation.viewWidth;
-        dst.bottom = viewTransformation.viewOffsetY + viewTransformation.viewHeight;
-    }
-    
-    pfnASurfaceTransactionSetGeometry(temp, rootWindow->control, src, dst, 0);
+    applyRootWindowGeometry(temp);
     pfnASurfaceTransactionApply(temp);
     pfnASurfaceTransactionDelete(temp);
+}
+
+void DisplayX::setStretchMode(int mode) {
+    stretchMode = std::clamp(mode, 0, 2);
+    if (effectComposer)
+        effectComposer->setSoftStretch(stretchMode == 1);
+    auto rootWindow = windowManager->getRootWindow();
+    if (rootWindow && rootWindow->control) {
+        ASurfaceTransaction *temp = pfnASurfaceTransactionCreate();
+        if (temp) {
+            applyRootWindowGeometry(temp);
+            pfnASurfaceTransactionApply(temp);
+            pfnASurfaceTransactionDelete(temp);
+        }
+    }
+    redrawActiveWindows();
+}
+
+void DisplayX::redrawActiveWindows() {
+    // Enqueue a fresh present for all mapped visible windows so live Tonemap/Effect/SoftStretch
+    // changes take effect immediately even on static screens (pause menus, desktops).
+    auto rootWindow = windowManager->getRootWindow();
+    if (!rootWindow) return;
+    std::function<void(Window*)> submit = [&](Window* w) {
+        if (!w || w->isHidden()) return;
+        auto* drawable = w->hasExternalContents() ? w->externalContent : w->drawable.get();
+        if (drawable && drawable->ahb) {
+            auto req = std::make_unique<PresentRequest>();
+            req->drawable = drawable;
+            req->sync_fence = -1;
+            req->presentId = UINT64_MAX;
+            req->clientFd = -1;
+            req->window = w;
+            req->swapchainId = -1;
+            req->presentMode = -1;
+            req->colorSpace = UINT32_MAX;
+            req->imageIndex = UINT32_MAX;
+            presentRequests.push(std::move(req), true);
+        }
+        for (auto* child : w->children) submit(child);
+    };
+    submit(rootWindow);
+    windowLock.notify();
 }
 
 void DisplayX::setPerformanceMode(bool perfMode) {

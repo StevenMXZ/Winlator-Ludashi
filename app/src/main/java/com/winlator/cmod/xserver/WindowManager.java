@@ -133,7 +133,7 @@ public class WindowManager extends XResourceManager {
         window.sendEvent(Event.STRUCTURE_NOTIFY, new DestroyNotify(window, window));
         parent.sendEvent(Event.SUBSTRUCTURE_NOTIFY, new DestroyNotify(parent, window));
         windows.remove(window.id);
-        if (window.isInputOutput()) drawableManager.removeDrawable(window.getContent().id);
+        if (window.isInputOutput() && window.getContent() != null) drawableManager.removeDrawable(window.getContent().id);
         triggerOnFreeResourceListener(window);
         if (window == focusedWindow) revertFocus();
         parent.removeChild(window);
@@ -243,12 +243,16 @@ public class WindowManager extends XResourceManager {
 
         if (resized && window.isInputOutput()) {
             Drawable oldContent = window.getContent();
-            boolean wasOffscreen = oldContent.isOffscreen();
-            drawableManager.removeDrawable(oldContent.id);
-            Drawable newContent = drawableManager.createDrawable(oldContent.id, width, height, oldContent.visual);
-            if (wasOffscreen) newContent.setOffscreen(wasOffscreen);
-            newContent.setOnDrawListener(() -> triggerOnUpdateWindowContent(window));
-            window.setContent(newContent);
+            if (oldContent != null) {
+                boolean wasOffscreen = oldContent.isOffscreen();
+                drawableManager.removeDrawable(oldContent.id);
+                Drawable newContent = drawableManager.createDrawable(oldContent.id, width, height, oldContent.visual);
+                if (newContent != null) {
+                    if (wasOffscreen) newContent.setOffscreen(wasOffscreen);
+                    newContent.setOnDrawListener(() -> triggerOnUpdateWindowContent(window));
+                    window.setContent(newContent);
+                }
+            }
         }
 
         if (resized || window.getX() != x || window.getY() != y) {

@@ -260,10 +260,25 @@ struct NativeDisplayXBridge::Impl {
                 } else if (opcode == displayx_wire::Destroy) {
                     if (packet.size != 5 || packet.fence >= 0) break;
                     const u8 id = packet.get<u8>(4);
+                    sp<NativeExternalFrame> pendingFrame;
                     if (auto found = chains.find(id); found != chains.end()) {
+                        pendingFrame = found->second.latest;
                         remove(found->second);
+                        if (pendingFrame) {
+                            std::unique_lock lock(pendingFrame->completionMutex);
+                            if (pendingFrame->claimed && !pendingFrame->acknowledged) {
+                                pendingFrame->completionCv.wait_for(
+                                    lock, std::chrono::milliseconds(500),
+                                    [&] { return pendingFrame->acknowledged || stopped; });
+                            }
+                        }
                         chains.erase(found);
-                        std::lock_guard output(peer->output); peer->ids.erase(id);
+                    }
+                    {
+                        std::lock_guard output(peer->output);
+                        peer->ids.erase(id);
+                        if (peer->connected && !displayx_wire::sendDestroyComplete(peer->fd, id))
+                            peer->Stop();
                     }
                 } else
                     break;

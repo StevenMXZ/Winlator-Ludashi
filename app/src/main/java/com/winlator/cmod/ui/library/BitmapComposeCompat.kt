@@ -360,7 +360,7 @@ internal fun LibraryRoot(
             } else {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Surface(
-                        onClick = { showAddGames.value = true },
+                        onClick = { activity?.navigateToMainDestination(R.id.main_menu_file_manager) },
                         modifier = Modifier.widthIn(max = 320.dp).fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface,

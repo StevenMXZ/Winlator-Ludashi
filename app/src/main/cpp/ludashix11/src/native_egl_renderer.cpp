@@ -7,6 +7,10 @@
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
 #include <unordered_set>
+#include <unistd.h>
+#ifdef __ANDROID__
+#include "native_displayx_effects.h"
+#endif
 
 namespace ludashi::x11 {
 namespace {
@@ -46,8 +50,12 @@ class EGLNativeRenderer final : public NativeRenderer {
     GLuint program{}, quadBuffer{};
     GLint rect{}, view{}, swap{}, alpha{}, uvMax{};
     bool fullscreen{}, cursorVisible{true};
+    int stretchMode{};
     float zoom{1.f};
     u64 serial{};
+#ifdef __ANDROID__
+    DisplayXEffectProcessor effectProcessor;
+#endif
     NativeMagnifierPan pan;
     NativeBackendGeometry geometry;
     std::unordered_map<u64, Texture> cpuTextures;
@@ -150,8 +158,9 @@ class EGLNativeRenderer final : public NativeRenderer {
         glBindBuffer(GL_ARRAY_BUFFER, quadBuffer);
         glBufferData(GL_ARRAY_BUFFER, sizeof(corners), corners, GL_STATIC_DRAW);
     }
-    Texture &Upload(const sp<NativeDrawable> &d, const sp<const std::vector<u8>> &pixels, u64 revision) {
-        auto *buffer = d->HardwareBuffer();
+    Texture &Upload(const sp<NativeDrawable> &d, const sp<const std::vector<u8>> &pixels, u64 revision,
+                    AHardwareBuffer *overrideBuffer = nullptr) {
+        auto *buffer = overrideBuffer ? overrideBuffer : d->HardwareBuffer();
         Texture &texture = buffer ? imports[buffer] : cpuTextures[d->ID()];
         if (!texture.name) {
             try {
@@ -209,7 +218,28 @@ class EGLNativeRenderer final : public NativeRenderer {
     }
     void Quad(const sp<NativeDrawable> &d, const sp<const std::vector<u8>> &pixels, u64 revision, int x,
               int y, bool cursor) {
-        auto &texture = Upload(d, pixels, revision);
+        AHardwareBuffer *targetBuffer = d->HardwareBuffer();
+#ifdef __ANDROID__
+        if (!cursor && targetBuffer) {
+            bool consumed = false;
+            auto fx = effectProcessor.Process(d->ID(), targetBuffer, d->GetWidth(), d->GetHeight(),
+                                              d->HardwareBufferFormat(), -1, &consumed);
+            if (fx.buffer) {
+                targetBuffer = fx.buffer;
+                if (fx.fence >= 0) {
+                    const EGLint attrs[] = {EGL_SYNC_NATIVE_FENCE_FD_ANDROID, fx.fence, EGL_NONE};
+                    EGLSyncKHR sync = eglCreateSyncKHR(display, EGL_SYNC_NATIVE_FENCE_ANDROID, attrs);
+                    if (sync != EGL_NO_SYNC_KHR) {
+                        if (eglWaitSyncKHR) eglWaitSyncKHR(display, sync, 0);
+                        eglDestroySyncKHR(display, sync);
+                    } else {
+                        close(fx.fence);
+                    }
+                }
+            }
+        }
+#endif
+        auto &texture = Upload(d, pixels, revision, targetBuffer);
         glUniform4f(rect, geometry.ox + x * geometry.sx, geometry.oy + y * geometry.sy,
                     d->GetWidth() * geometry.sx, d->GetHeight() * geometry.sy);
         glUniform2f(uvMax, float(d->GetWidth()) / texture.width, float(d->GetHeight()) / texture.height);
@@ -261,6 +291,9 @@ class EGLNativeRenderer final : public NativeRenderer {
         }
         if (surface != EGL_NO_SURFACE)
             eglDestroySurface(display, surface);
+#ifdef __ANDROID__
+        effectProcessor.Reset();
+#endif
         if (context != EGL_NO_CONTEXT)
             eglDestroyContext(display, context);
         if (display != EGL_NO_DISPLAY)
@@ -307,7 +340,8 @@ class EGLNativeRenderer final : public NativeRenderer {
         outerH = ANativeWindow_getHeight(window);
         if (outerW <= 0 || outerH <= 0)
             return false;
-        geometry.Update(outerW, outerH, width, height, fullscreen, zoom, frame.cursorX, frame.cursorY, pan);
+        geometry.Update(outerW, outerH, width, height, fullscreen || stretchMode == 1, zoom,
+                        frame.cursorX, frame.cursorY, pan, stretchMode == 2);
         glViewport(0, 0, outerW, outerH);
         glDisable(GL_SCISSOR_TEST);
         glClearColor(0, 0, 0, 1);
@@ -398,7 +432,22 @@ class EGLNativeRenderer final : public NativeRenderer {
     }
     void VisualOptions(const NativeVisualOptions &options) override {
         filter = options.filter == 1 ? 1 : 0;
+        const int nextStretch = std::clamp(options.stretch, 0, 2);
+        if (stretchMode != nextStretch) {
+            stretchMode = nextStretch;
+#ifdef __ANDROID__
+            effectProcessor.SetSoftStretch(stretchMode == 1);
+#endif
+        }
     }
+#ifdef __ANDROID__
+    void SetScreenEffects(const std::string &csv) override {
+        effectProcessor.SetEffects(csv);
+    }
+    void SetTonemap(int curve, float brightness, float exposure, float contrast, float saturation, float gamma) override {
+        effectProcessor.SetTonemap({curve, brightness, exposure, contrast, saturation, gamma});
+    }
+#endif
     NativeVisualState VisualState() const override {
         return {surface != EGL_NO_SURFACE, false, false, 0};
     }

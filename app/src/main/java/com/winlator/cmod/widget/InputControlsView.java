@@ -953,26 +953,22 @@ public class InputControlsView extends View {
                 }
             }
             else if (binding == Binding.GAMEPAD_LEFT_THUMB_UP || binding == Binding.GAMEPAD_LEFT_THUMB_DOWN) {
-                float val = (isActionDown && offset == 0) ? 1.0f : Math.abs(offset);
-                float value = isActionDown ? (binding == Binding.GAMEPAD_LEFT_THUMB_UP ? -val : val) : 0;
+                float value = isActionDown ? (offset != 0 ? offset : (binding == Binding.GAMEPAD_LEFT_THUMB_UP ? -1.0f : 1.0f)) : 0;
                 stateChanged = Float.compare(state.thumbLY, value) != 0;
                 state.thumbLY = value;
             }
             else if (binding == Binding.GAMEPAD_LEFT_THUMB_LEFT || binding == Binding.GAMEPAD_LEFT_THUMB_RIGHT) {
-                float val = (isActionDown && offset == 0) ? 1.0f : Math.abs(offset);
-                float value = isActionDown ? (binding == Binding.GAMEPAD_LEFT_THUMB_LEFT ? -val : val) : 0;
+                float value = isActionDown ? (offset != 0 ? offset : (binding == Binding.GAMEPAD_LEFT_THUMB_LEFT ? -1.0f : 1.0f)) : 0;
                 stateChanged = Float.compare(state.thumbLX, value) != 0;
                 state.thumbLX = value;
             }
             else if (binding == Binding.GAMEPAD_RIGHT_THUMB_UP || binding == Binding.GAMEPAD_RIGHT_THUMB_DOWN) {
-                float val = (isActionDown && offset == 0) ? 1.0f : Math.abs(offset);
-                float value = isActionDown ? (binding == Binding.GAMEPAD_RIGHT_THUMB_UP ? -val : val) : 0;
+                float value = isActionDown ? (offset != 0 ? offset : (binding == Binding.GAMEPAD_RIGHT_THUMB_UP ? -1.0f : 1.0f)) : 0;
                 stateChanged = Float.compare(state.thumbRY, value) != 0;
                 state.thumbRY = value;
             }
             else if (binding == Binding.GAMEPAD_RIGHT_THUMB_LEFT || binding == Binding.GAMEPAD_RIGHT_THUMB_RIGHT) {
-                float val = (isActionDown && offset == 0) ? 1.0f : Math.abs(offset);
-                float value = isActionDown ? (binding == Binding.GAMEPAD_RIGHT_THUMB_LEFT ? -val : val) : 0;
+                float value = isActionDown ? (offset != 0 ? offset : (binding == Binding.GAMEPAD_RIGHT_THUMB_LEFT ? -1.0f : 1.0f)) : 0;
                 stateChanged = Float.compare(state.thumbRX, value) != 0;
                 state.thumbRX = value;
             }

@@ -89,6 +89,9 @@ public class XConnectorEpoll {
             else requestHandler.handleRequest(client);
         }
         catch (IOException | RuntimeException e) {
+            if (e instanceof RuntimeException) {
+                android.util.Log.e("XConnectorEpoll", "Request handler failed for client fd=" + client.fd, e);
+            }
             killConnection(client);
         }
     }

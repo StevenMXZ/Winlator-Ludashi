@@ -356,40 +356,394 @@
                         app:minValue="0"
                         app:step="1" />
 
-                    <View
-                        android:id="@+id/VPostFXDivider"
-                        android:layout_width="match_parent"
-                        android:layout_height="1dp"
-                        android:layout_marginTop="12dp"
-                        android:layout_marginBottom="2dp"
-                        android:background="#33FFFFFF" />
-                    <LinearLayout
-                        android:id="@+id/LLPostFXOptions"
-                        android:layout_width="match_parent"
-                        android:layout_height="42dp"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
-                        <TextView
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:text="@string/sidebar_post_effect"
-                    android:tag="i18n/sidebar_post_effect"
-                            android:textColor="#0055ff"
-                            android:textSize="13sp" />
-                        <Spinner
-                            android:id="@+id/SPPostFXMode"
-                            android:layout_width="130dp"
-                            android:layout_height="36dp"
-                            android:background="@android:color/transparent" />
-                    </LinearLayout>
-
                     <Spinner
                         android:id="@+id/SPColorMode"
                         android:layout_width="0dp"
                         android:layout_height="0dp"
                         android:visibility="gone" />
                 </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/BTSaveGraphicsPreset"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="14dp"
+                    android:gravity="center"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:background="@drawable/sidebar_action">
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/sidebar_save_preset"
+                    android:tag="i18n/sidebar_save_preset"
+                        android:textColor="#DDF6FF"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
+
+        <ScrollView
+            android:id="@+id/LLSubScreen"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone"
+            android:scrollbars="none">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingBottom="18dp">
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/ui_display_and_effects"
+                    android:tag="i18n/ui_display_and_effects"
+                    android:textColor="#FFFFFF"
+                    android:textSize="24sp"
+                    android:textStyle="bold" />
+                <LinearLayout
+                    android:id="@+id/BTItemToggleFullscreen"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:layout_marginTop="16dp"
+                    android:gravity="center_vertical"
+                    android:background="@drawable/sidebar_card"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:clickable="true"
+                    android:focusable="true">
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/toggle_fullscreen"
+                    android:tag="i18n/toggle_fullscreen"
+                        android:textColor="#FFFFFF"
+                        android:textSize="15sp" />
+                </LinearLayout>
+                <LinearLayout
+                    android:id="@+id/BTItemSoftStretch"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center_vertical"
+                    android:background="@drawable/sidebar_card"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:clickable="true"
+                    android:focusable="true">
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/sidebar_soft_stretch"
+                    android:tag="i18n/sidebar_soft_stretch"
+                        android:textColor="#FFFFFF"
+                        android:textSize="15sp" />
+                </LinearLayout>
+                <LinearLayout
+                    android:id="@+id/BTItemPipMode"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center_vertical"
+                    android:background="@drawable/sidebar_card"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:clickable="true"
+                    android:focusable="true">
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/sidebar_picture_in_picture"
+                    android:tag="i18n/sidebar_picture_in_picture"
+                        android:textColor="#FFFFFF"
+                        android:textSize="15sp" />
+                </LinearLayout>
+                <LinearLayout
+                    android:id="@+id/BTItemMagnifier"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center_vertical"
+                    android:background="@drawable/sidebar_card"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:clickable="true"
+                    android:focusable="true">
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/magnifier"
+                    android:tag="i18n/magnifier"
+                        android:textColor="#FFFFFF"
+                        android:textSize="15sp" />
+                </LinearLayout>
+
+                <!-- DisplayX / EGL EffectComposer Shaders -->
+                <LinearLayout
+                    android:id="@+id/LLEffectComposerCard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:orientation="vertical"
+                    android:background="@drawable/sidebar_card"
+                    android:padding="12dp"
+                    android:visibility="gone">
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Screen Effects"
+                        android:textColor="?attr/ingameSidebarOnSurface"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+                    <CheckBox
+                        android:id="@+id/CBEffectHDR"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="6dp"
+                        android:text="HDR (ACES)"
+                        android:textColor="#FFFFFF"
+                        android:textSize="14sp" />
+                    <CheckBox
+                        android:id="@+id/CBEffectVivid"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:text="Vivid"
+                        android:textColor="#FFFFFF"
+                        android:textSize="14sp" />
+                    <CheckBox
+                        android:id="@+id/CBEffectFilmic"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:text="Filmic"
+                        android:textColor="#FFFFFF"
+                        android:textSize="14sp" />
+                    <CheckBox
+                        android:id="@+id/CBEffectGameClarity"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:text="Game Clarity"
+                        android:textColor="#FFFFFF"
+                        android:textSize="14sp" />
+                    <CheckBox
+                        android:id="@+id/CBEffectAnime"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:text="Anime"
+                        android:textColor="#FFFFFF"
+                        android:textSize="14sp" />
+                    <CheckBox
+                        android:id="@+id/CBEffectCRT"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:text="CRT"
+                        android:textColor="#FFFFFF"
+                        android:textSize="14sp" />
+                </LinearLayout>
+
+                <!-- Manual Tonemap (DisplayX / EGL) -->
+                <LinearLayout
+                    android:id="@+id/LLManualTonemapCard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="vertical"
+                    android:background="@drawable/sidebar_card"
+                    android:padding="12dp"
+                    android:visibility="gone">
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Manual Tonemap"
+                            android:textColor="?attr/ingameSidebarOnSurface"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+                        <TextView
+                            android:id="@+id/BTTonemapReset"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="6dp"
+                            android:paddingTop="4dp"
+                            android:paddingBottom="4dp"
+                            android:text="Reset"
+                            android:textColor="?attr/ingameSidebarPrimary"
+                            android:textSize="13sp"
+                            android:textStyle="bold"
+                            android:clickable="true"
+                            android:focusable="true" />
+                    </LinearLayout>
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="42dp"
+                        android:layout_marginTop="8dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Curve"
+                            android:textColor="?attr/ingameSidebarOnSurfaceVariant"
+                            android:textSize="13sp" />
+                        <Spinner
+                            android:id="@+id/SPTonemapCurve"
+                            android:layout_width="130dp"
+                            android:layout_height="36dp"
+                            android:background="@android:color/transparent" />
+                    </LinearLayout>
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Exposure"
+                            android:textColor="?attr/ingameSidebarOnSurfaceVariant"
+                            android:textSize="12sp" />
+                        <TextView
+                            android:id="@+id/TVTonemapExposure"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="0.00 EV"
+                            android:textColor="?attr/ingameSidebarPrimary"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                    <SeekBar
+                        android:id="@+id/SBTonemapExposure"
+                        android:layout_width="match_parent"
+                        android:layout_height="32dp"
+                        android:max="400"
+                        android:progress="200" />
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Contrast"
+                            android:textColor="?attr/ingameSidebarOnSurfaceVariant"
+                            android:textSize="12sp" />
+                        <TextView
+                            android:id="@+id/TVTonemapContrast"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="1.00"
+                            android:textColor="?attr/ingameSidebarPrimary"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                    <SeekBar
+                        android:id="@+id/SBTonemapContrast"
+                        android:layout_width="match_parent"
+                        android:layout_height="32dp"
+                        android:max="100"
+                        android:progress="50" />
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Saturation"
+                            android:textColor="?attr/ingameSidebarOnSurfaceVariant"
+                            android:textSize="12sp" />
+                        <TextView
+                            android:id="@+id/TVTonemapSaturation"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="1.00"
+                            android:textColor="?attr/ingameSidebarPrimary"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                    <SeekBar
+                        android:id="@+id/SBTonemapSaturation"
+                        android:layout_width="match_parent"
+                        android:layout_height="32dp"
+                        android:max="200"
+                        android:progress="100" />
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Gamma"
+                            android:textColor="?attr/ingameSidebarOnSurfaceVariant"
+                            android:textSize="12sp" />
+                        <TextView
+                            android:id="@+id/TVTonemapGamma"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="1.00"
+                            android:textColor="?attr/ingameSidebarPrimary"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                    <SeekBar
+                        android:id="@+id/SBTonemapGamma"
+                        android:layout_width="match_parent"
+                        android:layout_height="32dp"
+                        android:max="150"
+                        android:progress="50" />
+                </LinearLayout>
+
+                <!-- Vulkan Post-FX (kept separate for Vulkan renderer) -->
+                <LinearLayout
+                    android:id="@+id/LLPostFXOptions"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:background="@drawable/sidebar_card"
+                    android:padding="12dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+                    <View
+                        android:id="@+id/VPostFXDivider"
+                        android:layout_width="0dp"
+                        android:layout_height="0dp"
+                        android:visibility="gone" />
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/sidebar_post_effect"
+                    android:tag="i18n/sidebar_post_effect"
+                        android:textColor="#0055ff"
+                        android:textSize="13sp" />
+                    <Spinner
+                        android:id="@+id/SPPostFXMode"
+                        android:layout_width="130dp"
+                        android:layout_height="36dp"
+                        android:background="@android:color/transparent" />
+                </LinearLayout>
+
+                <!-- Vulkan ReShade (extra shaders, kept separate for Vulkan renderer) -->
                 <com.winlator.cmod.ui.ReshadeSidebarPanelView
                     android:id="@+id/LLSubReshade"
                     android:layout_width="match_parent"
@@ -462,122 +816,6 @@
                             android:progress="65" />
                     </LinearLayout>
                 </com.winlator.cmod.ui.ReshadeSidebarPanelView>
-
-                <LinearLayout
-                    android:id="@+id/BTSaveGraphicsPreset"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:layout_marginTop="14dp"
-                    android:gravity="center"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:background="@drawable/sidebar_action">
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/sidebar_save_preset"
-                    android:tag="i18n/sidebar_save_preset"
-                        android:textColor="#DDF6FF"
-                        android:textSize="14sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-            </LinearLayout>
-        </ScrollView>
-
-        <ScrollView
-            android:id="@+id/LLSubScreen"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:visibility="gone"
-            android:scrollbars="none">
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical">
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/ui_display_and_effects"
-                    android:tag="i18n/ui_display_and_effects"
-                    android:textColor="#FFFFFF"
-                    android:textSize="24sp"
-                    android:textStyle="bold" />
-                <LinearLayout
-                    android:id="@+id/BTItemPipMode"
-                    android:layout_width="match_parent"
-                    android:layout_height="56dp"
-                    android:layout_marginTop="18dp"
-                    android:gravity="center_vertical"
-                    android:background="@drawable/sidebar_card"
-                    android:paddingStart="14dp"
-                    android:paddingEnd="14dp"
-                    android:clickable="true"
-                    android:focusable="true">
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/sidebar_picture_in_picture"
-                    android:tag="i18n/sidebar_picture_in_picture"
-                        android:textColor="#FFFFFF"
-                        android:textSize="15sp" />
-                </LinearLayout>
-                <LinearLayout
-                    android:id="@+id/BTItemToggleFullscreen"
-                    android:layout_width="match_parent"
-                    android:layout_height="56dp"
-                    android:layout_marginTop="10dp"
-                    android:gravity="center_vertical"
-                    android:background="@drawable/sidebar_card"
-                    android:paddingStart="14dp"
-                    android:paddingEnd="14dp"
-                    android:clickable="true"
-                    android:focusable="true">
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/toggle_fullscreen"
-                    android:tag="i18n/toggle_fullscreen"
-                        android:textColor="#FFFFFF"
-                        android:textSize="15sp" />
-                </LinearLayout>
-                <LinearLayout
-                    android:id="@+id/BTItemMagnifier"
-                    android:layout_width="match_parent"
-                    android:layout_height="56dp"
-                    android:layout_marginTop="10dp"
-                    android:gravity="center_vertical"
-                    android:background="@drawable/sidebar_card"
-                    android:paddingStart="14dp"
-                    android:paddingEnd="14dp"
-                    android:clickable="true"
-                    android:focusable="true">
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/magnifier"
-                    android:tag="i18n/magnifier"
-                        android:textColor="#FFFFFF"
-                        android:textSize="15sp" />
-                </LinearLayout>
-                <LinearLayout
-                    android:id="@+id/BTItemSoftStretch"
-                    android:layout_width="match_parent"
-                    android:layout_height="56dp"
-                    android:layout_marginTop="10dp"
-                    android:gravity="center_vertical"
-                    android:background="@drawable/sidebar_card"
-                    android:paddingStart="14dp"
-                    android:paddingEnd="14dp"
-                    android:clickable="true"
-                    android:focusable="true">
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/sidebar_soft_stretch"
-                    android:tag="i18n/sidebar_soft_stretch"
-                        android:textColor="#FFFFFF"
-                        android:textSize="15sp" />
-                </LinearLayout>
             </LinearLayout>
         </ScrollView>
 

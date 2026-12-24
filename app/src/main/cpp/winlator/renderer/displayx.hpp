@@ -93,6 +93,7 @@ class DisplayX {
         using PresentRequest = DisplayXPresentRequest;
         using PresentQueue = DisplayXPresentQueue;
         struct OnCompleteContext {
+            DisplayX* self{nullptr};
             std::vector<std::unique_ptr<PresentRequest>> requests;
         };
         JNIEnv *env;
@@ -101,8 +102,14 @@ class DisplayX {
         AChoreographer *choreographer;
         ViewTransformation viewTransformation;
         ANativeWindow *native_window;
+        std::mutex hintMutex;
         APerformanceHintManager *performanceHintManager = nullptr;
         APerformanceHintSession *performanceHintSession = nullptr;
+        int64_t hintTarget = 0;
+        int64_t hintPrevReport = 0;
+        std::mutex completeMutex;
+        std::condition_variable completeCv;
+        int pendingCompletions = 0;
         ASurfaceTransaction *windowTransaction;
         ASurfaceTransaction *cursorTransaction;
 
@@ -136,6 +143,7 @@ class DisplayX {
         bool requestUpdate = false;
         
         bool fullscreen = false;
+        int stretchMode = 0; // 0=normal (fit/stretch), 1=soft stretch, 2=integer scaling
         AVsyncId vsyncId = -1;
         
         void windowThreadLoop();
@@ -153,6 +161,7 @@ class DisplayX {
         void createWindowControlLocked(Window* window, ASurfaceTransaction* transaction);
         void createRootCursorControl();
         void resizeRootWindow();
+        void applyRootWindowGeometry(ASurfaceTransaction* transaction);
         void destroyRootWindowControl();
         void destroyRootCursorControl();
         void restoreControlState();
@@ -191,6 +200,8 @@ class DisplayX {
         void updateCursor(Cursor *cursor);
         void showCursor();
         void toggleFullscreen();
+        void setStretchMode(int mode);
+        void redrawActiveWindows();
         void setPerformanceMode(bool perfMode);
         void setPresentRR(bool presentRR);
         void setPrecisePresentation(bool) {}

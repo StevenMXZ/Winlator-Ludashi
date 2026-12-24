@@ -211,8 +211,9 @@ private class ContainerEditorStateV2(
     )
     var renderer by mutableStateOf(
         when {
-            editing?.getUseDisplayX() == true -> "DisplayX"
-            editing?.isRendererNative == true -> "EGL"
+            editing == null -> "DisplayX"
+            editing.getUseDisplayX() -> "DisplayX"
+            editing.isRendererNative -> "EGL"
             else -> "Vulkan"
         }
     )

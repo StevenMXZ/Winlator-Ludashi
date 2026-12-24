@@ -55,10 +55,16 @@ public class DrawableManager extends XResourceManager implements XResourceManage
     public void removeDrawable(int id) {
         Drawable drawable = drawables.get(id);
         if (drawable == null) {
-            throw new IllegalStateException("Attempting to remove non-existent Drawable with id " + id);
+            android.util.Log.w("DrawableManager", "Ignoring removal of non-existent Drawable with id " + id);
+            return;
         }
         if (drawable.backingAHB == 0) {
-            throw new IllegalStateException("Drawable with id " + id + " has null data during removal.");
+            android.util.Log.w("DrawableManager", "Removing Drawable with id " + id + " with null backingAHB");
+            Callback<Drawable> onDestroyListener = drawable.getOnDestroyListener();
+            if (onDestroyListener != null) onDestroyListener.call(drawable);
+            drawable.setOnDrawListener(null);
+            drawables.remove(id);
+            return;
         }
 
         Callback<Drawable> onDestroyListener = drawable.getOnDestroyListener();

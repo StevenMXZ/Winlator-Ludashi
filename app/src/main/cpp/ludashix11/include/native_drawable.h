@@ -27,6 +27,7 @@ public:
     void* Map();
     u32 GetStride() const { return stride; }
     AHardwareBuffer* HardwareBuffer() const { return buffer; }
+    u32 HardwareBufferFormat() const { return ahbFormat; }
     sp<const std::vector<u8>> Pixels() const { return pixels; }
     bool HasContent() const { return contentReady || buffer != nullptr; }
     void AwaitContent() { scenePending = true; }
@@ -46,6 +47,7 @@ private:
     AHardwareBuffer* buffer{};
     sp<std::vector<u8>> pixels;
     u32 stride{};
+    u32 ahbFormat{};
     u64 revision{1}, id{};
     void* mapped{};
     bool locked{}, contentReady{}, scenePending{};

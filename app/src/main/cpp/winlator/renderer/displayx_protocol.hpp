@@ -10,7 +10,7 @@
 #include <sys/socket.h>
 
 namespace displayx_wire {
-enum : uint32_t { Create = 1, Destroy = 2, Present = 3, Complete = 4, Reset = 5, Hdr = 6 };
+enum : uint32_t { Create = 1, Destroy = 2, Present = 3, Complete = 4, Reset = 5, Hdr = 6, DestroyComplete = 7 };
 struct Packet {
     std::array<uint8_t, 64> bytes{};
     size_t size{};
@@ -87,6 +87,16 @@ inline bool sendSingleCompletion(int fd, uint8_t id, uint64_t present, uint32_t 
     memcpy(bytes.data() + 9, &present, sizeof(present));
     memcpy(bytes.data() + 17, &count, sizeof(count));
     memcpy(bytes.data() + 21, &index, sizeof(index));
+    ssize_t sent;
+    do { sent = send(fd, bytes.data(), bytes.size(), MSG_NOSIGNAL | MSG_DONTWAIT); }
+    while (sent < 0 && errno == EINTR);
+    return sent == ssize_t(bytes.size());
+}
+inline bool sendDestroyComplete(int fd, uint8_t id) {
+    std::array<uint8_t, 5> bytes{};
+    const uint32_t op = DestroyComplete;
+    memcpy(bytes.data(), &op, sizeof(op));
+    bytes[4] = id;
     ssize_t sent;
     do { sent = send(fd, bytes.data(), bytes.size(), MSG_NOSIGNAL | MSG_DONTWAIT); }
     while (sent < 0 && errno == EINTR);

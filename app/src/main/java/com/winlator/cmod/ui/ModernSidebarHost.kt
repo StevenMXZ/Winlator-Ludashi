@@ -470,8 +470,8 @@ private fun SidebarPanel(state: ModernSidebarController, panel: Int) {
         SidebarGap()
     }
     if (panel == R.id.LLSubScreen) {
-        FullscreenModeSelector(state)
-        SidebarGap()
+        ScreenSidebarPanel(state)
+        return
     }
     val refresh = remember(state) { { state.refresh() } }
     val rawFields = state.fields(panel)
@@ -829,25 +829,399 @@ private fun SidebarField(
     }
 }
 
-// Keep all display modes in one selector.
 @Composable
-private fun FullscreenModeSelector(state: ModernSidebarController) {
-    val entries = listOf(
+private fun ScreenSidebarPanel(state: ModernSidebarController) {
+    val activity = state.activity
+    val isDisplayX = remember(activity) { activity.isDisplayXEffectComposerActive }
+
+    // 1. Display Mode: direct clickable 2x2 pills (no dropdown/dialog).
+    DisplayModePillCard(state)
+    SidebarGap()
+
+    // 2. Quick Window Tools side-by-side.
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val pipBtn = remember(activity) { activity.findViewById<View>(R.id.BTItemPipMode) }
+        val magBtn = remember(activity) { activity.findViewById<View>(R.id.BTItemMagnifier) }
+        ScreenToolButton(
+            label = uiStr(R.string.sidebar_picture_in_picture),
+            modifier = Modifier.weight(1f),
+            onClick = { pipBtn?.performClick() }
+        )
+        ScreenToolButton(
+            label = uiStr(R.string.magnifier),
+            modifier = Modifier.weight(1f),
+            onClick = { magBtn?.performClick() }
+        )
+    }
+    SidebarGap()
+
+    if (isDisplayX) {
+        // 3a. DisplayX / EGL EffectComposer shaders (non-duplicated chips).
+        ScreenEffectsChipCard(activity)
+        SidebarGap()
+        // 3b. Manual Color & Tonemap (direct native calls — no SeekBar fromUser bug).
+        ManualTonemapCard(activity)
+        SidebarGap()
+        // 4. Invert Colors toggle at the bottom.
+        InvertColorsButton(activity)
+    } else {
+        // 3c. Vulkan Post-FX & ReShade in one cohesive card (kept separate from DisplayX).
+        VulkanEffectsCard(state)
+    }
+}
+
+@Composable
+private fun DisplayModePillCard(state: ModernSidebarController) {
+    val options = listOf(
         uiStr(R.string.sidebar_fit),
         uiStr(R.string.sidebar_stretch),
         uiStr(R.string.sidebar_soft_stretch),
         uiStr(R.string.sidebar_integer_scaling)
     )
-    SidebarDropdownCard(
-        caption = uiStr(R.string.ui_display_mode),
-        options = entries,
-        selectedIndex = state.displayMode.coerceIn(0, entries.lastIndex),
-        disabledIndices = if (state.softStretchSupported) emptySet() else setOf(2, 3),
-        onSelect = { selectedMode ->
-            state.activity.setSidebarDisplayMode(selectedMode)
-            state.refresh()
+    val selected = state.displayMode.coerceIn(0, 3)
+    val softSupported = state.softStretchSupported
+
+    SidebarPanelCard {
+        SidebarSectionTitle(uiStr(R.string.ui_display_mode))
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ModePill(options[0], selected == 0, true, Modifier.weight(1f)) {
+                state.activity.setSidebarDisplayMode(0)
+                state.refresh()
+            }
+            ModePill(options[1], selected == 1, true, Modifier.weight(1f)) {
+                state.activity.setSidebarDisplayMode(1)
+                state.refresh()
+            }
         }
-    )
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ModePill(options[2], selected == 2, softSupported, Modifier.weight(1f)) {
+                state.activity.setSidebarDisplayMode(2)
+                state.refresh()
+            }
+            ModePill(options[3], selected == 3, softSupported, Modifier.weight(1f)) {
+                state.activity.setSidebarDisplayMode(3)
+                state.refresh()
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModePill(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(10.dp)
+    val accent = controlAccentColor()
+    val bgColor = when {
+        selected -> accent.copy(alpha = 0.22f)
+        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+    }
+    val borderColor = when {
+        selected -> accent
+        else -> hairlineColor()
+    }
+    val textColor = when {
+        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+        selected -> accent
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    Box(
+        modifier = modifier
+            .heightIn(min = 38.dp)
+            .clip(shape)
+            .background(bgColor)
+            .border(BorderStroke(if (selected) 1.2.dp else 1.dp, borderColor), shape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = SidebarText.caption().copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ScreenToolButton(
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val shape = sidebarCardShape()
+    Box(
+        modifier = modifier
+            .heightIn(min = 42.dp)
+            .clip(shape)
+            .background(sidebarCardFillColor())
+            .border(BorderStroke(1.dp, hairlineColor()), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = SidebarText.caption().copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ScreenEffectsChipCard(activity: XServerDisplayActivity) {
+    val allEffects = remember {
+        listOf(
+            "hdr" to "HDR",
+            "vivid" to "Vivid",
+            "filmic" to "Filmic",
+            "gameclarity" to "Game Clarity",
+            "anime" to "Anime",
+            "crt" to "CRT",
+            "dls" to "DLS",
+            "natural" to "Natural",
+            "vibrance" to "Vibrance",
+            "curves" to "Curves",
+            "caslite" to "CAS Lite",
+            "technicolor" to "Technicolor",
+            "levels" to "Levels",
+            "cinematic" to "Cinematic",
+            "competitive" to "Competitive",
+            "adaptivesharpen" to "Adaptive Sharp",
+            "arcade" to "Arcade",
+            "upscalesharp" to "Upscale Sharp",
+            "pixelclean" to "Pixel Clean",
+            "colorboost" to "Color Boost"
+        )
+    }
+    var activeSet by remember(activity) {
+        mutableStateOf(
+            activity.sidebarScreenEffectsCsv
+                .split(";")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+        )
+    }
+    fun toggle(key: String) {
+        val next = if (activeSet.contains(key)) activeSet - key else activeSet + key
+        activeSet = next
+        activity.setSidebarScreenEffectsCsv(allEffects.map { it.first }.filter { next.contains(it) }.joinToString(";"))
+    }
+
+    SidebarPanelCard {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            SidebarSectionTitle("Screen Effects")
+            Spacer(Modifier.weight(1f))
+            if (activeSet.isNotEmpty()) {
+                Text(
+                    text = "Clear",
+                    style = SidebarText.caption().copy(fontWeight = FontWeight.SemiBold),
+                    color = controlAccentColor(),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            activeSet = emptySet()
+                            activity.setSidebarScreenEffectsCsv("")
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        allEffects.chunked(2).forEachIndexed { rowIdx, pair ->
+            if (rowIdx > 0) Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                pair.forEach { (id, label) ->
+                    ModePill(label, activeSet.contains(id), true, Modifier.weight(1f)) { toggle(id) }
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun InvertColorsButton(activity: XServerDisplayActivity) {
+    var inverted by remember(activity) { mutableStateOf(activity.tonemapInvertColors) }
+    SidebarPanelCard {
+        ModePill(
+            label = if (inverted) "Swap Colors (R↔B): ON" else "Swap Colors (R↔B)",
+            selected = inverted,
+            enabled = true,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            inverted = !inverted
+            activity.setTonemapInvertColors(inverted)
+        }
+    }
+}
+
+@Composable
+private fun ManualTonemapCard(activity: XServerDisplayActivity) {
+    val curves = remember { listOf("Off", "Reinhard", "AgX") }
+    var curve by remember(activity) { mutableIntStateOf(activity.tonemapCurve.coerceIn(0, 2)) }
+    var brightness by remember(activity) { mutableFloatStateOf(activity.tonemapBrightness) }
+    var exposure by remember(activity) { mutableFloatStateOf(activity.tonemapExposure) }
+    var contrast by remember(activity) { mutableFloatStateOf(activity.tonemapContrast) }
+    var saturation by remember(activity) { mutableFloatStateOf(activity.tonemapSaturation) }
+    var gamma by remember(activity) { mutableFloatStateOf(activity.tonemapGamma) }
+
+    fun push() {
+        activity.applyTonemapValues(curve, brightness, exposure, contrast, saturation, gamma)
+    }
+
+    SidebarPanelCard {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            SidebarSectionTitle("Color & Tonemap")
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = "Reset",
+                style = SidebarText.caption().copy(fontWeight = FontWeight.SemiBold),
+                color = controlAccentColor(),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        curve = 0; brightness = 0f; exposure = 0f
+                        contrast = 1f; saturation = 1f; gamma = 1f
+                        push()
+                    }
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            curves.forEachIndexed { idx, label ->
+                ModePill(label, curve == idx, true, Modifier.weight(1f)) {
+                    curve = idx
+                    push()
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        SidebarSlider(
+            label = "Brightness",
+            valueText = "%+.0f%%".format(java.util.Locale.US, brightness * 100f),
+            value = brightness,
+            onValueChange = { brightness = it; push() },
+            valueRange = -0.5f..0.5f
+        )
+        SidebarSlider(
+            label = "Exposure",
+            valueText = "%+.2f EV".format(java.util.Locale.US, exposure),
+            value = exposure,
+            onValueChange = { exposure = it; push() },
+            valueRange = -2.0f..2.0f
+        )
+        SidebarSlider(
+            label = "Contrast",
+            valueText = "%.2f".format(java.util.Locale.US, contrast),
+            value = contrast,
+            onValueChange = { contrast = it; push() },
+            valueRange = 0.5f..1.5f
+        )
+        SidebarSlider(
+            label = "Saturation",
+            valueText = "%.2f".format(java.util.Locale.US, saturation),
+            value = saturation,
+            onValueChange = { saturation = it; push() },
+            valueRange = 0.0f..2.0f
+        )
+        SidebarSlider(
+            label = "Gamma",
+            valueText = "%.2f".format(java.util.Locale.US, gamma),
+            value = gamma,
+            onValueChange = { gamma = it; push() },
+            valueRange = 0.5f..2.0f
+        )
+    }
+}
+
+@Composable
+private fun VulkanEffectsCard(state: ModernSidebarController) {
+    val refresh = remember(state) { { state.refresh() } }
+    val rawFields = state.fields(R.id.LLSubScreen)
+    val postFxField = rawFields.firstOrNull { it.view.id == R.id.SPPostFXMode }
+    val reshadeEffectField = rawFields.firstOrNull { it.view.id == R.id.SPReshadeEffect }
+    val reshadeStrengthField = rawFields.firstOrNull { it.view.id == R.id.SBReshadeStrength }
+
+    if (postFxField == null && reshadeEffectField == null && reshadeStrengthField == null) return
+
+    SidebarPanelCard {
+        SidebarSectionTitle("Post-FX & ReShade")
+        Spacer(Modifier.height(8.dp))
+        if (postFxField != null) {
+            val spinner = postFxField.view as? Spinner
+            val snap = postFxField.snapshot
+            if (spinner != null && snap.options.isNotEmpty()) {
+                var idx by remember(snap.selected) { mutableIntStateOf(snap.selected) }
+                SidebarDropdownField(
+                    caption = uiStr(R.string.sidebar_post_effect),
+                    options = snap.options,
+                    selectedIndex = idx.coerceIn(0, snap.options.lastIndex),
+                    enabled = snap.enabled,
+                    onSelect = { next ->
+                        idx = next
+                        spinner.setSelection(next)
+                        refresh()
+                    }
+                )
+            }
+        }
+        if (postFxField != null && (reshadeEffectField != null || reshadeStrengthField != null)) {
+            HorizontalDivider(Modifier.padding(vertical = 8.dp), color = dividerColor())
+        }
+        if (reshadeEffectField != null) {
+            val spinner = reshadeEffectField.view as? Spinner
+            val snap = reshadeEffectField.snapshot
+            if (spinner != null && snap.options.isNotEmpty()) {
+                var idx by remember(snap.selected) { mutableIntStateOf(snap.selected) }
+                SidebarDropdownField(
+                    caption = "ReShade",
+                    options = snap.options,
+                    selectedIndex = idx.coerceIn(0, snap.options.lastIndex),
+                    enabled = snap.enabled,
+                    onSelect = { next ->
+                        idx = next
+                        spinner.setSelection(next)
+                        refresh()
+                    }
+                )
+            }
+        }
+        if (reshadeStrengthField != null) {
+            val seekBar = reshadeStrengthField.view as? android.widget.SeekBar
+            val snap = reshadeStrengthField.snapshot
+            if (seekBar != null) {
+                val safeMax = snap.max.coerceAtLeast(1f)
+                var value by remember(snap.value) { mutableFloatStateOf(snap.value.coerceIn(0f, safeMax)) }
+                Spacer(Modifier.height(6.dp))
+                SidebarSlider(
+                    label = uiStr(R.string.sidebar_strength),
+                    valueText = "${value.roundToInt()}%",
+                    value = value,
+                    onValueChange = {
+                        value = it
+                        val target = it.roundToInt()
+                        if (seekBar.progress != target) seekBar.progress = target
+                    },
+                    valueRange = 0f..safeMax,
+                    enabled = snap.enabled,
+                    onValueChangeFinished = refresh
+                )
+            }
+        }
+    }
 }
 
 @Composable

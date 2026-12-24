@@ -172,7 +172,7 @@ Java_com_winlator_cmod_widget_XServerView_nativeInit(JNIEnv *env, jobject thiz, 
     env->DeleteLocalRef(windowManagerObj);
     env->DeleteLocalRef(inputDeviceManagerObj);
     
-    effectComposer.init();
+    effectComposer.init(&xserver, &windowManager);
 
     if (xserver.isDisplayX() && windowManager.getRootWindow()->drawable->format == AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM)
         effectComposer.setColorSwapEnabled(true);
@@ -181,6 +181,7 @@ Java_com_winlator_cmod_widget_XServerView_nativeInit(JNIEnv *env, jobject thiz, 
     renderer.cursorManager = &cursorManager;
     renderer.cache = &cache;
     renderer.xServer = &xserver;
+    renderer.effectComposer = &effectComposer;
     
     displayX.windowManager = &windowManager;
     displayX.cursorManager = &cursorManager;
@@ -623,6 +624,11 @@ Java_com_winlator_cmod_widget_XServerView_nativeStop(JNIEnv *env, jobject thiz) 
         displayX.stop();
     else
         renderer.stop();
+
+    if (xserver.windowManager) { env->DeleteGlobalRef(xserver.windowManager); xserver.windowManager = nullptr; }
+    if (xserver.inputDeviceManager) { env->DeleteGlobalRef(xserver.inputDeviceManager); xserver.inputDeviceManager = nullptr; }
+    if (xserver.xserver) { env->DeleteGlobalRef(xserver.xserver); xserver.xserver = nullptr; }
+    if (xserver.xserverDisplayActivity) { env->DeleteGlobalRef(xserver.xserverDisplayActivity); xserver.xserverDisplayActivity = nullptr; }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -734,6 +740,49 @@ Java_com_winlator_cmod_widget_XServerView_criticalCompositeRedirect(jint srcDraw
                 renderer.queueEvent([]{ renderer.updateScene(); });
             }    
         }
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_winlator_cmod_widget_XServerView_nativeSetScreenEffects(JNIEnv *env, jobject thiz, jstring effectsCsv) {
+    (void)thiz;
+    std::string list;
+    if (effectsCsv) {
+        const char *str = env->GetStringUTFChars(effectsCsv, nullptr);
+        if (str) {
+            list = str;
+            env->ReleaseStringUTFChars(effectsCsv, str);
+        }
+    }
+    effectComposer.setEffects(list);
+    if (xserver.isDisplayX()) {
+        displayX.queueWindowEvent([] { displayX.redrawActiveWindows(); });
+    } else {
+        renderer.requestRenderer();
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_winlator_cmod_widget_XServerView_nativeSetTonemap(JNIEnv *env, jobject thiz, jint curve, jfloat brightness, jfloat exposure, jfloat contrast, jfloat saturation, jfloat gamma) {
+    (void)env;
+    (void)thiz;
+    effectComposer.setTonemap(curve, brightness, exposure, contrast, saturation, gamma);
+    if (xserver.isDisplayX()) {
+        displayX.queueWindowEvent([] { displayX.redrawActiveWindows(); });
+    } else {
+        renderer.requestRenderer();
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_winlator_cmod_widget_XServerView_nativeSetStretchMode(JNIEnv *env, jobject thiz, jint mode) {
+    (void)env;
+    (void)thiz;
+    if (xserver.isDisplayX()) {
+        displayX.queueWindowEvent([mode] { displayX.setStretchMode(mode); });
+    } else {
+        effectComposer.setSoftStretch(mode == 1);
+        renderer.requestRenderer();
     }
 }
 

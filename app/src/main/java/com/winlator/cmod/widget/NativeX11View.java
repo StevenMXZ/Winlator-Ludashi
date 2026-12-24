@@ -24,6 +24,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         Pointer.OnPointerMotionListener, Keyboard.OnKeyboardListener, VulkanRendererControls {
     private long handle;
     private final int backend;
+    private final boolean presentAtRefreshRate;
     private boolean fullscreen, cursorVisible, destroyed;
     private int fpsLimit;
     private volatile float zoom = 1f;
@@ -156,6 +157,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
                          String driverPath, String libraryName, String nativeLibDir, int presentMode, boolean swapRB, int backend, int displayXFlags) {
         super(context, inputProxy);
         this.backend = backend == 1 || backend == 2 ? backend : 0;
+        this.presentAtRefreshRate = (displayXFlags & 4) != 0;
         highRefreshRate = PreferenceManager.getDefaultSharedPreferences(context)
                 .getBoolean("high_refresh_rate_mode", false);
         displayManager = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
@@ -189,7 +191,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     }
     private static native void nativeWindowListener(long handle, NativeX11View view);
     private void startDisplayTimeline() {
-        if (backend == 2 && !paused && !destroyed && !displayTimelineActive && handle != 0 && Build.VERSION.SDK_INT >= 33) {
+        if (backend == 2 && presentAtRefreshRate && !paused && !destroyed && !displayTimelineActive && handle != 0 && Build.VERSION.SDK_INT >= 33) {
             displayTimelineActive = nativeStartDisplayTimeline(handle);
         }
     }
@@ -420,7 +422,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     }
     @Override public boolean isIntegerScaling() { return stretchMode == 2; }
     @Override public synchronized void setStretchMode(int mode) {
-        stretchMode = isVulkanBackend() ? Math.max(0, Math.min(2, mode)) : 0;
+        stretchMode = (isVulkanBackend() || backend == 2) ? Math.max(0, Math.min(2, mode)) : 0;
         viewTransformation.update(getWidth(), getHeight(), xServer.screenInfo.width,
                 xServer.screenInfo.height, isIntegerScaling());
         applyVisualOptions();
@@ -495,6 +497,14 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     private static native long nativeVisualOptions(long handle, int filter, int postFX, int stretch,
             float sharpness, boolean frameGen, String cachePath, int multiplier, int targetRate,
             int flowScale, float refreshRate, int engine);
+    public synchronized void setScreenEffects(String effectsCsv) {
+        if (!destroyed && handle != 0) nativeSetScreenEffects(handle, effectsCsv != null ? effectsCsv : "");
+    }
+    public synchronized void setTonemap(int curve, float brightness, float exposure, float contrast, float saturation, float gamma) {
+        if (!destroyed && handle != 0) nativeSetTonemap(handle, curve, brightness, exposure, contrast, saturation, gamma);
+    }
+    private static native void nativeSetScreenEffects(long handle, String effectsCsv);
+    private static native void nativeSetTonemap(long handle, int curve, float brightness, float exposure, float contrast, float saturation, float gamma);
     private static native long[] nativeVisualState(long handle);
     private static native boolean nativeStartupContent(long handle);
     private static native void nativeHudEnabled(long handle, boolean enabled);

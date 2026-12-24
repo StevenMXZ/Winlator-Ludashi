@@ -154,7 +154,7 @@ public class Container {
     public void setRendererSwapRB(boolean v) { this.rendererSwapRB = v; }
 
     public boolean getUseDisplayX() {
-        return "1".equals(getExtra("useDisplayX", "0"));
+        return "1".equals(getExtra("useDisplayX", "1"));
     }
     public void setUseDisplayX(boolean v) {
         putExtra("useDisplayX", v ? "1" : "0");

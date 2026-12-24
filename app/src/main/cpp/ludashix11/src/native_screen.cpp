@@ -137,6 +137,26 @@ u64 NativeScreen::SetVisualOptions(NativeVisualOptions options) {
     visualDirty = true; dirty = true; cv.notify_one();
     return visualRevision;
 }
+void NativeScreen::SetScreenEffects(std::string effectsCsv) {
+    std::lock_guard lock(state);
+    if (screenEffects == effectsCsv) return;
+    screenEffects = std::move(effectsCsv);
+    screenEffectsDirty = true;
+    dirty = true;
+    cv.notify_one();
+}
+void NativeScreen::SetTonemap(int curve, float brightness, float exposure, float contrast, float saturation, float gamma) {
+    std::lock_guard lock(state);
+    tonemapParams = {std::clamp(curve, 0, 2),
+                     std::isfinite(brightness) ? std::clamp(brightness, -0.5f, 0.5f) : 0.f,
+                     std::isfinite(exposure) ? std::clamp(exposure, -2.f, 2.f) : 0.f,
+                     std::isfinite(contrast) ? std::clamp(contrast, 0.5f, 1.5f) : 1.f,
+                     std::isfinite(saturation) ? std::clamp(saturation, 0.f, 2.f) : 1.f,
+                     std::isfinite(gamma) ? std::clamp(gamma, 0.5f, 2.f) : 1.f};
+    tonemapDirty = true;
+    dirty = true;
+    cv.notify_one();
+}
 std::array<u64, 3> NativeScreen::VisualState() {
     std::lock_guard lock(state);
     return {appliedVisualRevision,
@@ -866,6 +886,9 @@ void NativeScreen::Worker() {
     for (;;) {
         NativeFrame frame; ANativeWindow* nextSurface{};
         bool changeSurface{}, changeOptions{}, changeVisual{}, fs{}, visible{}, nextHasSurface{};
+        bool changeEffects{}, changeTonemap{};
+        std::string nextEffects;
+        NativeTonemapParams nextTonemap;
         NativeVisualOptions nextVisual;
         u64 nextVisualRevision{};
         bool sampleFrameGenSources{};
@@ -905,6 +928,10 @@ void NativeScreen::Worker() {
             if (changeSurface && surface) { nextSurface = surface; ANativeWindow_acquire(nextSurface); }
             changeOptions = std::exchange(optionsDirty, false) || changeSurface;
             changeVisual = std::exchange(visualDirty, false) || changeSurface;
+            changeEffects = std::exchange(screenEffectsDirty, false);
+            changeTonemap = std::exchange(tonemapDirty, false);
+            if (changeEffects) nextEffects = screenEffects;
+            if (changeTonemap) nextTonemap = tonemapParams;
             if (changeVisual) { nextVisual = visualOptions; nextVisualRevision = visualRevision; }
             if (changeOptions) {
                 fs = fullscreen; visible = cursorVisible; limit = fps; rate = refresh;
@@ -931,6 +958,13 @@ void NativeScreen::Worker() {
             }
             if (changeOptions) {
                 renderer->Options(fs, visible, limit, rate, zoom);
+            }
+            if (changeEffects) {
+                renderer->SetScreenEffects(nextEffects);
+            }
+            if (changeTonemap) {
+                renderer->SetTonemap(nextTonemap.curve, nextTonemap.brightness, nextTonemap.exposure,
+                                     nextTonemap.contrast, nextTonemap.saturation, nextTonemap.gamma);
             }
             if (changeVisual) {
                 // Settings can replace samplers, swapchain images and fences.

@@ -36,7 +36,7 @@ class CursorManager {
     public: 
         ~CursorManager();
         Pointer pointer{0, 0};
-        ASurfaceControl *control;
+        std::shared_ptr<ASurfaceControl> control;
         CursorLock cursorLock;
         
         void setRootCursor(std::unique_ptr<struct Cursor> cursor);

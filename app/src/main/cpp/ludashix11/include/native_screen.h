@@ -131,6 +131,8 @@ public:
     virtual NativeAHBMetrics TakeAHBMetrics() { return {}; }
     virtual void Options(bool fullscreen, bool cursor, int fps, float refresh, float zoom) = 0;
     virtual void VisualOptions(const NativeVisualOptions&) {}
+    virtual void SetScreenEffects(const std::string&) {}
+    virtual void SetTonemap(int curve, float brightness, float exposure, float contrast, float saturation, float gamma) {}
     virtual NativeVisualState VisualState() const { return {}; }
 };
 std::unique_ptr<NativeRenderer> CreateNativeRenderer(u16 width, u16 height, bool validation = false, const NativeRendererConfig& config = {});
@@ -172,6 +174,8 @@ public:
     int GetProducerFpsLimit() const;
     void SetMagnifierZoom(float zoom);
     u64 SetVisualOptions(NativeVisualOptions options);
+    void SetScreenEffects(std::string effectsCsv);
+    void SetTonemap(int curve, float brightness, float exposure, float contrast, float saturation, float gamma);
     std::array<u64, 3> VisualState();
     u64 MSC() const;
     float RefreshRate() const { return refresh; }
@@ -270,6 +274,13 @@ private:
     NativeVisualOptions visualOptions;
     NativeVisualState visualState;
     u64 visualRevision{}, appliedVisualRevision{};
+    bool screenEffectsDirty{};
+    std::string screenEffects;
+    bool tonemapDirty{};
+    struct NativeTonemapParams {
+        int curve{};
+        float brightness{}, exposure{}, contrast{1.f}, saturation{1.f}, gamma{1.f};
+    } tonemapParams;
     std::atomic<bool> frameGenRequested{false};
     std::atomic<u64> frameGenSources{0};
     size_t gpuPending{};

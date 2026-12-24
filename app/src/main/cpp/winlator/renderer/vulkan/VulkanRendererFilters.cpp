@@ -348,11 +348,14 @@ void VulkanRendererContext::recordCmdBuf(VkCommandBuffer cb, uint32_t imgIdx,
                 0, sizeof(pc), &pc);
         } else if (useColorBoost || usePostFX) {
             WindowPushConstantsPostFX pc{};
-            pc.ndcX0 = (ox + (float)d.x * sx) / cw * 2.0f - 1.0f;
+            if (useStretch) { pc.ndcX0 = -1.0f; pc.ndcX1 = 1.0f; }
+            else {
+                pc.ndcX0 = (ox + (float)d.x * sx) / cw * 2.0f - 1.0f;
+                pc.ndcX1 = (ox + (float)(d.x + d.w) * sx) / cw * 2.0f - 1.0f;
+            }
             pc.ndcY0 = (oy + (float)d.y * sy) / ch * 2.0f - 1.0f;
-            pc.ndcX1 = (ox + (float)(d.x + d.w) * sx) / cw * 2.0f - 1.0f;
             pc.ndcY1 = (oy + (float)(d.y + d.h) * sy) / ch * 2.0f - 1.0f;
-            pc.effectId = useColorBoost ? 21 : postFXMode;
+            pc.effectId = (useColorBoost ? 21 : postFXMode) | (useStretch ? 0x10000 : 0);
             pc.sharpness = sharpness;
             pc.resW = (float)std::max(d.w, 1);
             pc.resH = (float)std::max(d.h, 1);

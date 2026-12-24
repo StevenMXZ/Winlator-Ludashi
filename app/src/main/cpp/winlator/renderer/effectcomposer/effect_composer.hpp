@@ -1,133 +1,108 @@
 #pragma once
 
-#include <vector>
-#include <unordered_map>
+#include <array>
 #include <atomic>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include <android/hardware_buffer.h>
+#include <android/log.h>
 
 #include "drawable.hpp"
+#include "effect.hpp"
+#include "effect_composer_pool.hpp"
 #include "renderer_jni.hpp"
 #include "vulkan.hpp"
 
+class EGLRenderer;
+class WindowManager;
+
+struct TonemapParams {
+    int curve = 0;            // 0=Off, 1=Reinhard, 2=AgX (bit 0x100 = invert colors)
+    float brightness = 0.0f;  // -0.5..+0.5
+    float exposure = 0.0f;    // EV (-2.0..+2.0)
+    float contrast = 1.0f;
+    float saturation = 1.0f;
+    float gamma = 1.0f;
+    float softStretch = 0.0f; // 0.0=off, >0.0=curved horizontal stretch
+
+    bool isActive() const {
+        return curve != 0 ||
+               brightness < -0.001f || brightness > 0.001f ||
+               exposure < -0.001f || exposure > 0.001f ||
+               contrast < 0.999f || contrast > 1.001f ||
+               saturation < 0.999f || saturation > 1.001f ||
+               gamma < 0.999f || gamma > 1.001f ||
+               softStretch > 0.001f;
+    }
+};
+
 class EffectComposer {
     private:
-        struct PushConstants {
-            int width;
-            int height;
-        };
-        
-        struct DescriptorPool {
-            VkDescriptorPool handle;
-            uint32_t maxSize;
-            std::unordered_set<VkImage> bindedImages;
-            
-            bool isFull() {
-                return bindedImages.size() >= maxSize;
-            }
-            
-            void addBindedImage(VkImage image) {
-                bindedImages.insert(image);
-            }
-            
-            void removeBindedImage(VkImage image) {
-                bindedImages.erase(image);
-            }
-        };
-        
-        class DescriptorPoolBuffer {
-            private: 
-                std::vector<std::shared_ptr<DescriptorPool>> pools;
-                std::unordered_map<VkDescriptorSet, DescriptorPool *> bindedSets;
-            
-            public:
-                void addNew(VkDevice device) {
-                    auto descriptorPool = std::make_shared<DescriptorPool>();
-                    descriptorPool->maxSize = 1024;
-                
-                    VkDescriptorPoolSize descSizes[2];
-                    descSizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                    descSizes[0].descriptorCount = descriptorPool->maxSize;
-                    descSizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-                    descSizes[1].descriptorCount = descriptorPool->maxSize;
-                
-                    VkDescriptorPoolCreateInfo createInfo{};
-                    createInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-                    createInfo.pNext = nullptr;
-                    createInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-                    createInfo.maxSets = descriptorPool->maxSize;
-                    createInfo.poolSizeCount = 2;
-                    createInfo.pPoolSizes = descSizes;
-                
-                    vkCreateDescriptorPool(device, &createInfo, nullptr, &descriptorPool->handle);
-                
-                    pools.push_back(descriptorPool);
-                }
-            
-                DescriptorPool *findFreePool(VkDevice device) {
-                    for (const auto& pool : pools) {
-                        if (!pool->isFull()) 
-                            return pool.get();
-                    }
-               
-                    addNew(device);
-                    return pools.back().get();
-                }
-                
-                DescriptorPool *getPoolForSet(VkDescriptorSet descriptorSet) {
-                    auto it = bindedSets.find(descriptorSet);
-                    if (it == bindedSets.end())
-                        return nullptr;
-                        
-                    return it->second;
-                }
-                
-                void addDescriptorBinding(VkDescriptorSet descriptorSet, DescriptorPool *pool) {
-                    bindedSets[descriptorSet] = pool;
-                }
-                
-                void removeDescriptorBinding(VkDescriptorSet descriptorSet) {
-                    bindedSets.erase(descriptorSet);
-                }
-            
-                void removeCurrent(VkDevice device) {
-                    auto descriptorPool = pools.back();
-                    pools.pop_back();
-                
-                    vkDestroyDescriptorPool(device, descriptorPool->handle, nullptr);
-                }
-        };
-        
-        VkInstance instance;
-        VkPhysicalDevice physicalDevice;
-        VkDevice device;
-        VkQueue queue;
-        VkFence fence;
-        VkCommandPool commandPool;
-        VkCommandBuffer commandBuffer;
-        VkDescriptorSetLayout descriptorSetLayout;
-        VkPipelineLayout pipelineLayout;
+        JNIXServer *xserver = nullptr;
+        WindowManager *windowManager = nullptr;
+
+        VkInstance instance = VK_NULL_HANDLE;
+        VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
+        VkQueue queue = VK_NULL_HANDLE;
+        VkCommandPool commandPool = VK_NULL_HANDLE;
+        VulkanTable dispatchTable{};
         DescriptorPoolBuffer poolsBuffer;
-        VkPipeline colorSwapPipeline;
-        VulkanTable dispatchTable;
-        
-        bool colorSwapEnabled = false;
+
         bool initialized = false;
-        std::atomic_bool isOperationPending{false};
-        
+        bool colorSwapEnabled = false;
+        std::atomic<bool> fastBypass{true};
+        std::mutex effectMutex;
+
+        std::vector<std::unique_ptr<Effect>> effects;
+        std::unique_ptr<Effect> copyRgbaEffect;
+        std::unique_ptr<Effect> tonemapEffect;
+        TonemapParams tonemapParams{};
+
+        bool isAnyEffectEnabledLocked() const;
+        bool isSuitableForColorSwapLocked(Drawable *drawable) const;
+        void updateFastBypassLocked();
+
+        void initializeEffectsLocked(const std::vector<std::string>& names);
+        static std::vector<std::string> parseScreenEffects(const std::string& effectsList);
+
         VkResult createInstance();
         VkResult pickPhysicalDevice();
         VkResult createDevice();
-        VkResult createPipelines();
-        void swapColors(Drawable *drawable);
-        
-  public:      
-        VkResult createComposerTexture(Drawable *drawable);
-        void destroyComposerTexture(Drawable *drawable);
-        void init();
-        void apply(Drawable *drawable);
+
+        int pickStorageAhbFormat(int srcAhbFormat, bool forceRgba) const;
+        std::unique_ptr<VulkanTexture> createVulkanTexture(AHardwareBuffer *buffer, int width, int height, int format, VkImageUsageFlags usage);
+        void destroyVulkanTexture(std::unique_ptr<VulkanTexture> texture, bool release);
+
+    public:
+        VkDevice device = VK_NULL_HANDLE;
+        VkDescriptorSetLayout descriptorSetLayout = VK_NULL_HANDLE;
+
+        std::unique_ptr<ComposerTexture> createComposerTexture(AHardwareBuffer *buffer, int width, int height, bool forceRgbaOutput = false);
+        std::unique_ptr<ComposerTexture> createComposerTexture(AHardwareBuffer *buffer, int width, int height, EGLRenderer *renderer);
+
+        void destroyComposerTexture(std::unique_ptr<ComposerTexture> composerTexture);
+        void destroyComposerTexture(std::unique_ptr<ComposerTexture> composerTexture, EGLRenderer *renderer);
+
+        std::pair<VulkanTexture *, int> apply(Drawable *drawable, int syncFd);
+        std::pair<GLTexture *, int> apply(Drawable *drawable, EGLRenderer *renderer);
+
+        void init(JNIXServer *xServer, WindowManager *wm);
+        void shutdown();
         void setColorSwapEnabled(bool enabled);
-        bool isColorSwapEnabled();
-        bool isEnabled();
+        void setEffects(const std::string& effectsList);
+        void setTonemap(int curve, float brightness, float exposure, float contrast, float saturation, float gamma);
+        void setSoftStretch(bool enabled);
+        const TonemapParams& getTonemapParams() const { return tonemapParams; }
+
         bool isSuitableForColorSwap(Drawable *drawable);
-        bool isPending();
+        bool isAnyEffectEnabled();
+
+        EffectComposer() = default;
+        ~EffectComposer();
 };

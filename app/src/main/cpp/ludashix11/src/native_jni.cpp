@@ -284,6 +284,20 @@ extern "C" JNIEXPORT jlongArray JNICALL JNI_NAME(nativeVisualState)(JNIEnv* env,
     if (result) env->SetLongArrayRegion(result, 0, 3, values);
     return result;
 }
+extern "C" JNIEXPORT void JNICALL JNI_NAME(nativeSetScreenEffects)(JNIEnv* env, jclass, jlong handle, jstring effectsCsv) {
+    auto server = session(handle); if (!server) return;
+    std::string list;
+    if (effectsCsv) {
+        JavaString text(env, effectsCsv);
+        if (text.text) list = text.text;
+    }
+    server->GetScreen().SetScreenEffects(std::move(list));
+}
+extern "C" JNIEXPORT void JNICALL JNI_NAME(nativeSetTonemap)(JNIEnv*, jclass, jlong handle,
+        jint curve, jfloat brightness, jfloat exposure, jfloat contrast, jfloat saturation, jfloat gamma) {
+    auto server = session(handle); if (!server) return;
+    server->GetScreen().SetTonemap(curve, brightness, exposure, contrast, saturation, gamma);
+}
 extern "C" JNIEXPORT void JNICALL JNI_NAME(nativeDiagnostics)(JNIEnv*, jclass, jlong handle, jboolean enabled, jboolean commandCacheEnabled) {
     auto server = session(handle); if (!server) return;
     auto& screen = server->GetScreen();

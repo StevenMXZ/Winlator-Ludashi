@@ -19,7 +19,7 @@ if(ANDROID)
         endif()
     endforeach()
     add_library(ludashix11 SHARED ${CORE_SOURCES} ${NATIVE_SOURCES} ${ABS_RENDERER_SOURCES}
-        src/native_renderer.cpp src/native_egl_renderer.cpp src/native_displayx_renderer.cpp src/native_jni.cpp)
+        src/native_renderer.cpp src/native_egl_renderer.cpp src/native_displayx_renderer.cpp src/native_displayx_effects.cpp src/native_jni.cpp)
     target_compile_definitions(ludashix11 PRIVATE LUDASHI_NATIVE_X11=1)
     file(GLOB pipeline_inputs CONFIGURE_DEPENDS "${VULKAN_RENDERER_DIR}/window*.frag" "${VULKAN_RENDERER_DIR}/window.vert"
         "${VULKAN_RENDERER_DIR}/VulkanRenderer*.cpp" "${VULKAN_RENDERER_DIR}/VulkanRendererContext.h"
@@ -34,7 +34,7 @@ if(ANDROID)
     string(SUBSTRING "${digest}" 0 8 pipeline_build)
     set_property(SOURCE "${VULKAN_CONTEXT_LEGACY}" APPEND PROPERTY
         COMPILE_DEFINITIONS XPP_PIPELINE_BUILD=0x${pipeline_build}u)
-    add_dependencies(ludashix11 vulkan_renderer)
+    add_dependencies(ludashix11 vulkan_renderer effectcomposer_shaders)
     target_include_directories(ludashix11 PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../winlator/renderer/vulkan
         ${CMAKE_CURRENT_SOURCE_DIR}/../vulkan_pacer

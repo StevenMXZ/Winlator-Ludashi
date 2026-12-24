@@ -1,0 +1,50 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform texture2D uTexture;
+layout(set = 0, binding = 1) uniform writeonly image2D dstImage;
+
+layout(push_constant) uniform Registers {
+    int srcWidth;
+    int srcHeight;
+    int dstWidth;
+    int dstHeight;
+} registers;
+
+const float ca_amount = 1.0025;
+const float scanline_intensity_x = 0.125;
+const float scanline_intensity_y = 0.375;
+const float scanline_size = 1024.0;
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+
+    if (coord.x >= registers.dstWidth || coord.y >= registers.dstHeight)
+        return;
+
+    vec2 uv = (vec2(coord) + 0.5) / vec2(registers.dstWidth, registers.dstHeight);
+
+    vec2 uvR = (uv - 0.5) * ca_amount + 0.5;
+    vec2 uvB = (uv - 0.5) / ca_amount + 0.5;
+
+    ivec2 srcCoord = ivec2(uv * vec2(registers.srcWidth, registers.srcHeight));
+    ivec2 srcCoordR = ivec2(uvR * vec2(registers.srcWidth, registers.srcHeight));
+    ivec2 srcCoordB = ivec2(uvB * vec2(registers.srcWidth, registers.srcHeight));
+
+    srcCoord = clamp(srcCoord, ivec2(0), ivec2(registers.srcWidth - 1, registers.srcHeight - 1));
+    srcCoordR = clamp(srcCoordR, ivec2(0), ivec2(registers.srcWidth - 1, registers.srcHeight - 1));
+    srcCoordB = clamp(srcCoordB, ivec2(0), ivec2(registers.srcWidth - 1, registers.srcHeight - 1));
+
+    vec4 finalColor = texelFetch(uTexture, srcCoord, 0);
+
+    finalColor.rgb = vec3(texelFetch(uTexture, srcCoordR, 0).r, finalColor.g, texelFetch(uTexture, srcCoordB, 0).b);
+
+    float scanlineX = abs(sin(uv.x * scanline_size) * 0.5 * scanline_intensity_x);
+    float scanlineY = abs(sin(uv.y * scanline_size) * 0.5 * scanline_intensity_y);
+
+    finalColor.rgb = mix(finalColor.rgb, vec3(0.0), scanlineX + scanlineY);
+
+    imageStore(dstImage, coord, finalColor);
+}

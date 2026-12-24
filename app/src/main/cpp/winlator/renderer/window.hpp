@@ -34,7 +34,7 @@ struct Window {
     jobject windowObj;
     std::unordered_map<int, std::unique_ptr<struct Drawable>> directContents;
     Drawable *externalContent;
-    ASurfaceControl *control;
+    std::shared_ptr<ASurfaceControl> control;
     bool backPressureEnabled{};
     uint32_t displayXColorSpace{UINT32_MAX};
     std::array<float, 12> displayXHdr{};

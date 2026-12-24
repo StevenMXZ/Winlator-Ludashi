@@ -1,8 +1,8 @@
 {
   "repository": "https://github.com/StevenMXZ/Gladio-Direct",
-  "commit": "d5d452c32c189b7f81ec744a96d7a80076a33f06",
-  "release": "v11",
+  "commit": "3dbd17fcb041970952d504df8f5738443a1040cb",
+  "release": "main-3dbd17f",
   "abi": "arm64-v8a",
-  "sha256": "280fb4e8f76765082fe5babda269f28579bbeb09d38e696f7ca1b5866926ead6",
+  "sha256": "0a8b81c0c025073eaea9f08e2c449aae137991d81e6927467b03466fd7d80e12",
   "ndk": "29.0.14206865"
 }

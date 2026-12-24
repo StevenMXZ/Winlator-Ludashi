@@ -1,0 +1,60 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform texture2D uTexture;
+layout(set = 0, binding = 1) uniform writeonly image2D dstImage;
+
+layout(push_constant) uniform Registers {
+    int srcWidth;
+    int srcHeight;
+    int dstWidth;
+    int dstHeight;
+} registers;
+
+ivec2 getCoord() {
+    int x = int(gl_WorkGroupID.x * 16 + gl_LocalInvocationID.x);
+    int y = int(gl_WorkGroupID.y * 16 + gl_LocalInvocationID.y);
+    return ivec2(x, y);
+}
+
+bool validCoord(ivec2 coord) {
+    return !any(greaterThanEqual(coord, ivec2(registers.srcWidth, registers.srcHeight)));
+}
+
+float luma(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec3 saturation(vec3 c, float amount) {
+    float y = luma(c);
+    return clamp(mix(vec3(y), c, amount), 0.0, 1.0);
+}
+
+vec3 contrast(vec3 c, float amount) {
+    return clamp((c - 0.5) * amount + 0.5, 0.0, 1.0);
+}
+
+vec3 aces(vec3 c) {
+    c = max(c, vec3(0.0));
+    const float a = 2.51;
+    const float b = 0.03;
+    const float d = 0.59;
+    const float e = 0.14;
+    const float f = 2.43;
+    return clamp((c * (a * c + b)) / (c * (f * c + d) + e), 0.0, 1.0);
+}
+
+void main() {
+    ivec2 coord = getCoord();
+    if (!validCoord(coord)) return;
+
+    vec3 texel = texelFetch(uTexture, coord, 0).rgb;
+    vec3 c = clamp((texel.rgb - 0.022) / 0.956, 0.0, 1.0);
+    c = contrast(c, 1.13);
+    c = saturation(c, 1.28);
+    c = pow(max(c, vec3(0.0)), vec3(0.93));
+
+    imageStore(dstImage, coord, vec4(clamp(c, 0.0, 1.0), 1.0));
+}

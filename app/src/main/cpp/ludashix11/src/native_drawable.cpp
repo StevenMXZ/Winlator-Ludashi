@@ -16,6 +16,7 @@ NativeDrawable::NativeDrawable(u16 w, u16 h, u8 d, AHardwareBuffer* ahb)
             desc.stride > UINT32_MAX / 4u)
             throw BadMatchError();
         stride = desc.stride * 4;
+        ahbFormat = desc.format;
         AHardwareBuffer_acquire(ahb); buffer = ahb;
     } else pixels = std::make_shared<std::vector<u8>>(size_t(stride) * h);
 }

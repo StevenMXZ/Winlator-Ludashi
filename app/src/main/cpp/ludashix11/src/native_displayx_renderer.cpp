@@ -9,6 +9,9 @@
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #endif
+#ifdef __ANDROID__
+#include "native_displayx_effects.h"
+#endif
 
 namespace ludashi::x11 {
 namespace {
@@ -105,6 +108,9 @@ class DisplayXNativeRenderer final : public NativeRenderer {
         u32 colorSpace{UINT32_MAX};
         std::array<float, 12> hdr{};
         bool hasHdr{};
+#ifdef __ANDROID__
+        u64 effectRevision{};
+#endif
     };
     struct Submission {
         bool completed{};
@@ -114,6 +120,9 @@ class DisplayXNativeRenderer final : public NativeRenderer {
         std::mutex mutex;
         std::condition_variable cv;
         std::deque<sp<Submission>> pending;
+        APerformanceHintSession *hint{};
+        SurfaceAPI::UpdateHint hintWork{};
+        std::chrono::steady_clock::time_point hintPrev{};
     };
     struct Callback {
         sp<Queue> queue;
@@ -130,10 +139,14 @@ class DisplayXNativeRenderer final : public NativeRenderer {
     ANativeWindow *window{};
     ASurfaceControl *root{};
     APerformanceHintSession *hint{};
-    std::chrono::steady_clock::time_point hintPrev{};
+#ifdef __ANDROID__
+    DisplayXEffectProcessor effectProcessor;
+    u64 effectRevision{1};
+#endif
     std::unordered_map<u64, Layer> layers;
     sp<Queue> queue = std::make_shared<Queue>();
     bool fullscreen{}, cursorVisible{true};
+    int stretchMode{}; // 0=normal (fit/stretch), 1=soft stretch, 2=integer scaling
     bool overlayBuffers[2]{true, true};
     float zoom{1}, refresh{60};
     NativeMagnifierPan pan;
@@ -147,6 +160,16 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             frame->Complete();
         {
             std::lock_guard lock(callback->queue->mutex);
+            if (callback->queue->hint && callback->queue->hintWork) {
+                const auto now = std::chrono::steady_clock::now();
+                if (callback->queue->hintPrev.time_since_epoch().count()) {
+                    const int64_t elapsed = std::max<int64_t>(
+                        1, std::chrono::duration_cast<std::chrono::nanoseconds>(
+                               now - callback->queue->hintPrev).count());
+                    callback->queue->hintWork(callback->queue->hint, elapsed);
+                }
+                callback->queue->hintPrev = now;
+            }
             callback->submission->completed = true;
         }
         callback->queue->cv.notify_all();
@@ -262,6 +285,33 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             layer.drawable = drawable->ID();
             layer.revision = revision;
         }
+#ifdef __ANDROID__
+        const bool fxChanged = !cursor && layer.effectRevision != effectRevision;
+        if (changed || fxChanged || !layer.attached || (external && layer.presentation.lock() != external) || ticketChanged) {
+            int fence = external && external->fence >= 0 ? dup(external->fence) : -1;
+            AHardwareBuffer *targetBuffer = drawable->HardwareBuffer()
+                                                ? drawable->HardwareBuffer()
+                                                : layer.image->value;
+            const uint32_t cachedFormat = drawable->HardwareBuffer()
+                                                ? drawable->HardwareBufferFormat()
+                                                : AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+            if (!cursor && targetBuffer) {
+                bool consumed = false;
+                auto fx = effectProcessor.Process(drawable->ID(), targetBuffer, imageWidth, imageHeight,
+                                                  cachedFormat, fence, &consumed);
+                if (fx.buffer) {
+                    if (fence >= 0 && !consumed) close(fence);
+                    targetBuffer = fx.buffer;
+                    fence = fx.fence;
+                }
+            }
+            api->buffer(transaction, layer.control, targetBuffer, fence);
+            layer.presentation = external;
+            layer.ticket = ticket;
+            layer.effectRevision = effectRevision;
+            layer.attached = true;
+        }
+#else
         if (changed || !layer.attached || (external && layer.presentation.lock() != external) || ticketChanged) {
             int fence = external && external->fence >= 0 ? dup(external->fence) : -1;
             api->buffer(transaction, layer.control, drawable->HardwareBuffer()
@@ -270,6 +320,7 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             layer.ticket = ticket;
             layer.attached = true;
         }
+#endif
         auto sameRect = [](const ARect &a, const ARect &b) {
             return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
         };
@@ -347,6 +398,9 @@ class DisplayXNativeRenderer final : public NativeRenderer {
                 api->release(layer.control);
             }
             layers.clear();
+#ifdef __ANDROID__
+            effectProcessor.Reset();
+#endif
             api->visibility(transaction, root, ASURFACE_TRANSACTION_VISIBILITY_HIDE);
             api->reparent(transaction, root, nullptr);
             api->apply(transaction);
@@ -355,6 +409,12 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             root = nullptr;
         }
         if (hint) {
+            {
+                std::lock_guard lock(queue->mutex);
+                queue->hint = nullptr;
+                queue->hintWork = nullptr;
+                queue->hintPrev = {};
+            }
             api->closeHint(hint);
             hint = nullptr;
         }
@@ -375,8 +435,15 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             if (config.performanceMode && api->hintManager && api->createHint && api->hintWork &&
                 api->closeHint) {
                 const int32_t tid = syscall(SYS_gettid);
-                if (auto *manager = api->hintManager())
+                if (auto *manager = api->hintManager()) {
                     hint = api->createHint(manager, &tid, 1, int64_t(1'000'000'000. / (refresh * 100.)));
+                    if (hint) {
+                        std::lock_guard lock(queue->mutex);
+                        queue->hint = hint;
+                        queue->hintWork = api->hintWork;
+                        queue->hintPrev = {};
+                    }
+                }
             }
             root = api->root(window, "X++ DisplayX");
             if (!root)
@@ -390,7 +457,6 @@ class DisplayXNativeRenderer final : public NativeRenderer {
     bool Draw(NativeFrame &frame, const NativeFrameLatch &latch) override {
         if (!root)
             return false;
-        using Clock = std::chrono::steady_clock;
         if (latch)
             latch(frame);
         const int outerW = ANativeWindow_getWidth(window), outerH = ANativeWindow_getHeight(window);
@@ -410,7 +476,9 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             }
         } failed{frame, published};
         NativeBackendGeometry adjusted;
-        adjusted.Update(outerW, outerH, width, height, fullscreen, zoom, frame.cursorX, frame.cursorY, pan);
+        const bool stretchGeo = fullscreen || stretchMode == 1;
+        const bool intScaleGeo = (stretchMode == 2);
+        adjusted.Update(outerW, outerH, width, height, stretchGeo, zoom, frame.cursorX, frame.cursorY, pan, intScaleGeo);
         if (adjusted != geometry) {
             geometry = adjusted;
             ++layoutRevision;
@@ -465,6 +533,7 @@ class DisplayXNativeRenderer final : public NativeRenderer {
                      frame.cursorX, frame.cursorY, frame.cursor->GetWidth(), frame.cursor->GetHeight(),
                      INT32_MAX, false, true);
         }
+        bool erasedLayer = false;
         for (auto i = layers.begin(); i != layers.end();) {
             if (i->second.seen == sceneSerial) {
                 ++i;
@@ -474,7 +543,20 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             api->reparent(transaction, i->second.control, nullptr);
             api->release(i->second.control);
             i = layers.erase(i);
+            erasedLayer = true;
         }
+#ifdef __ANDROID__
+        if (erasedLayer) {
+            std::unordered_set<uint64_t> liveIds;
+            liveIds.reserve(layers.size());
+            for (const auto &[k, l] : layers) {
+                if (l.drawable) liveIds.insert(l.drawable);
+            }
+            effectProcessor.EvictUnused(liveIds);
+        }
+#else
+        (void)erasedLayer;
+#endif
         const bool wrapperFifo = std::ranges::any_of(frame.entries, [](const auto& entry) {
             return entry.external && entry.external->presentMode == 2;
         });
@@ -509,13 +591,6 @@ class DisplayXNativeRenderer final : public NativeRenderer {
         reusableTransaction = transaction;
         guard.value = nullptr;
         published = true;
-        if (hint) {
-            // Interval between frames vs. a tiny target (same as upstream DisplayX) keeps the governor boosting.
-            const auto now = std::chrono::steady_clock::now();
-            if (hintPrev.time_since_epoch().count())
-                api->hintWork(hint, std::max<int64_t>(1, std::chrono::duration_cast<std::chrono::nanoseconds>(now - hintPrev).count()));
-            hintPrev = now;
-        }
         return true;
     }
     bool ReadyToDraw() const override {
@@ -555,6 +630,27 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             pan.Reset();
         zoom = value;
     }
+    void VisualOptions(const NativeVisualOptions &options) override {
+        const int nextStretch = std::clamp(options.stretch, 0, 2);
+        if (stretchMode != nextStretch) {
+            stretchMode = nextStretch;
+#ifdef __ANDROID__
+            effectProcessor.SetSoftStretch(stretchMode == 1);
+            ++effectRevision;
+#endif
+            ++layoutRevision;
+        }
+    }
+#ifdef __ANDROID__
+    void SetScreenEffects(const std::string &csv) override {
+        effectProcessor.SetEffects(csv);
+        ++effectRevision;
+    }
+    void SetTonemap(int curve, float brightness, float exposure, float contrast, float saturation, float gamma) override {
+        effectProcessor.SetTonemap({curve, brightness, exposure, contrast, saturation, gamma});
+        ++effectRevision;
+    }
+#endif
     NativeVisualState VisualState() const override {
         return {root != nullptr, false, false, 0};
     }
