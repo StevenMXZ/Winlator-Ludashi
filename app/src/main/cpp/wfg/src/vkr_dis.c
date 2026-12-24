@@ -156,6 +156,7 @@ typedef struct {
 struct VkrDis {
     VkDevice device;
     VkPhysicalDevice physical_device;
+    VkPipelineCache pipeline_cache;
     VkPhysicalDeviceMemoryProperties mem_props;
 
     uint32_t flow_min_side;
@@ -722,7 +723,11 @@ static VkPipeline dis_create_compute_pipeline_with_layout(VkrDis* d, const uint3
     pci.layout = layout;
 
     VkPipeline pipeline;
-    VkResult res = wfg_vkd.CreateComputePipelines(d->device, VK_NULL_HANDLE, 1, &pci, NULL, &pipeline);
+    VkResult res = wfg_vkd.CreateComputePipelines(d->device, d->pipeline_cache, 1, &pci, NULL, &pipeline);
+    if (res != VK_SUCCESS && d->pipeline_cache != VK_NULL_HANDLE) {
+        d->pipeline_cache = VK_NULL_HANDLE;
+        res = wfg_vkd.CreateComputePipelines(d->device, VK_NULL_HANDLE, 1, &pci, NULL, &pipeline);
+    }
     wfg_vkd.DestroyShaderModule(d->device, sm, NULL);
     return res == VK_SUCCESS ? pipeline : VK_NULL_HANDLE;
 }
@@ -1709,13 +1714,15 @@ bool vkr_dis_bind_dispatch(PFN_vkGetInstanceProcAddr gipa, VkInstance instance) 
         wfg_vkd.UpdateDescriptorSets;
 }
 
-VkrDis* vkr_dis_create(VkDevice device, VkPhysicalDevice physical_device) {
+VkrDis* vkr_dis_create_with_cache(VkDevice device, VkPhysicalDevice physical_device,
+                                  VkPipelineCache pipeline_cache) {
     if (device == VK_NULL_HANDLE || physical_device == VK_NULL_HANDLE) return NULL;
 
     VkrDis* d = (VkrDis*)calloc(1, sizeof(VkrDis));
     if (!d) return NULL;
     d->device = device;
     d->physical_device = physical_device;
+    d->pipeline_cache = pipeline_cache;
     d->flow_min_side = DIS_DEFAULT_FLOW_MIN_SIDE;
     d->target_fps = 0;
     d->refresh_rate = 0.0f;
@@ -1772,7 +1779,9 @@ VkrDis* vkr_dis_create(VkDevice device, VkPhysicalDevice physical_device) {
         return NULL;
     }
 
-    if (!dis_create_sampler(d) || !dis_create_pipelines(d)) {
+    const bool created_pipelines = dis_create_sampler(d) && dis_create_pipelines(d);
+    d->pipeline_cache = VK_NULL_HANDLE;
+    if (!created_pipelines) {
         DIS_LOGW("WFG shaders could not be built; frame generation stays off");
         vkr_dis_destroy(d);
         return NULL;
@@ -1784,6 +1793,10 @@ VkrDis* vkr_dis_create(VkDevice device, VkPhysicalDevice physical_device) {
     }
     DIS_LOGI("WFG frame generation ready");
     return d;
+}
+
+VkrDis* vkr_dis_create(VkDevice device, VkPhysicalDevice physical_device) {
+    return vkr_dis_create_with_cache(device, physical_device, VK_NULL_HANDLE);
 }
 
 void vkr_dis_destroy(VkrDis* d) {

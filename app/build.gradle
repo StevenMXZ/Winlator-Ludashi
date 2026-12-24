@@ -91,9 +91,9 @@ tasks.register("downloadProton") {
     File protonARM64EC = new File(assetDir, "proton-11.0-7-arm64ec.tar.zst")
     File staleProtonARM64EC = new File(assetDir, "proton-9.0-arm64ec.tar.zst")
     // Keep the verified bundled Zstandard archive name aligned with wine_entries.
-    String protonURL = "https://github.com/stevenmx2/winlator-imagefs-v2/releases/download/proton11-zstd22-58ce04c/proton-11.0-7-arm64ec.tar.zst"
-    String protonSHA256 = "0f53fcbc0517a106b37c243eae68648c292932b5c540611ac02dcc0fff4673fb"
-    long protonSize = 108041859L
+    String protonURL = "https://github.com/stevenmx2/winlator-imagefs-v2/releases/download/proton9-11-zstd20/proton-11.0-7-arm64ec.tar.zst"
+    String protonSHA256 = "ff47022057f540bacbf8ff5006b7bb9ae31c75c546c853ee71c651c6d03ab57d"
+    long protonSize = 108452105L
 
     def fileSHA256 = { File file ->
         MessageDigest digest = MessageDigest.getInstance("SHA-256")
@@ -116,11 +116,10 @@ tasks.register("downloadProton") {
         if (!valid) {
             if (protonARM64EC.exists()) protonARM64EC.delete()
             println("Proton 11 ARM64EC was not present or failed validation, downloading...\n")
-            String protonApiURL = "https://api.github.com/repos/stevenmx2/winlator-imagefs-v2/releases/assets/831391599"
             File partial = new File(assetDir, protonARM64EC.name + ".part")
             Exception lastFailure = null
             for (int attempt = 1; attempt <= 4 && !valid; attempt++) {
-                for (String candidate : [protonApiURL, protonURL]) {
+                for (String candidate : [protonURL]) {
                     try {
                         partial.delete()
                         def connection = new URL(candidate).openConnection()
@@ -128,9 +127,6 @@ tasks.register("downloadProton") {
                         connection.setReadTimeout(120000)
                         connection.setRequestProperty("Accept", "application/octet-stream")
                         connection.setRequestProperty("User-Agent", "Winlator-Ludashi-build")
-                        if (candidate == protonApiURL && System.getenv("GITHUB_TOKEN")) {
-                            connection.setRequestProperty("Authorization", "Bearer " + System.getenv("GITHUB_TOKEN"))
-                        }
                         connection.getInputStream().withCloseable { input ->
                             partial.withOutputStream { output -> output << input }
                         }

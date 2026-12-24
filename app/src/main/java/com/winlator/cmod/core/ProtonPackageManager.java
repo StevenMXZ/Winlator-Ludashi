@@ -70,8 +70,8 @@ public abstract class ProtonPackageManager {
                     new long[]{72882772L}, RELEASE_D_BASE_URL + "proton-10.0-5-x86_64.wcp",
                     "2a5759e48b5f856d36eedac3e5159054629260a792fcf9c167140e02c06d8f0c"),
             new PackageInfo("proton-11.0-7-arm64ec", "Proton 11.0-7 arm64ec", "proton-11.0-7-arm64ec.tar.zst",
-                    new long[]{108041859L}, "https://github.com/stevenmx2/winlator-imagefs-v2/releases/download/proton11-zstd22-58ce04c/proton-11.0-7-arm64ec.tar.zst",
-                    "0f53fcbc0517a106b37c243eae68648c292932b5c540611ac02dcc0fff4673fb"),
+                    new long[]{108452105L}, "https://github.com/stevenmx2/winlator-imagefs-v2/releases/download/proton11-zstd22-ff47022/proton-11.0-7-arm64ec.tar.zst",
+                    "ff47022057f540bacbf8ff5006b7bb9ae31c75c546c853ee71c651c6d03ab57d"),
             new PackageInfo("proton-10-arm64ec", "Proton 10 arm64ec (Legacy)", "proton-10-arm64ec.tar.zst",
                     new long[]{52428800L, 52428800L, 52428800L, 52428800L, 7195940L})
     );

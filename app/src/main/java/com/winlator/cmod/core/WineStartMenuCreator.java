@@ -63,10 +63,14 @@ public abstract class WineStartMenuCreator {
         try {
             File startMenuDir = container.getStartMenuDir();
             File containerStartMenuFile = new File(container.getRootDir(), ".startmenu");
-            removeOldMenu(containerStartMenuFile, startMenuDir);
-
             JSONArray data = new JSONArray(FileUtils.readString(context, "wine_startmenu.json"));
-            FileUtils.writeString(containerStartMenuFile, data.toString());
+            String serialized = data.toString();
+            if (containerStartMenuFile.isFile() && startMenuDir.isDirectory()) {
+                String existing = FileUtils.readString(containerStartMenuFile);
+                if (serialized.equals(existing)) return;
+            }
+            removeOldMenu(containerStartMenuFile, startMenuDir);
+            FileUtils.writeString(containerStartMenuFile, serialized);
             for (int i = 0; i < data.length(); i++) createMenuEntry(data.getJSONObject(i), startMenuDir);
         }
         catch (JSONException e) {}

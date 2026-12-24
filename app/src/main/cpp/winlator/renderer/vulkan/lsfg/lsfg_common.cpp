@@ -322,9 +322,21 @@ void LsfgResources::PrepareDummies(VkCommandBuffer cmdbuf) {
     dummies_ready = true;
 }
 
+void LsfgBarriers::Append(const VkImageMemoryBarrier& barrier) {
+    if (overflow_barriers.empty() && inline_count < LSFG_BARRIER_CAPACITY) {
+        inline_barriers[inline_count++] = barrier;
+        return;
+    }
+    if (overflow_barriers.empty() && inline_count > 0) {
+        overflow_barriers.assign(inline_barriers.begin(), inline_barriers.begin() + inline_count);
+        inline_count = 0;
+    }
+    overflow_barriers.push_back(barrier);
+}
+
 LsfgBarriers& LsfgBarriers::Push(LsfgImage& image, VkAccessFlags src_access,
                                  VkAccessFlags dst_access) {
-    barriers.push_back(MakeBarrier(image, src_access, dst_access));
+    Append(MakeBarrier(image, src_access, dst_access));
     image.SetLayout(VK_IMAGE_LAYOUT_GENERAL);
     return *this;
 }
@@ -358,16 +370,23 @@ LsfgBarriers& LsfgBarriers::DiscardToWrite(VkImage image) {
     barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     barrier.subresourceRange.levelCount = 1;
     barrier.subresourceRange.layerCount = 1;
-    barriers.push_back(barrier);
+    Append(barrier);
     return *this;
 }
 
 void LsfgBarriers::Build() {
-    if (barriers.empty()) return;
-    vkd.CmdPipelineBarrier(cmdbuf, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr,
-                         static_cast<uint32_t>(barriers.size()), barriers.data());
-    barriers.clear();
+    if (!overflow_barriers.empty()) {
+        vkd.CmdPipelineBarrier(cmdbuf, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr,
+                             static_cast<uint32_t>(overflow_barriers.size()),
+                             overflow_barriers.data());
+        overflow_barriers.clear();
+    } else if (inline_count > 0) {
+        vkd.CmdPipelineBarrier(cmdbuf, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr,
+                             inline_count, inline_barriers.data());
+        inline_count = 0;
+    }
 }
 
 LsfgDescriptorWriter& LsfgDescriptorWriter::PushImage(VkDescriptorType type, VkSampler sampler,
@@ -489,8 +508,13 @@ LsfgPass::LsfgPass(const Device& device_, const LsfgShaders& shaders, uint32_t s
     pipeline_ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
     pipeline_ci.stage = stage;
     pipeline_ci.layout = pipeline_layout;
-    if (vkd.CreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipeline_ci, nullptr, &pipeline) !=
-        VK_SUCCESS) {
+    VkResult res = vkd.CreateComputePipelines(device, device_.PipelineCache(), 1, &pipeline_ci,
+                                              nullptr, &pipeline);
+    if (res != VK_SUCCESS && device_.PipelineCache() != VK_NULL_HANDLE) {
+        res = vkd.CreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipeline_ci, nullptr,
+                                         &pipeline);
+    }
+    if (res != VK_SUCCESS) {
         pipeline = VK_NULL_HANDLE;
         Release();
     }

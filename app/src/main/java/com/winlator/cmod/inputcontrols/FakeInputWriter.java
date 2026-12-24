@@ -65,6 +65,8 @@ public class FakeInputWriter {
     private int prevTriggerL, prevTriggerR;
     private int prevHatX, prevHatY;
     private boolean hasChanges = false;
+    private long batchSec;
+    private long batchUsec;
 
     public FakeInputWriter(String fakeInputPath, int slot) {
         this.eventFile = new File(fakeInputPath, "event" + slot);
@@ -114,6 +116,12 @@ public class FakeInputWriter {
         isOpen = false;
     }
 
+    private void captureBatchTimestamp() {
+        long timeMs = System.currentTimeMillis();
+        batchSec = timeMs / 1000;
+        batchUsec = (timeMs % 1000) * 1000;
+    }
+
     /**
      * Reset all input state to neutral (all buttons released, axes zeroed).
      * This keeps the file open so games that cache the file descriptor can still
@@ -125,6 +133,7 @@ public class FakeInputWriter {
 
         buffer.clear();
         hasChanges = false;
+        captureBatchTimestamp();
 
         // Release all buttons
         for (int i = 0; i < BUTTON_MAP.length; i++) {
@@ -199,9 +208,8 @@ public class FakeInputWriter {
     private void writeEvent(short type, short code, int value) {
         if (buffer.remaining() < EVENT_SIZE)
             return;
-        long timeMs = System.currentTimeMillis();
-        buffer.putLong(timeMs / 1000);
-        buffer.putLong((timeMs % 1000) * 1000);
+        buffer.putLong(batchSec);
+        buffer.putLong(batchUsec);
         buffer.putShort(type);
         buffer.putShort(code);
         buffer.putInt(value);
@@ -231,6 +239,7 @@ public class FakeInputWriter {
 
         buffer.clear();
         hasChanges = false;
+        captureBatchTimestamp();
 
         // Buttons
         for (int i = 0; i < 10; i++) {

@@ -76,10 +76,16 @@ object GameDetailComposeHost {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent { WinZTheme {
                 val revision = com.winlator.cmod.steam.SteamGames.version
+                val artRevision by com.winlator.cmod.steam.SteamLibrary.artworkChanges.collectAsState()
+                val resolvedArtwork = remember(context, id, artRevision, artwork) {
+                    com.winlator.cmod.steam.SteamLibrary.artworkPath(context, id, "banner")
+                        ?: com.winlator.cmod.steam.SteamLibrary.artworkPath(context, id, "cover")
+                        ?: artwork
+                }
                 val shortcut by produceState<Shortcut?>(null, id, revision) {
                     value = withContext(Dispatchers.IO) { com.winlator.cmod.steam.SteamGames.shortcut(context, id) }
                 }
-                GameDetailScreen(title, "Steam", artwork, null, context.getSharedPreferences("steam-settings", 0).getBoolean("favorite-$id", false), shortcut, callbacks, id)
+                GameDetailScreen(title, "Steam", resolvedArtwork, null, context.getSharedPreferences("steam-settings", 0).getBoolean("favorite-$id", false), shortcut, callbacks, id)
             } }
         }
     @JvmStatic

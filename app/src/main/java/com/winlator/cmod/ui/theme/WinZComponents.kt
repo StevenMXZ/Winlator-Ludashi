@@ -23,9 +23,23 @@ import androidx.compose.foundation.verticalScroll
 @Composable fun destructiveColor(): Color = MaterialTheme.colorScheme.error
 @Composable fun hairlineColor(): Color = MaterialTheme.colorScheme.outlineVariant
 @Composable fun dividerColor(): Color = hairlineColor().copy(alpha = 0.55f)
-@Composable fun sidebarCardFillColor(): Color = MaterialTheme.colorScheme.surfaceVariant
-@Composable fun sidebarRailHighlightColor(): Color = MaterialTheme.colorScheme.primaryContainer
-@Composable fun accentSwitchColors() = SwitchDefaults.colors()
+@Composable fun sidebarCardFillColor(): Color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f)
+@Composable fun sidebarRailHighlightColor(): Color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f)
+@Composable fun accentSwitchColors() = SwitchDefaults.colors(
+    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+    checkedTrackColor = controlAccentColor(),
+    checkedBorderColor = controlAccentColor()
+)
+@Composable fun accentSliderColors() = SliderDefaults.colors(
+    thumbColor = controlAccentColor(),
+    activeTrackColor = controlAccentColor(),
+    inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+)
+@Composable fun sidebarPanelColor(): Color =
+    if (WinlatorThemeManager.currentTheme() == WinlatorThemeType.AMOLED)
+        MaterialTheme.colorScheme.background
+    else
+        MaterialTheme.colorScheme.surface
 @Composable fun WinZOverlayTheme(content: @Composable () -> Unit) {
     com.winlator.cmod.ui.UiStrings.install(androidx.compose.ui.platform.LocalContext.current)
     val theme = WinlatorThemeManager.currentTheme()

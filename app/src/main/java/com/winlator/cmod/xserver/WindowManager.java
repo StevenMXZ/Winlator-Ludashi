@@ -76,6 +76,34 @@ public class WindowManager extends XResourceManager {
         return null;
     }
 
+    public android.graphics.Bitmap findWindowIcon(int pid, String exeName, PixmapManager pixmapManager) {
+        if (pixmapManager == null) return null;
+        if (pid > 0) {
+            for (int i = 0; i < windows.size(); i++) {
+                Window window = windows.valueAt(i);
+                if (window == null || window.getProcessId() != pid) continue;
+                android.graphics.Bitmap icon = pixmapManager.getWindowIcon(window);
+                if (icon != null) return icon;
+            }
+        }
+        if (exeName != null && !exeName.isEmpty()) {
+            String exeBase = exeName.toLowerCase(java.util.Locale.ROOT);
+            if (exeBase.endsWith(".exe")) exeBase = exeBase.substring(0, exeBase.length() - 4);
+            if (!exeBase.isEmpty()) {
+                for (int i = 0; i < windows.size(); i++) {
+                    Window window = windows.valueAt(i);
+                    if (window == null) continue;
+                    String className = window.getClassName().toLowerCase(java.util.Locale.ROOT);
+                    if (!className.isEmpty() && className.contains(exeBase)) {
+                        android.graphics.Bitmap icon = pixmapManager.getWindowIcon(window);
+                        if (icon != null) return icon;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
     public Window findWindowByProcessName(String exeName) {
         if (exeName == null) return null;
         String exeBase = exeName.toLowerCase().replace(".exe", "");

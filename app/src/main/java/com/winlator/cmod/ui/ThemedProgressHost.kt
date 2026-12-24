@@ -51,9 +51,10 @@ object ThemedProgressHost {
     private data class ProgressState(val percent: Int, val statusText: String)
 
     // Not cancelable by tapping outside (mirrors the old dialog's setCancelable(false)) — only
-    // the Cancel button, wired to onCancel, closes it early.
+    // the Cancel button, wired to onCancel, closes it early when a cancel handler is supplied.
     @JvmStatic
-    fun show(activity: AppCompatActivity, title: String, onCancel: Runnable): View {
+    @JvmOverloads
+    fun show(activity: AppCompatActivity, title: String, onCancel: Runnable? = null): View {
         val root = activity.findViewById<ViewGroup>(android.R.id.content)
         val state = mutableStateOf(ProgressState(0, activity.getString(R.string.ui_calculating)))
         lateinit var composeView: ComposeView
@@ -95,16 +96,18 @@ object ThemedProgressHost {
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Spacer(Modifier.height(18.dp))
-                            Row(Modifier.align(Alignment.End)) {
-                                OutlinedButton(
-                                    onClick = {
-                                        (composeView.parent as? ViewGroup)?.removeView(composeView)
-                                        onCancel.run()
-                                    },
-                                    colors = ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onSurface),
-                                    border = BorderStroke(1.dp, hairlineColor())
-                                ) { Text(stringResource(R.string.cancel)) }
+                            if (onCancel != null) {
+                                Spacer(Modifier.height(18.dp))
+                                Row(Modifier.align(Alignment.End)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            (composeView.parent as? ViewGroup)?.removeView(composeView)
+                                            onCancel.run()
+                                        },
+                                        colors = ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onSurface),
+                                        border = BorderStroke(1.dp, hairlineColor())
+                                    ) { Text(stringResource(R.string.cancel)) }
+                                }
                             }
                         }
                     }

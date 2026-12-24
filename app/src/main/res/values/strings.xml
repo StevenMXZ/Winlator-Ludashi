@@ -875,6 +875,11 @@ E.g. <b>META</b> for <i>META key</i>, \n
     <string name="fm_wcp_installed">Component installed: %1$s</string>
     <string name="fm_wcp_already_installed">Component already installed</string>
     <string name="fm_wcp_install_failed">Could not install component</string>
+    <string name="fm_install_driver">Install driver</string>
+    <string name="fm_installing_driver">Installing driver…</string>
+    <string name="fm_driver_installed">Driver installed: %1$s</string>
+    <string name="fm_driver_install_failed">Could not install driver</string>
+    <string name="fm_driver_detected">Driver: %1$s</string>
     <string name="ui_frame_pacing">Frame Pacing</string>
     <string name="ui_frame_pacing_summary">Vulkan pacer with 1-frame queue limit and unbuffered input (requires FPS limit)</string>
     <string name="ui_swipeable">Swipeable</string>

@@ -134,6 +134,11 @@ VkrLsfg* vkr_lsfg_create(VkDevice device, VkPhysicalDevice physical_device,
     return lsfg;
 }
 
+void vkr_lsfg_set_pipeline_cache(VkrLsfg* lsfg, VkPipelineCache cache) {
+    if (!lsfg) return;
+    lsfg->device.SetPipelineCache(cache);
+}
+
 void vkr_lsfg_destroy(VkrLsfg* lsfg) {
     delete lsfg;
 }

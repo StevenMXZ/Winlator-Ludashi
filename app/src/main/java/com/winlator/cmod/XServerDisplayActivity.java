@@ -603,6 +603,8 @@ public class XServerDisplayActivity extends AppCompatActivity {
             preloaderDialog.close();
             exit();
         });
+        preloaderDialog.setLaunchSummary(buildCompactLaunchSummary());
+        preloaderDialog.updateLaunchStage(getString(R.string.starting_up), 15);
         if (!removeLoadingBarWhenBootingGames) preloaderDialog.show(R.string.starting_up);
 
         inputControlsManager = new InputControlsManager(this);
@@ -1004,8 +1006,11 @@ public class XServerDisplayActivity extends AppCompatActivity {
         if (midiHandler != null)
             midiHandler.stop();
 
-        if (environment != null)
+        if (environment != null) {
+            GuestProgramLauncherComponent launcher = environment.getComponent(GuestProgramLauncherComponent.class);
+            if (launcher != null) launcher.stop();
             environment.stopEnvironmentComponents();
+        }
         if (winHandler != null)
             winHandler.stop();
         if (wineRequestHandler != null)
@@ -1015,22 +1020,39 @@ public class XServerDisplayActivity extends AppCompatActivity {
             ownsPrefixLease = false;
         }
 
-        Executors.newSingleThreadExecutor().execute(() -> {
-
+        new Thread(() -> {
             ProcessHelper.terminateAllWineProcesses();
 
-            long start = System.currentTimeMillis();
-            while (!ProcessHelper.listRunningWineProcesses().isEmpty()) {
-                long elapsed = System.currentTimeMillis() - start;
-                if (elapsed >= 1500) {
+            java.util.List<String> initialPids = ProcessHelper.listRunningWineProcesses();
+            java.util.ArrayList<Integer> remaining = new java.util.ArrayList<>(initialPids.size());
+            for (String pidStr : initialPids) {
+                try {
+                    remaining.add(Integer.parseInt(pidStr));
+                } catch (NumberFormatException ignored) {}
+            }
 
-                    for (String pid : ProcessHelper.listRunningWineProcesses()) {
-                        ProcessHelper.killProcess(Integer.parseInt(pid));
+            long start = System.currentTimeMillis();
+            while (!remaining.isEmpty()) {
+                java.util.Iterator<Integer> it = remaining.iterator();
+                while (it.hasNext()) {
+                    int pid = it.next();
+                    try {
+                        android.system.Os.kill(pid, 0);
+                    } catch (android.system.ErrnoException e) {
+                        if (e.errno == android.system.OsConstants.ESRCH) {
+                            it.remove();
+                        }
+                    }
+                }
+                if (remaining.isEmpty()) break;
+                if (System.currentTimeMillis() - start >= 1500) {
+                    for (int pid : remaining) {
+                        ProcessHelper.killProcess(pid);
                     }
                     break;
                 }
                 try {
-                    Thread.sleep(50);
+                    Thread.sleep(25);
                 } catch (InterruptedException ignored) {
                     break;
                 }
@@ -1047,7 +1069,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
             preloaderDialog.closeOnUiThread();
             runOnUiThread(this::finishGameActivity);
-        });
+        }, "GameExitShutdown").start();
     }
 
     private void finishGameActivity() {
@@ -1225,7 +1247,32 @@ public class XServerDisplayActivity extends AppCompatActivity {
             container.saveData();
     }
 
+    private String buildCompactLaunchSummary() {
+        java.util.ArrayList<String> parts = new java.util.ArrayList<>(4);
+        if (wineInfo != null && wineInfo.version != null && !wineInfo.version.isEmpty()) {
+            String runtime = ("proton".equalsIgnoreCase(wineInfo.type) ? "Proton " : "Wine ") + wineInfo.version;
+            parts.add(runtime);
+        }
+        String emulator = (wineInfo != null && wineInfo.isArm64EC()) ? "FEXCore" : "Box64";
+        parts.add(emulator);
+        if (graphicsDriver != null && !graphicsDriver.isEmpty()) {
+            String driverLabel = graphicsDriver;
+            if ("wrapper".equalsIgnoreCase(driverLabel) && graphicsDriverConfig != null) {
+                String v = graphicsDriverConfig.get("version");
+                if (v != null && !v.isEmpty()) driverLabel = v;
+            }
+            if (driverLabel.length() > 18) driverLabel = driverLabel.substring(0, 18);
+            parts.add(driverLabel);
+        }
+        if (dxwrapper != null && !dxwrapper.isEmpty()) {
+            String dx = dxwrapper.contains(";") ? dxwrapper.substring(0, dxwrapper.indexOf(';')) : dxwrapper;
+            if (!dx.isEmpty()) parts.add(dx.toUpperCase(java.util.Locale.ENGLISH));
+        }
+        return String.join("  ·  ", parts);
+    }
+
     private void setupXEnvironment() throws PackageManager.NameNotFoundException {
+        preloaderDialog.updateLaunchStage(getString(R.string.starting_up), 60);
 
         envVars.put("LC_ALL", lc_all);
         envVars.put("WINEPREFIX", imageFs.wineprefix);
@@ -1294,11 +1341,17 @@ public class XServerDisplayActivity extends AppCompatActivity {
             overrideEnvVars.clear();
         }
 
-        // Enable the tested offscreen check cache for Proton; keep per-game/container overrides.
-        if (wineInfo != null && "proton".equals(wineInfo.type)
-                && !envVars.has("WINE_OFFSCREEN_CHECK_MS")) {
+        // Enable the offscreen check cache for all runtimes unless overridden by user/container.
+        if (!envVars.has("WINE_OFFSCREEN_CHECK_MS")) {
             envVars.put("WINE_OFFSCREEN_CHECK_MS", "100");
         }
+        // Keep shader caches on fast internal storage rather than Android FUSE (/storage/emulated).
+        File internalShaderCacheDir = new File(imageFs.getRootDir(), ImageFs.CACHE_PATH);
+        if (!internalShaderCacheDir.isDirectory()) internalShaderCacheDir.mkdirs();
+        String shaderCachePath = internalShaderCacheDir.getAbsolutePath();
+        if (!envVars.has("DXVK_STATE_CACHE_PATH")) envVars.put("DXVK_STATE_CACHE_PATH", shaderCachePath);
+        if (!envVars.has("VKD3D_SHADER_CACHE_PATH")) envVars.put("VKD3D_SHADER_CACHE_PATH", shaderCachePath);
+        if (!envVars.has("MESA_SHADER_CACHE_DIR")) envVars.put("MESA_SHADER_CACHE_DIR", shaderCachePath);
 
         environment = new XEnvironment(this, imageFs);
         environment.addComponent(
@@ -1355,6 +1408,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
         }
 
         if (exiting.get()) return;
+        preloaderDialog.updateLaunchStage(getString(R.string.starting_up), 85);
         environment.startEnvironmentComponents();
 
         winHandler.start();
@@ -3791,6 +3845,18 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
     public XServerRendererView getXServerView() {
         return xServerView;
+    }
+
+    public android.graphics.Bitmap getProcessWindowIcon(int pid, String processName) {
+        if (xServerView instanceof com.winlator.cmod.widget.NativeX11View) {
+            return ((com.winlator.cmod.widget.NativeX11View) xServerView).getWindowIcon(pid, processName);
+        }
+        if (xServer != null) {
+            try (com.winlator.cmod.xserver.XLock xlock = xServer.lock(XServer.Lockable.WINDOW_MANAGER, XServer.Lockable.PIXMAP_MANAGER, XServer.Lockable.DRAWABLE_MANAGER)) {
+                return xServer.windowManager.findWindowIcon(pid, processName, xServer.pixmapManager);
+            }
+        }
+        return null;
     }
 
     public Container getContainer() {

@@ -31,11 +31,17 @@ object SteamLibrary {
         if (invalidationQueued.compareAndSet(false, true)) main.postDelayed(invalidateArtwork, 150)
     }
     @JvmStatic fun shortcutAppId(shortcut: com.winlator.cmod.container.Shortcut): Int? = shortcut.getExtra("steamAppId").toIntOrNull()
-    private val images = ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS, LinkedBlockingQueue())
+    private val images = ThreadPoolExecutor(4, 4, 0L, TimeUnit.MILLISECONDS, LinkedBlockingQueue())
     private val requested = ConcurrentHashMap<String, FutureTask<Unit>>()
     private val artworkFailures = android.util.LruCache<String, Long>(256)
     private var artworkSnapshot = ""
     private var artworkByApp = emptyMap<Int, JSONObject>()
+    private val parsedLock = Any()
+    private var parsedOwnedJson: String? = null
+    private var parsedOwnedApps: List<JSONObject> = emptyList()
+    private var installedCacheDir: String? = null
+    private var installedCacheVersion = -1
+    private var installedCache: Map<Int, JSONObject> = emptyMap()
 
     @Synchronized private fun ownedArtwork(id: Int): JSONObject? {
         val library = SteamSession.library
@@ -73,18 +79,43 @@ object SteamLibrary {
         val apps = runCatching { JSONObject(json).optJSONArray("owned_apps") }.getOrNull() ?: return emptySequence()
         return (0 until apps.length()).asSequence().mapNotNull { apps.optJSONObject(it)?.takeIf { app -> app.optInt("id") > 0 } }
     }
-    fun items(context: Context, json: String, filterType: String = "game", mainLibraryOnly: Boolean = false, includeDemos: Boolean = false): List<LibraryItem> {
-        val owned = ownedApps(json).toList()
-        val records = File(context.filesDir, "steam-library").listFiles().orEmpty().filter {
+    private fun cachedOwnedApps(json: String): List<JSONObject> {
+        synchronized(parsedLock) {
+            if (parsedOwnedJson == json) return parsedOwnedApps
+        }
+        val parsed = ownedApps(json).toList()
+        synchronized(parsedLock) {
+            parsedOwnedJson = json
+            parsedOwnedApps = parsed
+        }
+        return parsed
+    }
+    private fun cachedInstalled(context: Context): Map<Int, JSONObject> {
+        val dir = File(context.filesDir, "steam-library")
+        val version = SteamGames.version
+        synchronized(parsedLock) {
+            if (installedCacheDir == dir.path && installedCacheVersion == version) return installedCache
+        }
+        val records = dir.listFiles().orEmpty().filter {
             it.isFile && it.extension == "json" && it.nameWithoutExtension.toIntOrNull() != null
         }
-        val installed = records.associate { file ->
+        val parsed = records.associate { file ->
             val id = file.nameWithoutExtension.toInt()
             val common = runCatching { JSONObject(file.readText()).optJSONObject("common") }.getOrNull()
             id to JSONObject().put("id", id)
                 .put("type", common?.optString("type").orEmpty())
                 .put("name", common?.optString("name").orEmpty().ifBlank { "Steam game" })
         }
+        synchronized(parsedLock) {
+            installedCacheDir = dir.path
+            installedCacheVersion = version
+            installedCache = parsed
+        }
+        return parsed
+    }
+    fun items(context: Context, json: String, filterType: String = "game", mainLibraryOnly: Boolean = false, includeDemos: Boolean = false): List<LibraryItem> {
+        val owned = cachedOwnedApps(json)
+        val installed = cachedInstalled(context)
         val artworkNames = File(context.cacheDir, "steam-art").list()?.toSet().orEmpty()
         val preferences = context.getSharedPreferences("steam-settings", 0)
         return (owned + installed.values).distinctBy { it.optInt("id") }.mapNotNull { app ->

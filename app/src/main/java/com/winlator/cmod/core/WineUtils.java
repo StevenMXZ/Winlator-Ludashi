@@ -24,12 +24,12 @@ import java.util.regex.Pattern;
 
 public abstract class WineUtils {
     public static void createDosdevicesSymlinks(Container container) {
-        String dosdevicesPath = (new File(container.getRootDir(), ".wine/dosdevices")).getPath();
-        File[] files = (new File(dosdevicesPath)).listFiles();
-        if (files != null) for (File file : files) if (file.getName().matches("[a-z]:")) file.delete();
+        File dosdevicesDir = new File(container.getRootDir(), ".wine/dosdevices");
+        String dosdevicesPath = dosdevicesDir.getPath();
 
-        FileUtils.symlink("../drive_c", dosdevicesPath+"/c:");
-        FileUtils.symlink(container.getRootDir().getPath() + "/../..", dosdevicesPath+"/z:");
+        java.util.LinkedHashMap<String, String> desired = new java.util.LinkedHashMap<>();
+        desired.put("c:", "../drive_c");
+        desired.put("z:", container.getRootDir().getPath() + "/../..");
 
         for (String[] drive : container.drivesIterator()) {
             File linkTarget = new File(drive[1]);
@@ -38,7 +38,30 @@ public abstract class WineUtils {
                 linkTarget.mkdirs();
                 FileUtils.chmod(linkTarget, 0771);
             }
-            FileUtils.symlink(path, dosdevicesPath+"/"+drive[0].toLowerCase(Locale.ENGLISH)+":");
+            desired.put(drive[0].toLowerCase(Locale.ENGLISH) + ":", path);
+        }
+
+        File[] files = dosdevicesDir.listFiles();
+        if (files != null) {
+            for (File file : files) {
+                String name = file.getName();
+                if (!name.matches("[a-z]:")) continue;
+                String wantedTarget = desired.get(name);
+                if (wantedTarget != null) {
+                    try {
+                        String currentTarget = android.system.Os.readlink(file.getPath());
+                        if (wantedTarget.equals(currentTarget)) {
+                            desired.remove(name);
+                            continue;
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                file.delete();
+            }
+        }
+
+        for (java.util.Map.Entry<String, String> entry : desired.entrySet()) {
+            FileUtils.symlink(entry.getValue(), dosdevicesPath + "/" + entry.getKey());
         }
     }
 

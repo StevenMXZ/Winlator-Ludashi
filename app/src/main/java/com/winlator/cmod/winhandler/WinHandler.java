@@ -326,22 +326,27 @@ public class WinHandler {
         sendExecutor = Executors.newSingleThreadExecutor();
         sendExecutor.execute(() -> {
             while (running) {
+                Runnable action = null;
                 synchronized (actions) {
-                    while (initReceived && !actions.isEmpty()) {
-                        Runnable action = actions.poll();
-                        if (action != null) {
-                            try {
-                                action.run();
-                            } catch (RuntimeException e) {
-                                Log.e("WinHandler", "Send action failed", e);
-                            }
+                    while (running && (!initReceived || actions.isEmpty())) {
+                        try {
+                            actions.wait();
+                        } catch (InterruptedException e) {
+                            if (!running)
+                                return;
                         }
                     }
+                    if (!running)
+                        break;
+                    if (initReceived) {
+                        action = actions.poll();
+                    }
+                }
+                if (action != null) {
                     try {
-                        actions.wait();
-                    } catch (InterruptedException e) {
-                        if (!running)
-                            break;
+                        action.run();
+                    } catch (RuntimeException e) {
+                        Log.e("WinHandler", "Send action failed", e);
                     }
                 }
             }
@@ -612,12 +617,9 @@ public void setVibrationEnabledForSlot(int slot, boolean enabled) {
 
     public void start() {
         try {
-            localhost = InetAddress.getLocalHost();
-        } catch (UnknownHostException e) {
-            try {
-                localhost = InetAddress.getByName("127.0.0.1");
-            } catch (UnknownHostException ex) {
-            }
+            localhost = InetAddress.getByAddress(new byte[]{127, 0, 0, 1});
+        } catch (UnknownHostException ignored) {
+            localhost = InetAddress.getLoopbackAddress();
         }
 
         running = true;

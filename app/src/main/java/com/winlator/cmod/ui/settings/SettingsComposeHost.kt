@@ -327,11 +327,6 @@ private fun SettingsScreen(
                         com.winlator.cmod.ui.theme.MenuImmersivePrefs.setEnabled(context, enabled)
                         callbacks.onBooleanChanged(com.winlator.cmod.ui.theme.MenuImmersivePrefs.PREF_KEY, enabled)
                     }
-                    GroupDivider()
-                    ToggleRow(
-                        title = stringResource(R.string.remove_loading_bar_when_booting_games),
-                        checked = model.removeLoadingBar
-                    ) { callbacks.onBooleanChanged("remove_loading_bar_when_booting_games", it) }
                 }
             }
 
@@ -460,6 +455,8 @@ private fun SettingsScreen(
                     ToggleRow(stringResource(R.string.pause_resume_wine), model.pauseWine) { callbacks.onBooleanChanged("pause_resume_wine", it) }
                     GroupDivider()
                     ToggleRow(stringResource(R.string.high_refresh_rate), model.highRefreshRate) { callbacks.onBooleanChanged("high_refresh_rate_mode", it) }
+                    GroupDivider()
+                    ToggleRow(stringResource(R.string.remove_loading_bar_when_booting_games), model.removeLoadingBar) { callbacks.onBooleanChanged("remove_loading_bar_when_booting_games", it) }
                 }
             }
             item("contents-url") { EditableValueCard(uiStr(R.string.ui_downloadable_contents_url), model.contentsUrl, callbacks::onContentsUrlChanged) }

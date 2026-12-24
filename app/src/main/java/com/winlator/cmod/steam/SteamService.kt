@@ -221,9 +221,21 @@ object SteamSession {
                             library = current.put("owned_apps", fresh).toString()
                         }
                     }
-                } finally { polling.set(false) }
+                } finally {
+                    polling.set(false)
+                    if (!closing && !gameActive && app?.let { SteamSettings.enabled(it) } != false) {
+                        val nextDelay = when {
+                            signedIn && licensesReceived && libraryLoading && libraryError.isEmpty() -> 50L
+                            signedIn && !licensesReceived && libraryLoading && libraryError.isEmpty() -> 250L
+                            else -> 3000L
+                        }
+                        main.removeCallbacks(this)
+                        main.postDelayed(this, nextDelay)
+                    }
+                }
+            } else {
+                main.postDelayed(this, 3000)
             }
-            main.postDelayed(this, 3000)
         }
     }
     private fun returnedIds(text: String, key: String): Set<Int> {
@@ -250,6 +262,7 @@ object SteamSession {
         if (!restoreSaved) recoveryBlocked = false
         val saved = if (restoreSaved) SteamCredentials.load(context) else null
         savedAccount = saved != null; restoring = savedAccount
+        saved?.optLong("id", 0L)?.takeIf { it > 0L }?.let { showCachedLibrary(context, it) }
         restoreStage = "Closing previous Steam connection"
         if (restoring && (restoreDeadline == 0L || recoveryBlocked)) startRestoreDeadline()
         val previous = session

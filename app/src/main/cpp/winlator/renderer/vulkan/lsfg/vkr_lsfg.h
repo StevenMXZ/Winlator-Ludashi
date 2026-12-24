@@ -16,6 +16,7 @@ typedef struct VkrLsfg VkrLsfg;
 
 VkrLsfg* vkr_lsfg_create(VkDevice device, VkPhysicalDevice physical_device,
                          const char* cache_path, bool allow_fp16);
+void vkr_lsfg_set_pipeline_cache(VkrLsfg* lsfg, VkPipelineCache cache);
 void vkr_lsfg_destroy(VkrLsfg* lsfg);
 
 void vkr_lsfg_configure(VkrLsfg* lsfg, uint32_t multiplier, uint32_t target_rate,

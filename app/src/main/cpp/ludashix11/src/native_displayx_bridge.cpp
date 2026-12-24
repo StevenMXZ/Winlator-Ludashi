@@ -27,9 +27,8 @@ struct Peer {
     void Complete(u8 id, u32 index, u64 present, u32 mode) {
         if (present == UINT64_MAX && mode != 2)
             return;
-        const auto packet = displayx_wire::completion({{id, present, index}});
         std::lock_guard lock(output);
-        if (connected && !displayx_wire::sendPacket(fd, packet)) Stop();
+        if (connected && !displayx_wire::sendSingleCompletion(fd, id, present, index)) Stop();
     }
 };
 } // namespace

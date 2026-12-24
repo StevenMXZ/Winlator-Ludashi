@@ -55,6 +55,14 @@ template<class T> inline void append(std::vector<uint8_t>& packet, const T& valu
 struct Completion { uint8_t id; uint64_t present; uint32_t index; };
 // One SEQPACKET message can carry several independent swapchain groups.
 inline std::vector<uint8_t> completion(const std::vector<Completion>& values) {
+    if (values.size() == 1) {
+        std::vector<uint8_t> packet;
+        packet.reserve(25);
+        append(packet, uint32_t(Complete)); append(packet, uint32_t(1));
+        append(packet, values[0].id); append(packet, values[0].present);
+        append(packet, uint32_t(1)); append(packet, values[0].index);
+        return packet;
+    }
     std::map<uint8_t, std::vector<Completion>> groups;
     for (const auto& v : values) groups[v.id].push_back(v);
     std::vector<uint8_t> packet;
@@ -68,6 +76,21 @@ inline std::vector<uint8_t> completion(const std::vector<Completion>& values) {
         for (const auto& v : group) append(packet, v.index);
     }
     return packet;
+}
+inline bool sendSingleCompletion(int fd, uint8_t id, uint64_t present, uint32_t index) {
+    std::array<uint8_t, 25> bytes{};
+    const uint32_t op = Complete;
+    const uint32_t count = 1;
+    memcpy(bytes.data(), &op, sizeof(op));
+    memcpy(bytes.data() + 4, &count, sizeof(count));
+    bytes[8] = id;
+    memcpy(bytes.data() + 9, &present, sizeof(present));
+    memcpy(bytes.data() + 17, &count, sizeof(count));
+    memcpy(bytes.data() + 21, &index, sizeof(index));
+    ssize_t sent;
+    do { sent = send(fd, bytes.data(), bytes.size(), MSG_NOSIGNAL | MSG_DONTWAIT); }
+    while (sent < 0 && errno == EINTR);
+    return sent == ssize_t(bytes.size());
 }
 inline bool sendPacket(int fd, const std::vector<uint8_t>& packet) {
     ssize_t sent;

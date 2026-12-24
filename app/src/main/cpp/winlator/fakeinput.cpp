@@ -37,14 +37,25 @@
 
 static std::mutex controller_mutex;
 static std::atomic<size_t> controller_count{0};
+static constexpr int CONTROLLER_BITSET_MAX_FD = 4096;
+static std::atomic<uint64_t> controller_fd_bits[CONTROLLER_BITSET_MAX_FD / 64];
+static std::atomic<size_t> controller_high_count{0};
 static std::unordered_map<int, std::shared_ptr<const std::string>> controller_map;
+static inline bool controller_maybe_tracked(int fd) {
+    if (fd < 0 || !controller_count.load(std::memory_order_acquire)) return false;
+    if (fd < CONTROLLER_BITSET_MAX_FD) {
+        return (controller_fd_bits[fd >> 6].load(std::memory_order_acquire) & (1ULL << (fd & 63))) != 0;
+    }
+    return controller_high_count.load(std::memory_order_acquire) != 0;
+}
 static std::shared_ptr<const std::string> controller_event(int fd) {
+    if (!controller_maybe_tracked(fd)) return nullptr;
     std::lock_guard<std::mutex> lock(controller_mutex);
     auto it = controller_map.find(fd);
     return it == controller_map.end() ? nullptr : it->second;
 }
 static bool controller_tracked(int fd) {
-    if (!controller_count.load(std::memory_order_relaxed)) return false;
+    if (!controller_maybe_tracked(fd)) return false;
     std::lock_guard<std::mutex> lock(controller_mutex);
     return controller_map.find(fd) != controller_map.end();
 }
@@ -52,8 +63,15 @@ static void controller_add(int fd, const char* name) {
     if (fd < 0) return;
     auto event = std::make_shared<const std::string>(name);
     std::lock_guard<std::mutex> lock(controller_mutex);
-    controller_map[fd] = std::move(event);
-    controller_count.store(controller_map.size(), std::memory_order_relaxed);
+    auto [it, inserted] = controller_map.insert_or_assign(fd, std::move(event));
+    if (inserted) {
+        if (fd < CONTROLLER_BITSET_MAX_FD) {
+            controller_fd_bits[fd >> 6].fetch_or(1ULL << (fd & 63), std::memory_order_release);
+        } else {
+            controller_high_count.fetch_add(1, std::memory_order_release);
+        }
+    }
+    controller_count.store(controller_map.size(), std::memory_order_release);
 }
 static const char *hook_dir = nullptr;
 static bool vibration_enabled = true;
@@ -521,10 +539,16 @@ EXPORT int ioctl(int fd, int op, ...) {
 
 EXPORT int close(int fd) {
     if (!my_close) *(void **)&my_close = dlsym(RTLD_NEXT, "close");
-    {
+    if (controller_maybe_tracked(fd)) {
         std::lock_guard<std::mutex> lock(controller_mutex);
-        controller_map.erase(fd);
-        controller_count.store(controller_map.size(), std::memory_order_relaxed);
+        if (controller_map.erase(fd) > 0) {
+            if (fd < CONTROLLER_BITSET_MAX_FD) {
+                controller_fd_bits[fd >> 6].fetch_and(~(1ULL << (fd & 63)), std::memory_order_release);
+            } else {
+                controller_high_count.fetch_sub(1, std::memory_order_release);
+            }
+            controller_count.store(controller_map.size(), std::memory_order_release);
+        }
     }
     return my_close(fd);
 }
@@ -543,7 +567,9 @@ EXPORT int poll(struct pollfd* fds, nfds_t count, int timeout) {
             return real_poll(fds,count,timeout);
     }
     bool fake = false;
-    for (nfds_t i = 0; i < count; ++i) if (controller_tracked(fds[i].fd)) { fake = true; break; }
+    for (nfds_t i = 0; i < count; ++i) {
+        if (controller_tracked(fds[i].fd)) { fake = true; break; }
+    }
     if (!fake) return real_poll(fds, count, timeout);
     timespec wait{timeout / 1000, (timeout % 1000) * 1000000L};
     return FakeInputWait::poll(fds, count, timeout < 0 ? nullptr : &wait, nullptr, controller_tracked);
@@ -558,7 +584,9 @@ EXPORT int ppoll(struct pollfd* fds, nfds_t count, const timespec* timeout, cons
             return real_ppoll(fds,count,timeout,mask);
     }
     bool fake = false;
-    for (nfds_t i = 0; i < count; ++i) if (controller_tracked(fds[i].fd)) { fake = true; break; }
+    for (nfds_t i = 0; i < count; ++i) {
+        if (controller_tracked(fds[i].fd)) { fake = true; break; }
+    }
     if (!fake) return real_ppoll(fds, count, timeout, mask);
     return FakeInputWait::poll(fds, count, timeout, mask, controller_tracked);
 }

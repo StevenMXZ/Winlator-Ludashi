@@ -7,39 +7,51 @@ import android.widget.FrameLayout
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import com.winlator.cmod.R
 import com.winlator.cmod.XServerDisplayActivity
 import com.winlator.cmod.ui.theme.*
 import com.winlator.cmod.widget.SeekBar as LegacySlider
+import kotlin.math.roundToInt
 
 // WinLite's unified rail/panel presentation, adapted to Ludashi's existing rendering,
 // HUD and input bindings. The native binding tree stays attached but hidden, so backend
@@ -148,6 +160,7 @@ class ModernSidebarController internal constructor(internal val activity: XServe
 object ModernSidebarHost {
     @JvmStatic fun attach(activity: XServerDisplayActivity): ModernSidebarController? {
         val root = activity.findViewById<ViewGroup>(R.id.IngameSidebarRoot) ?: return null
+        activity.findViewById<View>(R.id.SidebarScrollView)?.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         val controller = ModernSidebarController(activity, root)
         // Hide the complete old presentation, rather than toggling individual descendants.
         // All its IDs/listeners remain available to the Activity and binding helpers.
@@ -170,44 +183,217 @@ private val sections = listOf(
     Section(R.id.LLSubTaskManager, R.drawable.ic_sidebar_task_manager, R.string.ui_task_manager)
 )
 
+private data class RailMetrics(val cell: Dp, val gap: Dp, val pad: Dp)
+
+private fun railMetrics(maxHeight: Dp, cells: Int, bounded: Boolean): RailMetrics {
+    val gapWeight = (cells - 2).coerceAtLeast(0) + 2.8f
+    fun totalHeight(cell: Float, gap: Float, pad: Float): Float =
+        pad * 2f + cells * cell + gapWeight * gap + 1f
+
+    if (!bounded) return RailMetrics(44.dp, 8.dp, 12.dp)
+    val avail = (maxHeight.value - 0.5f).coerceAtLeast(60f)
+    if (avail >= totalHeight(44f, 8f, 12f)) return RailMetrics(44.dp, 8.dp, 12.dp)
+
+    val gap = (8f - (totalHeight(44f, 8f, 12f) - avail) / gapWeight).coerceIn(4f, 8f)
+    if (avail >= totalHeight(44f, gap, 12f)) return RailMetrics(44.dp, gap.dp, 12.dp)
+
+    val pad = (12f - (totalHeight(44f, 4f, 12f) - avail) / 2f).coerceIn(6f, 12f)
+    if (avail >= totalHeight(44f, 4f, pad)) return RailMetrics(44.dp, 4.dp, pad.dp)
+
+    val cell = (44f - (totalHeight(44f, 4f, 6f) - avail) / cells.coerceAtLeast(1).toFloat()).coerceIn(34f, 44f)
+    if (avail >= totalHeight(cell, 4f, 6f)) return RailMetrics(cell.dp, 4.dp, 6.dp)
+
+    val minTotal = (totalHeight(34f, 4f, 6f) - 1f).coerceAtLeast(1f)
+    val scale = ((avail - 1f) / minTotal).coerceIn(0.45f, 1f)
+    return RailMetrics((34f * scale).dp, (4f * scale).dp, (6f * scale).dp)
+}
+
 @Composable
 private fun Sidebar(state: ModernSidebarController) {
-    Surface(Modifier.fillMaxSize().padding(start = 6.dp, top = 10.dp, end = 10.dp, bottom = 10.dp).pointerInput(Unit) { },
-        shape = WinZShapes.ExtraLarge, color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, hairlineColor()), shadowElevation = 8.dp) {
-        Row(Modifier.fillMaxSize()) {
-            // Two independent tap buttons are always reachable; on short screens the rail scrolls.
-            BoxWithConstraints(Modifier.width(58.dp).fillMaxHeight()) {
-            val cellSize = minOf(44.dp, (maxHeight - 45.dp) / 7).coerceAtLeast(36.dp)
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 5.dp, vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                sections.forEach { section ->
-                    RailButton(state.selected == section.id, { state.select(section.id) }, cellSize) {
-                        Icon(painterResource(section.icon), stringResource(section.label), Modifier.size(23.dp))
+    val scheme = MaterialTheme.colorScheme
+    val boostedScheme = remember(scheme) {
+        scheme.copy(onSurfaceVariant = lerp(scheme.onSurfaceVariant, scheme.onSurface, 0.35f))
+    }
+    val haptic = LocalHapticFeedback.current
+    val showSteamFriends = remember(state.activity) {
+        com.winlator.cmod.steam.SteamSocial.enabled(state.activity)
+    }
+    val navIds = remember(showSteamFriends) {
+        if (showSteamFriends) sections.map { it.id } + listOf(-310) else sections.map { it.id }
+    }
+    val activeIdx = navIds.indexOf(state.selected).coerceAtLeast(0)
+    val theme = WinlatorThemeManager.currentTheme()
+    val backdropOpacity = when (theme) {
+        WinlatorThemeType.BLACK -> 0.76f
+        WinlatorThemeType.AMOLED -> 0.84f
+        WinlatorThemeType.CUSTOM -> (WinlatorThemeManager.customAppearance().dialogOpacity / 100f).coerceIn(0.68f, 0.96f)
+        else -> 0.80f
+    }
+
+    MaterialTheme(colorScheme = boostedScheme) {
+        CompositionLocalProvider(LocalContentColor provides boostedScheme.onSurface) {
+            val cardShape = MaterialTheme.shapes.extraLarge
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(start = 6.dp, top = 10.dp, end = 10.dp, bottom = 10.dp)
+                    .shadow(8.dp, cardShape, clip = false)
+                    .clip(cardShape)
+                    .pointerInput(Unit) {}
+                    .background(sidebarPanelColor().copy(alpha = backdropOpacity))
+                    .border(BorderStroke(1.dp, hairlineColor()), cardShape)
+            ) {
+                Row(Modifier.fillMaxSize()) {
+                    BoxWithConstraints(
+                        Modifier
+                            .width(56.dp)
+                            .fillMaxHeight()
+                            .background(boostedScheme.surface.copy(alpha = 0.40f))
+                    ) {
+                        val metrics = railMetrics(maxHeight, navIds.size + 2, constraints.hasBoundedHeight)
+                        val cellShape = RoundedCornerShape((metrics.cell.value * (14f / 48f)).coerceAtLeast(8f).dp)
+                        val iconSize = (metrics.cell.value * 0.5f).coerceIn(18f, 24f).dp
+                        val pillOffset by animateDpAsState(
+                            targetValue = (metrics.cell + metrics.gap) * activeIdx,
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.82f),
+                            label = "railPillOffset"
+                        )
+
+                        Column(
+                            Modifier
+                                .fillMaxSize()
+                                .padding(vertical = metrics.pad),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                                Box(
+                                    Modifier
+                                        .offset(y = pillOffset)
+                                        .size(metrics.cell)
+                                        .clip(cellShape)
+                                        .background(sidebarRailHighlightColor())
+                                )
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(metrics.gap)
+                                ) {
+                                    sections.forEach { section ->
+                                        val isSelected = state.selected == section.id
+                                        RailButton(
+                                            selected = isSelected,
+                                            cellSize = metrics.cell,
+                                            cellShape = cellShape,
+                                            click = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                state.select(section.id)
+                                            }
+                                        ) {
+                                            Icon(painterResource(section.icon), stringResource(section.label), Modifier.size(iconSize))
+                                        }
+                                    }
+                                    if (showSteamFriends) {
+                                        val isSelected = state.selected == -310
+                                        RailButton(
+                                            selected = isSelected,
+                                            cellSize = metrics.cell,
+                                            cellShape = cellShape,
+                                            click = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                state.select(-310)
+                                            }
+                                        ) {
+                                            Icon(Icons.Outlined.People, stringResource(R.string.steam_friends), Modifier.size(iconSize))
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.weight(1f, fill = true))
+                            HorizontalDivider(
+                                Modifier
+                                    .width(metrics.cell)
+                                    .padding(vertical = metrics.gap * 1.4f),
+                                thickness = 1.dp,
+                                color = dividerColor()
+                            )
+
+                            val pauseFill by animateColorAsState(
+                                if (state.paused) controlAccentColor().copy(alpha = 0.22f) else sidebarCardFillColor(),
+                                WinZMotion.standard(150),
+                                label = "railPauseFill"
+                            )
+                            val pauseBorder by animateColorAsState(
+                                if (state.paused) controlAccentColor() else hairlineColor(),
+                                WinZMotion.standard(150),
+                                label = "railPauseBorder"
+                            )
+                            val pauseTint by animateColorAsState(
+                                if (state.paused) controlAccentColor() else boostedScheme.onSurface,
+                                WinZMotion.standard(130),
+                                label = "railPauseTint"
+                            )
+
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(metrics.gap)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(metrics.cell)
+                                        .clip(cellShape)
+                                        .background(pauseFill)
+                                        .border(BorderStroke(1.dp, pauseBorder), cellShape)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            state.pause()
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (state.paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
+                                        contentDescription = stringResource(if (state.paused) R.string.ui_resume else R.string.ui_pause),
+                                        modifier = Modifier.size(iconSize),
+                                        tint = pauseTint
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(metrics.cell)
+                                        .clip(cellShape)
+                                        .background(destructiveColor().copy(alpha = 0.14f))
+                                        .border(BorderStroke(1.dp, destructiveColor().copy(alpha = 0.35f)), cellShape)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            state.exit()
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.PowerSettingsNew,
+                                        contentDescription = stringResource(R.string.ui_exit),
+                                        modifier = Modifier.size(iconSize),
+                                        tint = destructiveColor()
+                                    )
+                                }
+                            }
+                        }
                     }
-                }
-                if (com.winlator.cmod.steam.SteamSocial.enabled(state.activity)) RailButton(state.selected == -310, { state.select(-310) }, cellSize) {
-                    Icon(Icons.Outlined.People, stringResource(R.string.steam_friends))
-                }
-                HorizontalDivider(Modifier.padding(vertical = 4.dp), color = dividerColor())
-                RailButton(false, state::pause, cellSize) {
-                    Icon(if (state.paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause, stringResource(if (state.paused) R.string.ui_resume else R.string.ui_pause))
-                }
-                RailButton(false, state::exit, cellSize) { Icon(Icons.Outlined.PowerSettingsNew, stringResource(R.string.ui_exit), tint = MaterialTheme.colorScheme.error) }
-            }
-            }
-            VerticalDivider(color = dividerColor())
-            Box(Modifier.weight(1f).fillMaxHeight()) {
-                val savedPanels = rememberSaveableStateHolder()
-                androidx.compose.animation.AnimatedContent(
-                    targetState = state.selected,
-                    transitionSpec = {
-                        androidx.compose.animation.fadeIn(tween(110)) togetherWith
-                            androidx.compose.animation.fadeOut(tween(70))
-                    },
-                    label = "sidebarPanel"
-                ) { panel ->
-                    savedPanels.SaveableStateProvider(panel) {
-                        SidebarPanel(state, panel)
+                    VerticalDivider(thickness = 1.dp, color = dividerColor())
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                        sections.forEach { section ->
+                            key(section.id) {
+                                SidebarPanelLayer(visible = state.selected == section.id, scrollable = true) {
+                                    SidebarPanel(state, section.id)
+                                }
+                            }
+                        }
+                        if (showSteamFriends) {
+                            key(-310) {
+                                SidebarPanelLayer(visible = state.selected == -310, scrollable = false) {
+                                    SidebarPanel(state, -310)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -216,8 +402,46 @@ private fun Sidebar(state: ModernSidebarController) {
 }
 
 @Composable
+private fun SidebarPanelLayer(
+    visible: Boolean,
+    scrollable: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val progress by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(durationMillis = if (visible) 130 else 85, easing = FastOutSlowInEasing),
+        label = "panelLayer"
+    )
+    if (visible || progress > 0.01f) {
+        val baseModifier = Modifier
+            .fillMaxSize()
+            .zIndex(if (visible) 1f else 0f)
+            .graphicsLayer {
+                alpha = progress
+                translationX = -8.dp.toPx() * (1f - progress)
+            }
+        if (scrollable) {
+            Column(
+                modifier = baseModifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 12.dp, end = 14.dp, top = 14.dp, bottom = 14.dp),
+                content = content
+            )
+        } else {
+            Column(
+                modifier = baseModifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                content = content
+            )
+        }
+    }
+}
+
+@Composable
 private fun SidebarPanel(state: ModernSidebarController, panel: Int) {
-    val section = sections.firstOrNull { it.id == panel } ?: sections[3]
+    if (panel == -310) {
+        if (state.opened) com.winlator.cmod.steam.SteamFriendsScreen()
+        return
+    }
     if (panel == R.id.LLSubTaskManager) {
         val taskCallbacks = remember(state.activity) {
             state.activity.getOrCreateTaskManagerSidebar().also {
@@ -227,35 +451,49 @@ private fun SidebarPanel(state: ModernSidebarController, panel: Int) {
         ComposeTaskManagerPanel(state.taskManagerState, taskCallbacks)
         return
     }
-    Column(
-        Modifier.fillMaxSize()
-            .then(if (panel == -310) Modifier
-                else Modifier.verticalScroll(rememberScrollState()))
-            .padding(if (panel == R.id.LLSubFPS) 10.dp else 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        if (panel == -310) {
-            if (state.opened) com.winlator.cmod.steam.SteamFriendsScreen()
-        } else {
-            Text(stringResource(section.label), style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold)
-            if (panel == R.id.LLSubGraphics) RuntimeStatusCard(state.runtimeRows)
-            if (panel == R.id.LLSubScreen) FullscreenModeSelector(state)
-            val refresh = remember(state) { { state.refresh() } }
-            state.fields(panel).forEach { field ->
-                key(field.view) { SidebarField(field, refresh, if (panel == R.id.LLSubInput) state else null) }
-            }
-        }
+    val section = sections.firstOrNull { it.id == panel } ?: sections[3]
+    SidebarPanelTitle(stringResource(section.label))
+    if (panel == R.id.LLSubGraphics && state.runtimeRows.isNotEmpty()) {
+        RuntimeStatusCard(state.runtimeRows)
+        SidebarGap()
+    }
+    if (panel == R.id.LLSubScreen) {
+        FullscreenModeSelector(state)
+        SidebarGap()
+    }
+    val refresh = remember(state) { { state.refresh() } }
+    val rawFields = state.fields(panel)
+    val entries = remember(rawFields) { buildSidebarEntries(rawFields) }
+    val inputState = if (panel == R.id.LLSubInput) state else null
+    entries.forEachIndexed { index, entry ->
+        if (index > 0) SidebarGap()
+        key(entry.key) { SidebarEntry(entry, refresh, inputState) }
     }
 }
 
 @Composable
-private fun RailButton(selected: Boolean, click: () -> Unit, cellSize: androidx.compose.ui.unit.Dp, icon: @Composable () -> Unit) {
-    val fill by animateColorAsState(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface, WinZMotion.standard(150), label = "railSelection")
-    Surface(click, Modifier.size(cellSize), shape = WinZShapes.Medium,
-        color = fill,
-        contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface) {
-        Box(contentAlignment = Alignment.Center) { icon() }
+private fun RailButton(
+    selected: Boolean,
+    cellSize: Dp,
+    cellShape: RoundedCornerShape,
+    click: () -> Unit,
+    icon: @Composable () -> Unit
+) {
+    val contentColor by animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+        WinZMotion.standard(130),
+        label = "railTint"
+    )
+    Box(
+        modifier = Modifier
+            .size(cellSize)
+            .clip(cellShape)
+            .clickable(onClick = click),
+        contentAlignment = Alignment.Center
+    ) {
+        CompositionLocalProvider(LocalContentColor provides contentColor) {
+            icon()
+        }
     }
 }
 
@@ -322,7 +560,10 @@ private fun collectSidebarFields(group: ViewGroup, headings: List<String>, resul
         if (view.visibility != View.VISIBLE) continue
         if (view is TextView && view.id == View.NO_ID &&
             headings.any { view.text.toString().trim().equals(it, ignoreCase = true) }) continue
-        if (view.id == R.id.BTItemToggleFullscreen || view.id == R.id.BTItemSoftStretch) continue
+        if (view.id == R.id.BTItemToggleFullscreen ||
+            view.id == R.id.BTItemSoftStretch ||
+            view.id == R.id.BTInputControlsSettings ||
+            view.id == R.id.TVReshadeStrengthValue) continue
         when {
             (view.tag == "winz-hud-options-v2" || view.tag == "winz-complete-options") && view is ViewGroup -> result.add(view)
             view.tag is FpsLimiterControl -> result.add(view.tag as FpsLimiterControl)
@@ -386,125 +627,241 @@ internal class SidebarFieldState(val view: View) {
     }
 }
 
+private sealed interface SidebarUiEntry {
+    val key: Any
+    data class PairedField(val labelField: SidebarFieldState, val controlField: SidebarFieldState) : SidebarUiEntry {
+        override val key: Any get() = controlField.view
+    }
+    data class SingleField(val item: SidebarFieldState) : SidebarUiEntry {
+        override val key: Any get() = item.view
+    }
+}
+
+private fun isPlainLabelView(view: View): Boolean =
+    view is TextView && view !is CompoundButton && !view.hasOnClickListeners()
+
+private fun isPairableControl(view: View): Boolean =
+    view is Spinner || view is LegacySlider || view is android.widget.SeekBar
+
+private fun buildSidebarEntries(fields: List<SidebarFieldState>): List<SidebarUiEntry> {
+    val out = ArrayList<SidebarUiEntry>(fields.size)
+    var i = 0
+    while (i < fields.size) {
+        val current = fields[i]
+        if (isPlainLabelView(current.view) && i + 1 < fields.size && isPairableControl(fields[i + 1].view)) {
+            out.add(SidebarUiEntry.PairedField(current, fields[i + 1]))
+            i += 2
+        } else {
+            out.add(SidebarUiEntry.SingleField(current))
+            i += 1
+        }
+    }
+    return out
+}
+
+private fun formatSliderValue(value: Float, max: Float): String =
+    if (max > 2f) "${value.roundToInt()}%" else String.format(java.util.Locale.ROOT, "%.2f", value)
+
 @Composable
-private fun SidebarField(field: SidebarFieldState, refresh: () -> Unit, sidebar: ModernSidebarController?) {
+private fun SidebarEntry(entry: SidebarUiEntry, refresh: () -> Unit, sidebar: ModernSidebarController?) {
+    val (caption, field) = when (entry) {
+        is SidebarUiEntry.PairedField -> entry.labelField.snapshot.label.trim().takeIf { it.isNotEmpty() } to entry.controlField
+        is SidebarUiEntry.SingleField -> null to entry.item
+    }
+    SidebarField(caption, field, refresh, sidebar)
+}
+
+@Composable
+private fun SidebarField(
+    caption: String?,
+    field: SidebarFieldState,
+    refresh: () -> Unit,
+    sidebar: ModernSidebarController?
+) {
     val view = field.view
     val model = field.snapshot
     when {
         (view.tag == "winz-hud-options-v2" || view.tag == "winz-complete-options") && view is ViewGroup ->
             HudCheckboxGrid(view, model.hudMetrics, refresh)
-        view.tag is FpsLimiterControl -> NativeBlock(view.tag as View, true)
-        view is FpsLimiterControl -> NativeBlock(view, true)
+        view.tag is FpsLimiterControl -> SidebarPanelCard { NativeBlock(view.tag as View, true) }
+        view is FpsLimiterControl -> SidebarPanelCard { NativeBlock(view, true) }
         view is CompoundButton -> {
-            Surface(shape = WinZShapes.Medium, color = MaterialTheme.colorScheme.surfaceVariant) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(model.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    Switch(model.checked, { view.isChecked = it; refresh() }, enabled = model.enabled)
+            SidebarToggleRow(
+                label = model.label,
+                checked = model.checked,
+                enabled = model.enabled,
+                onCheckedChange = {
+                    view.isChecked = it
+                    refresh()
                 }
-            }
+            )
         }
         view is Spinner -> {
             val options = model.options
             if (options.isNotEmpty()) {
-                var expanded by remember { mutableStateOf(false) }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.weight(1f)) {
-                        OutlinedButton({ expanded = true }, Modifier.fillMaxWidth(), shape = WinZShapes.Small, enabled = model.enabled) {
-                            Text(options.getOrElse(model.selected) { options.first() }, Modifier.weight(1f))
-                            Icon(Icons.Outlined.KeyboardArrowDown, null)
+                val selectOption: (Int) -> Unit = { index ->
+                    val adapter = view.adapter
+                    if (adapter != null && index < adapter.count && index != view.selectedItemPosition) {
+                        view.setSelection(index, false)
+                        view.onItemSelectedListener?.onItemSelected(view, null, index, adapter.getItemId(index))
+                        refresh()
+                    }
+                }
+                if (view.id == R.id.SPInputControlsProfile) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(Modifier.weight(1f)) {
+                            SidebarDropdownCard(
+                                caption = caption,
+                                options = options,
+                                selectedIndex = model.selected,
+                                enabled = model.enabled,
+                                onSelect = selectOption
+                            )
                         }
-                        DropdownMenu(expanded, { expanded = false }) {
-                            options.forEachIndexed { index, text ->
-                                DropdownMenuItem(text = { Text(text) }, onClick = {
-                                    expanded = false
-                                    val adapter = view.adapter
-                                    if (adapter != null && index < adapter.count && index != view.selectedItemPosition) {
-                                        view.setSelection(index, false)
-                                        view.onItemSelectedListener?.onItemSelected(view, null, index, adapter.getItemId(index))
-                                        refresh()
-                                    }
-                                })
-                            }
+                        Box(
+                            modifier = Modifier
+                                .size(SidebarDimens.StandaloneRowHeight)
+                                .sidebarCardSurface()
+                                .clickable(enabled = model.editEnabled) {
+                                    sidebar?.activity?.findViewById<View>(R.id.BTInputControlsSettings)?.performClick()
+                                    refresh()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Settings,
+                                contentDescription = uiStr(R.string.controls_editor),
+                                modifier = Modifier.size(20.dp),
+                                tint = if (model.editEnabled) {
+                                    controlAccentColor()
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                                }
+                            )
                         }
                     }
-                    if (view.id == R.id.SPInputControlsProfile) {
-                        IconButton(enabled = model.editEnabled, onClick = {
-                            sidebar?.activity?.findViewById<View>(R.id.BTInputControlsSettings)?.performClick()
-                            refresh()
-                        }) { Icon(Icons.Outlined.Settings, uiStr(R.string.controls_editor)) }
-                    }
+                } else {
+                    SidebarDropdownCard(
+                        caption = caption,
+                        options = options,
+                        selectedIndex = model.selected,
+                        enabled = model.enabled,
+                        onSelect = selectOption
+                    )
                 }
             }
         }
         view is LegacySlider -> {
-            var value by remember(model.value) { mutableFloatStateOf(model.value) }
-            Slider(value.coerceIn(model.min, model.max), {
-                value = it; view.value = it
-                view.onValueChangeListener?.onValueChangeListener(view, view.value, false)
-            }, onValueChangeFinished = {
-                view.onValueChangeListener?.onValueChangeListener(view, view.value, true); refresh()
-            }, valueRange = model.min..model.max, enabled = model.enabled)
+            val safeMax = model.max.coerceAtLeast(model.min + 0.01f)
+            var value by remember(model.value) { mutableFloatStateOf(model.value.coerceIn(model.min, safeMax)) }
+            SidebarPanelCard {
+                SidebarSlider(
+                    label = caption.orEmpty(),
+                    valueText = formatSliderValue(value, safeMax),
+                    value = value.coerceIn(model.min, safeMax),
+                    onValueChange = {
+                        value = it
+                        view.value = it
+                        view.onValueChangeListener?.onValueChangeListener(view, view.value, false)
+                    },
+                    valueRange = model.min..safeMax,
+                    enabled = model.enabled,
+                    onValueChangeFinished = {
+                        view.onValueChangeListener?.onValueChangeListener(view, view.value, true)
+                        refresh()
+                    }
+                )
+            }
         }
         view is android.widget.SeekBar -> {
-            var value by remember(model.value) { mutableFloatStateOf(model.value) }
-            Slider(value.coerceIn(0f, model.max), { value = it; view.progress = it.toInt() },
-                onValueChangeFinished = refresh, valueRange = 0f..model.max, enabled = model.enabled)
+            val safeMax = model.max.coerceAtLeast(1f)
+            var value by remember(model.value) { mutableFloatStateOf(model.value.coerceIn(0f, safeMax)) }
+            SidebarPanelCard {
+                SidebarSlider(
+                    label = caption.orEmpty(),
+                    valueText = formatSliderValue(value, safeMax),
+                    value = value.coerceIn(0f, safeMax),
+                    onValueChange = {
+                        value = it
+                        val target = it.roundToInt()
+                        if (view.progress != target) view.progress = target
+                    },
+                    valueRange = 0f..safeMax,
+                    enabled = model.enabled,
+                    onValueChangeFinished = refresh
+                )
+            }
         }
         view.hasOnClickListeners() -> {
-            if (model.label.isNotBlank()) OutlinedButton({ view.performClick(); refresh() },
-                Modifier.fillMaxWidth(), shape = WinZShapes.Medium, enabled = model.enabled) { Text(model.label) }
+            if (model.label.isNotBlank()) {
+                SidebarActionRow(
+                    label = model.label,
+                    enabled = model.enabled,
+                    onClick = {
+                        view.performClick()
+                        refresh()
+                    }
+                )
+            }
         }
-        view is TextView -> if (model.label.isNotBlank()) Text(model.label, style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        view is TextView -> {
+            val text = model.label.trim()
+            if (text.isNotEmpty()) {
+                if (text.length > 45) SidebarCaption(text) else SidebarSectionTitle(text)
+            }
+        }
     }
 }
 
 // Keep all display modes in one selector.
 @Composable
 private fun FullscreenModeSelector(state: ModernSidebarController) {
-    val mode = state.displayMode
     val entries = listOf(
-        0 to uiStr(R.string.sidebar_fit),
-        1 to uiStr(R.string.sidebar_stretch),
-        2 to uiStr(R.string.sidebar_soft_stretch),
-        3 to uiStr(R.string.sidebar_integer_scaling)
+        uiStr(R.string.sidebar_fit),
+        uiStr(R.string.sidebar_stretch),
+        uiStr(R.string.sidebar_soft_stretch),
+        uiStr(R.string.sidebar_integer_scaling)
     )
-    Surface(shape = WinZShapes.Medium, color = MaterialTheme.colorScheme.surfaceVariant) {
-        Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(uiStr(R.string.ui_display_mode), style = MaterialTheme.typography.labelLarge)
-            entries.chunked(2).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    row.forEach { (selectedMode, label) ->
-                        FilterChip(
-                            selected = mode == selectedMode,
-                            onClick = { state.activity.setSidebarDisplayMode(selectedMode); state.refresh() },
-                            enabled = selectedMode < 2 || state.softStretchSupported,
-                            label = { Text(label, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
+    SidebarDropdownCard(
+        caption = uiStr(R.string.ui_display_mode),
+        options = entries,
+        selectedIndex = state.displayMode.coerceIn(0, entries.lastIndex),
+        disabledIndices = if (state.softStretchSupported) emptySet() else setOf(2, 3),
+        onSelect = { selectedMode ->
+            state.activity.setSidebarDisplayMode(selectedMode)
+            state.refresh()
         }
-    }
+    )
 }
 
 @Composable
 private fun RuntimeStatusCard(rows: List<List<String>>) {
-    Surface(shape = WinZShapes.Medium, color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, hairlineColor())) {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text(uiStr(R.string.ui_runtime_status), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            rows.forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(row[0], Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                    Text(row[1], Modifier.weight(1.6f), style = MaterialTheme.typography.bodySmall,
-                        color = when (row[2]) {
-                            "active" -> Color(0xFF81C995)
-                            "warning" -> MaterialTheme.colorScheme.tertiary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        })
-                }
+    SidebarPanelCard {
+        SidebarSectionTitle(uiStr(R.string.ui_runtime_status))
+        Spacer(Modifier.height(7.dp))
+        rows.forEachIndexed { idx, row ->
+            if (idx > 0) Spacer(Modifier.height(5.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = row.getOrElse(0) { "" },
+                    modifier = Modifier.weight(1f),
+                    style = SidebarText.small(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = row.getOrElse(1) { "" },
+                    modifier = Modifier.weight(1.6f),
+                    style = SidebarText.small().copy(fontWeight = FontWeight.Medium),
+                    color = when (row.getOrElse(2) { "" }) {
+                        "active" -> Color(0xFF81C995)
+                        "warning" -> MaterialTheme.colorScheme.tertiary
+                        else -> MaterialTheme.colorScheme.onSurface
+                    }
+                )
             }
         }
     }
@@ -514,33 +871,29 @@ private fun RuntimeStatusCard(rows: List<List<String>>) {
 @Composable
 private fun HudCheckboxGrid(group: ViewGroup, metrics: List<Triple<String, Boolean, Boolean>>, refresh: () -> Unit) {
     @Suppress("UNUSED_VARIABLE") val snapshot = metrics
-    Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-            for (i in 0 until group.childCount) {
-                val row = group.getChildAt(i)
-                if (row is android.widget.Switch) {
-                    HorizontalDivider(Modifier.padding(top = 4.dp, bottom = 6.dp), color = dividerColor())
-                    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp)
-                        .toggleable(row.isChecked, role = Role.Switch, onValueChange = {
-                            row.isChecked = it; refresh()
-                        }), verticalAlignment = Alignment.CenterVertically) {
-                        Text(row.text.toString(), Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 17.sp),
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        // Scale only the track; the enclosing row remains an easy tap target.
-                        Box(Modifier.width(42.dp), contentAlignment = Alignment.Center) {
-                            Switch(row.isChecked, null, Modifier.graphicsLayer { scaleX = .75f; scaleY = .75f })
-                        }
+    SidebarPanelCard {
+        for (i in 0 until group.childCount) {
+            val row = group.getChildAt(i)
+            if (row is android.widget.Switch) {
+                HorizontalDivider(Modifier.padding(top = 4.dp, bottom = 2.dp), color = dividerColor())
+                SidebarInlineToggleRow(
+                    label = row.text.toString(),
+                    checked = row.isChecked,
+                    enabled = row.isEnabled,
+                    labelStyle = SidebarText.caption(),
+                    onCheckedChange = {
+                        row.isChecked = it
+                        refresh()
                     }
-                } else {
-                    val fields = if (row is ViewGroup)
-                        (0 until row.childCount).map { row.getChildAt(it) }
-                    else listOf(row)
+                )
+            } else {
+                val fields = if (row is ViewGroup)
+                    (0 until row.childCount).map { row.getChildAt(it) }
+                else listOf(row)
+                val checkboxes = fields.filterIsInstance<android.widget.CheckBox>()
+                if (checkboxes.isNotEmpty()) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        fields.filterIsInstance<android.widget.CheckBox>().forEach { field ->
+                        checkboxes.forEach { field ->
                             HudMetricCell(field, field.isChecked, Modifier.weight(1f), refresh)
                         }
                     }
@@ -552,18 +905,40 @@ private fun HudCheckboxGrid(group: ViewGroup, metrics: List<Triple<String, Boole
 
 @Composable
 private fun HudMetricCell(field: android.widget.CheckBox, checked: Boolean, modifier: Modifier, refresh: () -> Unit) {
-    Row(modifier.heightIn(min = 44.dp)
-        .toggleable(checked, enabled = field.isEnabled, role = Role.Checkbox,
-            onValueChange = { field.isChecked = it; refresh() }),
+    Row(
+        modifier
+            .heightIn(min = 42.dp)
+            .toggleable(
+                checked,
+                enabled = field.isEnabled,
+                role = Role.Checkbox,
+                onValueChange = {
+                    field.isChecked = it
+                    refresh()
+                }
+            ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-        Checkbox(checked, null, Modifier.size(20.dp), enabled = field.isEnabled,
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Checkbox(
+            checked = checked,
+            onCheckedChange = null,
+            modifier = Modifier.size(20.dp),
+            enabled = field.isEnabled,
             colors = CheckboxDefaults.colors(
-                checkedColor = MaterialTheme.colorScheme.onSurface,
-                checkmarkColor = MaterialTheme.colorScheme.surface,
-                uncheckedColor = MaterialTheme.colorScheme.onSurfaceVariant))
-        Text(field.text.toString(), Modifier.weight(1f),
-            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 17.sp),
-            softWrap = field.text.contains(' '), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                checkedColor = controlAccentColor(),
+                checkmarkColor = MaterialTheme.colorScheme.onPrimary,
+                uncheckedColor = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        )
+        Text(
+            text = field.text.toString(),
+            modifier = Modifier.weight(1f),
+            style = SidebarText.caption(),
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (field.isEnabled) 1f else 0.38f),
+            softWrap = field.text.contains(' '),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

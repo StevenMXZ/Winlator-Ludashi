@@ -27,22 +27,25 @@ public class WineRequestHandler {
 
     private Context context;
     private ServerSocket serverSocket;
+    private ExecutorService executor;
 
     public WineRequestHandler(Context context) {
         this.context = context;
     }
 
     public void start() {
-        ExecutorService executor = Executors.newSingleThreadExecutor();
+        executor = Executors.newSingleThreadExecutor();
         executor.execute(() -> {
             try {
                 serverSocket = new ServerSocket(20000);
-                while (true) {
+                while (!Thread.currentThread().isInterrupted()) {
                     Socket socket = serverSocket.accept();
-                    DataInputStream inputStream = new DataInputStream(socket.getInputStream());
-                    DataOutputStream outputStream = new DataOutputStream(socket.getOutputStream());
-                    int requestCode = inputStream.readInt();
-                    handleRequest(inputStream, outputStream, requestCode);
+                    try (Socket s = socket) {
+                        DataInputStream inputStream = new DataInputStream(s.getInputStream());
+                        DataOutputStream outputStream = new DataOutputStream(s.getOutputStream());
+                        int requestCode = inputStream.readInt();
+                        handleRequest(inputStream, outputStream, requestCode);
+                    }
                 }
             } catch (IOException e) {
             }
@@ -55,6 +58,11 @@ public class WineRequestHandler {
                 serverSocket.close();
             } catch (IOException e) {
             }
+            serverSocket = null;
+        }
+        if (executor != null) {
+            executor.shutdownNow();
+            executor = null;
         }
     }
 

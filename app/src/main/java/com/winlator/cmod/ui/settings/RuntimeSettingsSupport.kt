@@ -44,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -795,26 +796,57 @@ internal fun CpuSelectorRow(
     selected: List<Boolean>,
     onToggle: (Int, Boolean) -> Unit
 ) {
+    val primary = MaterialTheme.colorScheme.primary
+    val primaryChroma = maxOf(primary.red, primary.green, primary.blue) - minOf(primary.red, primary.green, primary.blue)
+    val isLightBg = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val activeAccent = if (primaryChroma > 0.08f) primary else if (isLightBg) Color(0xFF059669) else Color(0xFF34D399)
+    val activeCount = selected.count { it }
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp)) {
-        Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+            Text(
+                "$activeCount / ${selected.size}",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = activeAccent
+            )
+        }
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             items(selected.indices.toList(), key = { it }) { index ->
+                val isSelected = selected[index]
                 Surface(
-                    onClick = { onToggle(index, !selected[index]) },
+                    onClick = { onToggle(index, !isSelected) },
                     shape = RoundedCornerShape(9.dp),
-                    color = if (selected[index]) Color.White else Color.Transparent,
-                    contentColor = if (selected[index]) Color.Black else MaterialTheme.colorScheme.onSurface,
-                    border = BorderStroke(1.dp, if (selected[index]) Color.White else MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Text(
-                        uiStr(R.string.ui_cpu_1_s, index),
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
-                        color = if (selected[index]) Color.Black else MaterialTheme.colorScheme.onSurface,
-                        fontWeight = if (selected[index]) FontWeight.SemiBold else FontWeight.Normal
+                    color = if (isSelected) activeAccent.copy(alpha = if (isLightBg) 0.16f else 0.22f)
+                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    contentColor = if (isSelected) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(
+                        if (isSelected) 1.5.dp else 1.dp,
+                        if (isSelected) activeAccent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
                     )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (isSelected) {
+                            Icon(Icons.Outlined.Check, null, Modifier.size(14.dp), tint = activeAccent)
+                        }
+                        Text(
+                            uiStr(R.string.ui_cpu_1_s, index),
+                            color = if (isSelected) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    }
                 }
             }
         }

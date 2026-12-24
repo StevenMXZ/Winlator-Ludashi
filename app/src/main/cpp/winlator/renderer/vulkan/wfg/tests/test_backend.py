@@ -26,6 +26,7 @@ static VkrDis* dis;
 extern "C" {
 bool vkr_dis_bind_dispatch(PFN_vkGetInstanceProcAddr, VkInstance) { return true; }
 VkrDis* vkr_dis_create(VkDevice, VkPhysicalDevice) { return dis = new VkrDis; }
+VkrDis* vkr_dis_create_with_cache(VkDevice d, VkPhysicalDevice p, VkPipelineCache) { return vkr_dis_create(d, p); }
 void vkr_dis_destroy(VkrDis* d) { delete d; dis = nullptr; }
 void vkr_dis_set_direct_output(VkrDis* d, bool direct) { d->direct = direct; }
 void vkr_dis_configure(VkrDis* d, uint32_t side, uint32_t, float) { d->side = side; }

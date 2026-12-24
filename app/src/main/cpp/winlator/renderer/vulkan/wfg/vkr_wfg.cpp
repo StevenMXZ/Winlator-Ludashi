@@ -17,13 +17,17 @@ struct VkrWfg {
 bool vkr_wfg_bind_dispatch(PFN_vkGetInstanceProcAddr gipa, VkInstance instance) {
     return vkr_dis_bind_dispatch(gipa, instance);
 }
-VkrWfg* vkr_wfg_create(VkDevice device, VkPhysicalDevice physicalDevice) {
+VkrWfg* vkr_wfg_create_with_cache(VkDevice device, VkPhysicalDevice physicalDevice,
+                                  VkPipelineCache pipelineCache) {
     auto* engine = new (std::nothrow) VkrWfg;
     if (!engine) return nullptr;
-    engine->dis = vkr_dis_create(device, physicalDevice);
+    engine->dis = vkr_dis_create_with_cache(device, physicalDevice, pipelineCache);
     if (!engine->dis) { delete engine; return nullptr; }
     vkr_dis_set_direct_output(engine->dis, true);
     return engine;
+}
+VkrWfg* vkr_wfg_create(VkDevice device, VkPhysicalDevice physicalDevice) {
+    return vkr_wfg_create_with_cache(device, physicalDevice, VK_NULL_HANDLE);
 }
 void vkr_wfg_destroy(VkrWfg* engine) {
     if (!engine) return;

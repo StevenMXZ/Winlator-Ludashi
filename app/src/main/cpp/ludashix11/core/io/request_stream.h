@@ -22,6 +22,7 @@ public:
     std::span<uint8_t> ReadCommand(bool bigRequests, std::unique_lock<std::recursive_mutex>& lock, bool allowSocketRead = true);
     void Consume();
     bool HasFollowingBytes() const { return tail > frameEnd; }
+    bool IsClosed() const { return closed; }
     int TakeDescriptor();
 
 private:
@@ -33,6 +34,7 @@ private:
     size_t head{};
     size_t tail{};
     size_t frameEnd{};
+    bool closed{};
 };
 
 } // namespace ludashi::x11

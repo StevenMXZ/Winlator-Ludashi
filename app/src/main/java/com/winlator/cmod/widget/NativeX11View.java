@@ -142,7 +142,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
                     return;
                 }
             }
-            postDelayed(this, 100L);
+            postDelayed(this, 25L);
         }
     };
     static { System.loadLibrary("ludashix11"); }
@@ -179,7 +179,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         getHolder().addCallback(this);
         updateOptions();
     }
-    private Object displayTimeline;
+    private boolean displayTimelineActive;
     @androidx.annotation.Keep
     private void onNativeWindowMapped(int pid, String className, boolean wow64) {
         post(() -> {
@@ -189,30 +189,16 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     }
     private static native void nativeWindowListener(long handle, NativeX11View view);
     private void startDisplayTimeline() {
-        if (backend == 2 && !paused && !destroyed && displayTimeline == null && Build.VERSION.SDK_INT >= 33)
-            displayTimeline = new DisplayTimeline33(this);
+        if (backend == 2 && !paused && !destroyed && !displayTimelineActive && handle != 0 && Build.VERSION.SDK_INT >= 33) {
+            displayTimelineActive = nativeStartDisplayTimeline(handle);
+        }
     }
     private void stopDisplayTimeline() {
-        if (displayTimeline != null && Build.VERSION.SDK_INT >= 33) {
-            ((DisplayTimeline33) displayTimeline).stop();
-            displayTimeline = null;
+        if (displayTimelineActive && handle != 0) {
+            nativeStopDisplayTimeline(handle);
         }
+        displayTimelineActive = false;
         if (handle != 0) nativeFrameTimeline(handle, -1);
-    }
-    @androidx.annotation.RequiresApi(33)
-    private static final class DisplayTimeline33 implements android.view.Choreographer.VsyncCallback {
-        final NativeX11View view;
-        final android.view.Choreographer choreographer = android.view.Choreographer.getInstance();
-        boolean running = true;
-        DisplayTimeline33(NativeX11View view) { this.view = view; choreographer.postVsyncCallback(this); }
-        public void onVsync(android.view.Choreographer.FrameData frame) {
-            synchronized (view) {
-                if (!running || view.destroyed || view.paused || view.handle == 0) return;
-                nativeFrameTimeline(view.handle, frame.getPreferredFrameTimeline().getVsyncId());
-                choreographer.postVsyncCallback(this);
-            }
-        }
-        void stop() { running = false; choreographer.removeVsyncCallback(this); }
     }
 
     public boolean isVulkanBackend() { return backend == 0; }
@@ -492,6 +478,16 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     private void notifyFrameGenerationStateChanged() {
         if (frameGenListener != null) post(frameGenListener);
     }
+    public synchronized android.graphics.Bitmap getWindowIcon(int pid, String processName) {
+        if (destroyed || handle == 0) return null;
+        int[] packed = nativeWindowIcon(handle, pid, processName);
+        if (packed == null || packed.length < 2) return null;
+        int w = packed[0];
+        int h = packed[1];
+        if (w <= 0 || h <= 0 || w > 256 || h > 256 || packed.length != 2 + w * h) return null;
+        return android.graphics.Bitmap.createBitmap(packed, 2, w, w, h, android.graphics.Bitmap.Config.ARGB_8888);
+    }
+    private static native int[] nativeWindowIcon(long handle, int pid, String processName);
     private static native long nativeVisualOptions(long handle, int filter, int postFX, int stretch,
             float sharpness, boolean frameGen, String cachePath, int multiplier, int targetRate,
             int flowScale, float refreshRate, int engine);
@@ -506,6 +502,8 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     private static native void nativeSurface(long handle, Surface surface);
     private static native void nativeInput(long handle, int kind, int a, int b);
     private static native void nativeFrameTimeline(long handle, long id);
+    private static native boolean nativeStartDisplayTimeline(long handle);
+    private static native void nativeStopDisplayTimeline(long handle);
     private static native void nativeOptions(long handle, boolean fullscreen, boolean cursor, int fps, float refresh);
     private static native boolean nativeEnableVulkanPacer(long handle, String path, int fps, int dxvkLimit);
     private static native void nativeCursorColors(long handle, int insideRgb, int outlineRgb);

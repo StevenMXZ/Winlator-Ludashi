@@ -92,17 +92,25 @@ public final class VulkanPacer {
     private static void installLayer(Context context, ImageFs imageFs, File layerDir) throws IOException {
         File source = new File(context.getApplicationInfo().nativeLibraryDir, LIBRARY);
         File library = new File(imageFs.getLibDir(), LIBRARY);
-        Files.createDirectories(library.getParentFile().toPath());
-        Files.createDirectories(layerDir.toPath());
-        File staged = File.createTempFile("vulkan-pacer-", ".so", library.getParentFile());
-        try {
-            Files.copy(source.toPath(), staged.toPath(), StandardCopyOption.REPLACE_EXISTING);
-            Files.move(staged.toPath(), library.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } finally {
-            staged.delete();
+        File manifestFile = new File(layerDir, MANIFEST);
+        boolean libraryUpToDate = library.isFile() && source.isFile()
+                && library.length() == source.length()
+                && library.lastModified() == source.lastModified();
+        if (!libraryUpToDate) {
+            Files.createDirectories(library.getParentFile().toPath());
+            File staged = File.createTempFile("vulkan-pacer-", ".so", library.getParentFile());
+            try {
+                Files.copy(source.toPath(), staged.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                Files.move(staged.toPath(), library.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                library.setLastModified(source.lastModified());
+            } finally {
+                staged.delete();
+            }
         }
 
+        if (manifestFile.isFile() && manifestFile.length() > 0) return;
+        Files.createDirectories(layerDir.toPath());
         String manifest = "{\n" +
                 "  \"file_format_version\": \"1.1.2\",\n" +
                 "  \"layer\": {\n" +
@@ -116,7 +124,7 @@ public final class VulkanPacer {
                 "    \"disable_environment\": { \"DISABLE_VULKAN_PACER\": \"1\" }\n" +
                 "  }\n" +
                 "}\n";
-        if (!FileUtils.writeString(new File(layerDir, MANIFEST), manifest)) {
+        if (!FileUtils.writeString(manifestFile, manifest)) {
             throw new IOException("Could not write the Vulkan layer manifest");
         }
     }

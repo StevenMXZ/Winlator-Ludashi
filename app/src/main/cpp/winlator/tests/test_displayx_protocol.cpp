@@ -52,5 +52,11 @@ int main() {
     std::vector<uint8_t> received(100);
     auto size = recv(pair[1], received.data(), received.size(), 0);
     received.resize(size); assert(received == batch);
+    auto single = completion({{3, 101, 1}});
+    assert(single.size() == 25);
+    assert(sendSingleCompletion(pair[0], 3, 101, 1));
+    std::vector<uint8_t> receivedSingle(100);
+    auto singleSize = recv(pair[1], receivedSingle.data(), receivedSingle.size(), 0);
+    receivedSingle.resize(singleSize); assert(receivedSingle == single);
     close(pair[0]); close(pair[1]); close(pipefd[0]); close(pipefd[1]);
 }

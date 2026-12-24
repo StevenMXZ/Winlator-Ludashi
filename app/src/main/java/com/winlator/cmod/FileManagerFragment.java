@@ -22,7 +22,6 @@ public class FileManagerFragment extends Fragment {
         Bundle location = saved != null ? saved : getArguments();
         if (location != null) controller.openAt(location.getString("start_path"), location.getString("drive_root"));
         controller.setActive(true);
-        controller.refresh();
         if (activity.getSupportActionBar() != null) activity.getSupportActionBar().setTitle(R.string.ui_file_manager);
         return FileManagerFragmentHost.create(activity, controller, state);
     }

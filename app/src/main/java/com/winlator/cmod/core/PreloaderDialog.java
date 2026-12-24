@@ -48,8 +48,47 @@ public class PreloaderDialog {
     private final Activity activity;
     private Dialog dialog;
     private Runnable launchCancel;
+    private volatile String launchSummary;
+    private volatile String launchStageText;
+    private volatile int launchProgressPercent = -1;
 
     public void setLaunchCancel(Runnable action) { launchCancel = action; }
+
+    public void setLaunchSummary(String summary) {
+        launchSummary = summary;
+        activity.runOnUiThread(() -> {
+            if (dialog == null || !dialog.isShowing()) return;
+            TextView meta = dialog.findViewById(R.id.LaunchMeta);
+            if (meta == null) return;
+            if (!TextUtils.isEmpty(summary)) {
+                meta.setText(summary);
+                meta.setVisibility(View.VISIBLE);
+            } else {
+                meta.setVisibility(View.GONE);
+            }
+        });
+    }
+
+    public void updateLaunchStage(String stageText, int progressPercent) {
+        launchStageText = stageText;
+        launchProgressPercent = progressPercent;
+        activity.runOnUiThread(() -> {
+            if (dialog == null || !dialog.isShowing()) return;
+            TextView status = dialog.findViewById(R.id.LaunchStatus);
+            if (status != null && !TextUtils.isEmpty(stageText)) {
+                status.setText(stageText);
+            }
+            LinearProgressIndicator progress = dialog.findViewById(R.id.LaunchProgress);
+            if (progress != null && progressPercent >= 0) {
+                int clamped = Math.max(0, Math.min(100, progressPercent));
+                if (progress.isIndeterminate()) {
+                    progress.setIndeterminate(false);
+                    progress.setMax(100);
+                }
+                progress.setProgressCompat(clamped, true);
+            }
+        });
+    }
     private Bitmap artworkBitmap;
     private volatile String theGamesDbRequestKey;
 
@@ -134,6 +173,7 @@ public class PreloaderDialog {
         View loadingPanel = dialog.findViewById(R.id.LoadingPanel);
         ImageView artworkView = dialog.findViewById(R.id.LaunchArtwork);
         TextView launchTitle = dialog.findViewById(R.id.LaunchTitle);
+        TextView launchMeta = dialog.findViewById(R.id.LaunchMeta);
         TextView launchStatus = dialog.findViewById(R.id.LaunchStatus);
         LinearProgressIndicator launchProgress = dialog.findViewById(R.id.LaunchProgress);
 
@@ -143,30 +183,64 @@ public class PreloaderDialog {
         launchProgress.setVisibility(View.VISIBLE);
         launchProgress.setIndicatorColor(WinlatorLegacyTheme.primary(activity));
         launchProgress.setTrackColor(withAlpha(WinlatorLegacyTheme.primary(activity), 0x35));
+        if (launchProgressPercent >= 0) {
+            launchProgress.setIndeterminate(false);
+            launchProgress.setMax(100);
+            launchProgress.setProgressCompat(Math.max(0, Math.min(100, launchProgressPercent)), false);
+        } else {
+            launchProgress.setIndeterminate(true);
+        }
 
         String launchTitleText = resolveLaunchTitle();
         launchTitle.setText(launchTitleText);
-        launchStatus.setText(textResId);
+        if (launchMeta != null) {
+            if (!TextUtils.isEmpty(launchSummary)) {
+                launchMeta.setText(launchSummary);
+                launchMeta.setVisibility(View.VISIBLE);
+            } else {
+                launchMeta.setVisibility(View.GONE);
+            }
+        }
+        if (!TextUtils.isEmpty(launchStageText)) {
+            launchStatus.setText(launchStageText);
+        } else {
+            launchStatus.setText(textResId);
+        }
 
         releaseArtwork();
-        File userArtwork = getLaunchUserArtworkFile();
-        boolean hasUserArtwork = isUsableImageFile(userArtwork);
-        File banner = getLaunchBannerFile();
-        boolean hasBanner = isUsableImageFile(banner);
-        File artwork = hasUserArtwork ? userArtwork
-                : hasBanner ? banner : getLaunchCoverFile();
-        if (isUsableImageFile(artwork)) artworkBitmap = decodeArtwork(artwork);
+        artworkView.setImageDrawable(null);
+        artworkView.setVisibility(View.GONE);
+        launchScrim.setVisibility(View.GONE);
+        applyLaunchTextColors(false);
 
-        boolean hasArtwork = artworkBitmap != null;
-        if (hasArtwork) {
-            artworkView.setImageBitmap(artworkBitmap);
-            artworkView.setVisibility(View.VISIBLE);
-        } else {
-            artworkView.setImageDrawable(null);
-            artworkView.setVisibility(View.GONE);
+        final File userArtwork = getLaunchUserArtworkFile();
+        final boolean hasUserArtwork = isUsableImageFile(userArtwork);
+        final File banner = getLaunchBannerFile();
+        final boolean hasBanner = isUsableImageFile(banner);
+        final File artwork = hasUserArtwork ? userArtwork
+                : hasBanner ? banner : getLaunchCoverFile();
+        if (isUsableImageFile(artwork)) {
+            ARTWORK_EXECUTOR.execute(() -> {
+                final Bitmap decoded = decodeArtwork(artwork);
+                if (decoded == null) return;
+                activity.runOnUiThread(() -> {
+                    if (dialog == null || !dialog.isShowing()) {
+                        if (!decoded.isRecycled()) decoded.recycle();
+                        return;
+                    }
+                    releaseArtwork();
+                    artworkBitmap = decoded;
+                    ImageView av = dialog.findViewById(R.id.LaunchArtwork);
+                    View scrim = dialog.findViewById(R.id.LaunchScrim);
+                    if (av != null) {
+                        av.setImageBitmap(decoded);
+                        av.setVisibility(View.VISIBLE);
+                    }
+                    if (scrim != null) scrim.setVisibility(View.VISIBLE);
+                    applyLaunchTextColors(true);
+                });
+            });
         }
-        launchScrim.setVisibility(hasArtwork ? View.VISIBLE : View.GONE);
-        applyLaunchTextColors(hasArtwork);
 
         if (!hasUserArtwork && !hasBanner && banner != null) {
             requestTheGamesDbBanner(launchTitleText, banner);
@@ -180,12 +254,15 @@ public class PreloaderDialog {
     private void applyLaunchTextColors(boolean overArtwork) {
         if (dialog == null) return;
         TextView launchTitle = dialog.findViewById(R.id.LaunchTitle);
+        TextView launchMeta = dialog.findViewById(R.id.LaunchMeta);
         TextView launchStatus = dialog.findViewById(R.id.LaunchStatus);
         if (overArtwork) {
             launchTitle.setTextColor(Color.WHITE);
+            if (launchMeta != null) launchMeta.setTextColor(0xB8FFFFFF);
             launchStatus.setTextColor(0xD9FFFFFF);
         } else {
             launchTitle.setTextColor(WinlatorLegacyTheme.onBackground(activity));
+            if (launchMeta != null) launchMeta.setTextColor(withAlpha(WinlatorLegacyTheme.onSurfaceVariant(activity), 0xCC));
             launchStatus.setTextColor(WinlatorLegacyTheme.onSurfaceVariant(activity));
         }
     }

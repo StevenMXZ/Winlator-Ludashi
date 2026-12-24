@@ -77,6 +77,9 @@ public class InputControlsView extends View {
     private Runnable hideControlsRunnable; // Runnable to hide the controls
 
     private SharedPreferences preferences;
+    private Vibrator cachedVibrator;
+    private boolean vibratorInitialized = false;
+    private VibrationEffect cachedButtonVibration;
 
     private ControlElement stickElement;
 
@@ -601,6 +604,26 @@ public class InputControlsView extends View {
     }
 
 
+    private void vibrateButtonPress() {
+        if (!vibratorInitialized) {
+            vibratorInitialized = true;
+            Vibrator vibrator = (Vibrator) getContext().getSystemService(Context.VIBRATOR_SERVICE);
+            if (vibrator != null && vibrator.hasVibrator()) {
+                cachedVibrator = vibrator;
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    cachedButtonVibration = VibrationEffect.createOneShot(50, VibrationEffect.DEFAULT_AMPLITUDE);
+                }
+            }
+        }
+        if (cachedVibrator != null) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O && cachedButtonVibration != null) {
+                cachedVibrator.vibrate(cachedButtonVibration);
+            } else {
+                cachedVibrator.vibrate(50);
+            }
+        }
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent event) {
 
@@ -670,16 +693,7 @@ public class InputControlsView extends View {
 
                             // Trigger haptic feedback for input controls
                             if (hapticsEnabled) {
-                                Vibrator vibrator = (Vibrator) getContext().getSystemService(Context.VIBRATOR_SERVICE);
-                                if (vibrator != null && vibrator.hasVibrator()) {
-                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                                        vibrator.vibrate(VibrationEffect.createOneShot(50, VibrationEffect.DEFAULT_AMPLITUDE));
-                                    } else {
-                                        vibrator.vibrate(50); // Legacy method for older Android versions
-                                    }
-
-                                }
-
+                                vibrateButtonPress();
                             }
                         }
                         if (element.getBindingAt(0) == Binding.MOUSE_LEFT_BUTTON) {
@@ -700,6 +714,7 @@ public class InputControlsView extends View {
                     break;
                 }
                 case MotionEvent.ACTION_MOVE: {
+                    boolean forwardedToTouchpad = false;
                     for (byte i = 0, count = (byte)event.getPointerCount(); i < count; i++) {
                         float x = event.getX(i);
                         float y = event.getY(i);
@@ -727,7 +742,10 @@ public class InputControlsView extends View {
                                 }
                             }
                         }
-                        if (!handled) touchpadView.onTouchEvent(event);
+                        if (!handled && !forwardedToTouchpad) {
+                            forwardedToTouchpad = true;
+                            touchpadView.onTouchEvent(event);
+                        }
                     }
                     break;
                 }

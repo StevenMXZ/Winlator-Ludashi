@@ -78,6 +78,7 @@ public:
     int64_t Schedule(Device& device, VkQueue queue, const VkPresentInfoKHR& presentInfo) {
         auto* state = mapping.Get();
         if (!state || presentInfo.swapchainCount == 0) return 0;
+        if (state->Limit() <= 0 && !activeSwapchain.load(std::memory_order_relaxed)) return 0;
 
         std::lock_guard lock(mutex);
         const int limit = state->Limit();
@@ -97,6 +98,7 @@ public:
             activeDevice = device.handle;
             activeQueue = queue;
             swapchain = presentInfo.pSwapchains[0];
+            activeSwapchain.store(true, std::memory_order_relaxed);
         }
         lastPresent = now;
 
@@ -120,12 +122,22 @@ public:
         if (!state) return;
         const int limit = state->Limit();
         if (limit <= 0) return;
+        constexpr int64_t SpinMarginNs = 500'000; // 0.5 ms spin tail avoids kernel timer oversleep jitter
         for (int64_t now = NowNs(); now < deadline && state->Limit() == limit; now = NowNs()) {
-            const int64_t wake = std::min(deadline, now + 50 * NanosecondsPerMillisecond);
-            const timespec time{static_cast<time_t>(wake / NanosecondsPerSecond),
-                                static_cast<long>(wake % NanosecondsPerSecond)};
-            const int result = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &time, nullptr);
-            if (result != 0 && result != EINTR) break;
+            const int64_t remaining = deadline - now;
+            if (remaining > SpinMarginNs) {
+                const int64_t sleepTarget = std::min(deadline - SpinMarginNs, now + 50 * NanosecondsPerMillisecond);
+                const timespec time{static_cast<time_t>(sleepTarget / NanosecondsPerSecond),
+                                    static_cast<long>(sleepTarget % NanosecondsPerSecond)};
+                const int result = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &time, nullptr);
+                if (result != 0 && result != EINTR) break;
+            } else {
+#if defined(__aarch64__)
+                asm volatile("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+                asm volatile("pause" ::: "memory");
+#endif
+            }
         }
     }
 
@@ -155,6 +167,7 @@ private:
         activeDevice = VK_NULL_HANDLE;
         activeQueue = VK_NULL_HANDLE;
         swapchain = VK_NULL_HANDLE;
+        activeSwapchain.store(false, std::memory_order_relaxed);
         lastLimit = 0;
     }
 
@@ -193,6 +206,7 @@ private:
     VkDevice activeDevice = VK_NULL_HANDLE;
     VkQueue activeQueue = VK_NULL_HANDLE;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+    std::atomic<bool> activeSwapchain{false};
     int64_t lastPresent = 0;
     int64_t nextFrame = 0;
     int lastLimit = 0;
@@ -323,9 +337,68 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetPhysicalDeviceProc(VkInstance instan
     const auto context = FindInstance(instance);
     return context.getPhysicalProc ? context.getPhysicalProc(instance, name) : nullptr;
 }
+constexpr const char* kLayerName = "VK_LAYER_VULKAN_pacer";
+constexpr const char* kLayerDescription = "Vulkan Pacer";
+
+VkResult FillLayerProperties(uint32_t* pPropertyCount, VkLayerProperties* pProperties) {
+    if (!pPropertyCount) return VK_ERROR_INITIALIZATION_FAILED;
+    if (!pProperties) {
+        *pPropertyCount = 1;
+        return VK_SUCCESS;
+    }
+    if (*pPropertyCount == 0) return VK_INCOMPLETE;
+    VkLayerProperties props{};
+    std::strncpy(props.layerName, kLayerName, VK_MAX_EXTENSION_NAME_SIZE - 1);
+    props.specVersion = VK_MAKE_VERSION(1, 3, 0);
+    props.implementationVersion = 1;
+    std::strncpy(props.description, kLayerDescription, VK_MAX_DESCRIPTION_SIZE - 1);
+    pProperties[0] = props;
+    *pPropertyCount = 1;
+    return VK_SUCCESS;
+}
 } // namespace
 
+LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateInstanceLayerProperties(
+        uint32_t* pPropertyCount, VkLayerProperties* pProperties) {
+    return FillLayerProperties(pPropertyCount, pProperties);
+}
+
+LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateDeviceLayerProperties(
+        VkPhysicalDevice /*physicalDevice*/, uint32_t* pPropertyCount, VkLayerProperties* pProperties) {
+    return FillLayerProperties(pPropertyCount, pProperties);
+}
+
+LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateInstanceExtensionProperties(
+        const char* pLayerName, uint32_t* pPropertyCount, VkExtensionProperties* /*pProperties*/) {
+    if (pLayerName && std::strcmp(pLayerName, kLayerName) == 0) {
+        if (pPropertyCount) *pPropertyCount = 0;
+        return VK_SUCCESS;
+    }
+    return VK_ERROR_LAYER_NOT_PRESENT;
+}
+
+LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateDeviceExtensionProperties(
+        VkPhysicalDevice physicalDevice, const char* pLayerName,
+        uint32_t* pPropertyCount, VkExtensionProperties* pProperties) {
+    if (pLayerName) {
+        if (std::strcmp(pLayerName, kLayerName) == 0) {
+            if (pPropertyCount) *pPropertyCount = 0;
+            return VK_SUCCESS;
+        }
+        return VK_ERROR_LAYER_NOT_PRESENT;
+    }
+    const auto context = FindInstance(physicalDevice);
+    if (context.handle && context.getProc) {
+        const auto next = reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(
+                context.getProc(context.handle, "vkEnumerateDeviceExtensionProperties"));
+        if (next) return next(physicalDevice, nullptr, pPropertyCount, pProperties);
+    }
+    if (pPropertyCount) *pPropertyCount = 0;
+    return VK_SUCCESS;
+}
+
 LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice device, const char* name) {
+    if (!name) return nullptr;
     const auto context = FindDevice(device);
     if (!context) return nullptr;
     if (std::strcmp(name, "vkGetDeviceProcAddr") == 0) return reinterpret_cast<PFN_vkVoidFunction>(vkGetDeviceProcAddr);
@@ -338,9 +411,18 @@ LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevi
 }
 
 LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instance, const char* name) {
+    if (!name) return nullptr;
     if (std::strcmp(name, "vkGetInstanceProcAddr") == 0) return reinterpret_cast<PFN_vkVoidFunction>(vkGetInstanceProcAddr);
     if (std::strcmp(name, "vkCreateInstance") == 0) return reinterpret_cast<PFN_vkVoidFunction>(CreateInstance);
+    if (std::strcmp(name, "vkEnumerateInstanceLayerProperties") == 0)
+        return reinterpret_cast<PFN_vkVoidFunction>(vkEnumerateInstanceLayerProperties);
+    if (std::strcmp(name, "vkEnumerateInstanceExtensionProperties") == 0)
+        return reinterpret_cast<PFN_vkVoidFunction>(vkEnumerateInstanceExtensionProperties);
     if (!instance) return nullptr;
+    if (std::strcmp(name, "vkEnumerateDeviceLayerProperties") == 0)
+        return reinterpret_cast<PFN_vkVoidFunction>(vkEnumerateDeviceLayerProperties);
+    if (std::strcmp(name, "vkEnumerateDeviceExtensionProperties") == 0)
+        return reinterpret_cast<PFN_vkVoidFunction>(vkEnumerateDeviceExtensionProperties);
     if (std::strcmp(name, "vkGetDeviceProcAddr") == 0) return reinterpret_cast<PFN_vkVoidFunction>(vkGetDeviceProcAddr);
     if (std::strcmp(name, "vkDestroyInstance") == 0) return reinterpret_cast<PFN_vkVoidFunction>(DestroyInstance);
     if (std::strcmp(name, "vkCreateDevice") == 0) return reinterpret_cast<PFN_vkVoidFunction>(CreateDevice);

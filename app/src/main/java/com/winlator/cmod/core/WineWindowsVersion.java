@@ -140,6 +140,7 @@ public final class WineWindowsVersion {
                 }
             } catch (Exception ignored) {}
         }
+        clearAppliedStamp(winePrefixDir);
     }
 
     public static void applyShortcutOverride(File winePrefixDir, String executableName, String versionId) {
@@ -156,20 +157,35 @@ public final class WineWindowsVersion {
                 editor.setStringValue(key, "Version", normalized);
             }
         } catch (Exception ignored) {}
+        clearAppliedStamp(winePrefixDir);
     }
 
     public static void applyForLaunch(File winePrefixDir, Container container, Shortcut shortcut) {
         if (winePrefixDir == null || container == null) return;
         String containerVer = container.getExtra(EXTRA_KEY, "");
+        String exeName = (shortcut != null && shortcut.path != null && !shortcut.path.isEmpty())
+                ? FileUtils.getName(shortcut.path) : "";
+        String shortcutVer = shortcut != null ? shortcut.getExtra(EXTRA_KEY, "") : "";
+        if (containerVer.isEmpty() && (exeName.isEmpty() || shortcutVer.isEmpty())) return;
+
+        File stampFile = new File(winePrefixDir, ".winver_applied");
+        String signature = containerVer + "\n" + exeName + "\n" + shortcutVer;
+        if (stampFile.isFile()) {
+            String existing = FileUtils.readString(stampFile);
+            if (signature.equals(existing)) return;
+        }
+
         if (!containerVer.isEmpty()) {
             applyToContainer(winePrefixDir, containerVer);
         }
-        if (shortcut != null && shortcut.path != null && !shortcut.path.isEmpty()) {
-            String exeName = FileUtils.getName(shortcut.path);
-            String shortcutVer = shortcut.getExtra(EXTRA_KEY, "");
-            if (!exeName.isEmpty() && (!shortcutVer.isEmpty() || !containerVer.isEmpty())) {
-                applyShortcutOverride(winePrefixDir, exeName, shortcutVer);
-            }
+        if (!exeName.isEmpty() && (!shortcutVer.isEmpty() || !containerVer.isEmpty())) {
+            applyShortcutOverride(winePrefixDir, exeName, shortcutVer);
         }
+        FileUtils.writeString(stampFile, signature);
+    }
+
+    private static void clearAppliedStamp(File winePrefixDir) {
+        File stampFile = new File(winePrefixDir, ".winver_applied");
+        if (stampFile.exists()) stampFile.delete();
     }
 }

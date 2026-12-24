@@ -757,6 +757,11 @@
     <string name="fm_wcp_installed">Componente instalado: %1$s</string>
     <string name="fm_wcp_already_installed">Componente já instalado</string>
     <string name="fm_wcp_install_failed">Não foi possível instalar o componente</string>
+    <string name="fm_install_driver">Instalar driver</string>
+    <string name="fm_installing_driver">Instalando driver…</string>
+    <string name="fm_driver_installed">Driver instalado: %1$s</string>
+    <string name="fm_driver_install_failed">Não foi possível instalar o driver</string>
+    <string name="fm_driver_detected">Driver: %1$s</string>
     <string name="ui_frame_pacing">Frame Pacing</string>
     <string name="ui_frame_pacing_summary">Vulkan pacer com fila de 1 frame e input sem buffer (requer limite de FPS)</string>
     <string name="ui_swipeable">Deslizável</string>

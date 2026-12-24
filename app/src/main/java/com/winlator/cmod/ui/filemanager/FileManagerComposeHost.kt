@@ -191,6 +191,7 @@ interface FileManagerCallbacks {
     fun onCompressFiles(paths: List<String>)
     fun onExtractArchive(path: String)
     fun onInstallWcp(path: String)
+    fun onInstallDriver(path: String)
     fun onShowProperties(path: String)
     fun onToggleHidden()
 }
@@ -580,14 +581,24 @@ internal fun FileManagerScreen(model: FileManagerModel, callbacks: FileManagerCa
     }
 
     actionEntry?.let { entry ->
+        val isZipCandidate = !entry.isDirectory && !entry.isWcpPackage && entry.name.endsWith(".zip", ignoreCase = true)
+        val detectedDriverLabel by produceState<String?>(initialValue = null, entry.path) {
+            value = if (isZipCandidate) {
+                withContext(Dispatchers.IO) { FileManagerController.detectDriverPackageLabel(File(entry.path)) }
+            } else {
+                null
+            }
+        }
         FileActionBottomSheet(
             entry = entry,
+            detectedDriverLabel = detectedDriverLabel,
             landscape = landscape,
             onDismiss = { actionEntry = null },
             onPrimaryAction = {
                 actionEntry = null
                 when {
                     entry.isWcpPackage -> callbacks.onInstallWcp(entry.path)
+                    detectedDriverLabel != null -> callbacks.onInstallDriver(entry.path)
                     entry.isExecutable -> callbacks.onRunFile(entry.path)
                     entry.isArchive -> callbacks.onExtractArchive(entry.path)
                     entry.isDirectory -> callbacks.onOpenDirectory(entry.path)
@@ -1190,6 +1201,7 @@ private data class SheetTileAction(
 @Composable
 private fun FileActionBottomSheet(
     entry: FileEntryUiModel,
+    detectedDriverLabel: String? = null,
     landscape: Boolean,
     onDismiss: () -> Unit,
     onPrimaryAction: () -> Unit,
@@ -1242,13 +1254,23 @@ private fun FileActionBottomSheet(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (detectedDriverLabel != null) {
+                        Text(
+                            uiStr(R.string.fm_driver_detected, detectedDriverLabel),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = controlAccentColor(),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
-            if (entry.isWcpPackage || entry.isExecutable || entry.isArchive || entry.isDirectory) {
+            if (entry.isWcpPackage || detectedDriverLabel != null || entry.isExecutable || entry.isArchive || entry.isDirectory) {
                 Spacer(Modifier.height(10.dp))
                 val primaryLabel = when {
                     entry.isWcpPackage -> uiStr(R.string.fm_install_component)
+                    detectedDriverLabel != null -> uiStr(R.string.fm_install_driver)
                     entry.isExecutable -> uiStr(R.string.fm_run)
                     entry.isArchive -> uiStr(R.string.fm_extract)
                     else -> uiStr(R.string.fm_open)

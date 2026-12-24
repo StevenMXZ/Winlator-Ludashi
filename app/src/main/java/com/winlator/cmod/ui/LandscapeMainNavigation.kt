@@ -122,8 +122,9 @@ fun KeepLandscapeChromeHidden(activity: MainActivity?, restoreChromeOnPortrait: 
             ) {
                 toolbar?.visibility = View.VISIBLE
                 bottomNavigation?.visibility = View.VISIBLE
-                drawer?.setDrawerLockMode(DrawerLayout.LOCK_MODE_UNLOCKED)
             }
+            drawer?.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED)
+            drawer?.closeDrawer(GravityCompat.START, false)
         }
     }
 

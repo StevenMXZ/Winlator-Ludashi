@@ -67,11 +67,20 @@ public:
         return device;
     }
 
+    void SetPipelineCache(VkPipelineCache cache) {
+        pipeline_cache = cache;
+    }
+
+    [[nodiscard]] VkPipelineCache PipelineCache() const {
+        return pipeline_cache;
+    }
+
     [[nodiscard]] uint32_t FindMemoryType(uint32_t bits, VkMemoryPropertyFlags properties) const;
 
 private:
     VkDevice device{VK_NULL_HANDLE};
     VkPhysicalDevice physical_device{VK_NULL_HANDLE};
+    VkPipelineCache pipeline_cache{VK_NULL_HANDLE};
     VkPhysicalDeviceMemoryProperties memory_properties{};
 };
 
@@ -195,9 +204,7 @@ private:
 
 class LsfgBarriers {
 public:
-    explicit LsfgBarriers(VkCommandBuffer cmdbuf_) : cmdbuf{cmdbuf_} {
-        barriers.reserve(LSFG_BARRIER_CAPACITY);
-    }
+    explicit LsfgBarriers(VkCommandBuffer cmdbuf_) : cmdbuf{cmdbuf_} {}
 
     LsfgBarriers& WriteToRead(LsfgImage& image);
     LsfgBarriers& ReadToWrite(LsfgImage& image);
@@ -224,10 +231,13 @@ public:
     void Build();
 
 private:
+    void Append(const VkImageMemoryBarrier& barrier);
     LsfgBarriers& Push(LsfgImage& image, VkAccessFlags src_access, VkAccessFlags dst_access);
 
     VkCommandBuffer cmdbuf;
-    std::vector<VkImageMemoryBarrier> barriers;
+    std::array<VkImageMemoryBarrier, LSFG_BARRIER_CAPACITY> inline_barriers{};
+    uint32_t inline_count{0};
+    std::vector<VkImageMemoryBarrier> overflow_barriers;
 };
 
 class LsfgDescriptorWriter {

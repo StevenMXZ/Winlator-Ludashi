@@ -36,6 +36,8 @@ public class TaskManagerSidebar implements OnGetProcessInfoListener {
     private Timer timer;
     private com.winlator.cmod.ui.TaskManagerPanelState composeState;
     private final java.util.ArrayList<com.winlator.cmod.ui.ProcessRowData> pendingRows = new java.util.ArrayList<>();
+    private final java.util.HashMap<Integer, Bitmap> iconCache = new java.util.HashMap<>();
+    private final java.util.HashSet<Integer> seenPids = new java.util.HashSet<>();
     private String lastCpuLabel = "0%";
     private String lastMemoryLabel = "—";
 
@@ -78,6 +80,13 @@ public class TaskManagerSidebar implements OnGetProcessInfoListener {
             @Override
             public void onProcessorAffinity(int pid, String rawName, int affinityMask) {
                 showProcessorAffinityDialog(new ProcessInfo(pid, rawName, 0, affinityMask, false));
+            }
+
+            @Override
+            public void onApplyProcessorAffinity(int pid, String rawName, int newMask) {
+                if (newMask == 0) return;
+                activity.getWinHandler().setProcessAffinity(rawName, newMask);
+                activity.getWinHandler().listProcesses();
             }
 
             @Override
@@ -176,11 +185,24 @@ public class TaskManagerSidebar implements OnGetProcessInfoListener {
             timer.cancel();
             timer = null;
         }
+        synchronized (lock) {
+            iconCache.clear();
+            seenPids.clear();
+        }
         activity.getWinHandler().setOnGetProcessInfoListener(null);
     }
 
     public void updateNow() {
         activity.getWinHandler().listProcesses();
+    }
+
+    private Bitmap resolveProcessIcon(ProcessInfo processInfo) {
+        if (processInfo == null) return null;
+        Bitmap cached = iconCache.get(processInfo.pid);
+        if (cached != null && !cached.isRecycled()) return cached;
+        Bitmap icon = activity.getProcessWindowIcon(processInfo.pid, processInfo.name);
+        if (icon != null) iconCache.put(processInfo.pid, icon);
+        return icon;
     }
 
     @Override
@@ -191,20 +213,18 @@ public class TaskManagerSidebar implements OnGetProcessInfoListener {
                 if (targetState != null) {
                     if (numProcesses == 0) {
                         pendingRows.clear();
+                        iconCache.clear();
+                        seenPids.clear();
                         targetState.updateProcesses(java.util.Collections.emptyList());
                         return;
                     }
-                    if (index == 0) pendingRows.clear();
-
-                    Bitmap icon = null;
-                    XServer xServer = activity.getXServer();
-                    if (xServer != null) {
-                        Window window;
-                        try (XLock xlock = xServer.lock(XServer.Lockable.WINDOW_MANAGER)) {
-                            window = xServer.windowManager.findWindowByProcessName(processInfo.name);
-                        }
-                        if (window != null) icon = xServer.pixmapManager.getWindowIcon(window);
+                    if (index == 0) {
+                        pendingRows.clear();
+                        seenPids.clear();
                     }
+                    seenPids.add(processInfo.pid);
+
+                    Bitmap icon = resolveProcessIcon(processInfo);
                     pendingRows.add(new com.winlator.cmod.ui.ProcessRowData(
                             processInfo.pid,
                             processInfo.name,
@@ -215,6 +235,7 @@ public class TaskManagerSidebar implements OnGetProcessInfoListener {
                             icon
                     ));
                     if (index >= numProcesses - 1) {
+                        iconCache.keySet().retainAll(seenPids);
                         targetState.updateProcesses(new java.util.ArrayList<>(pendingRows));
                     }
                     return;
@@ -230,9 +251,13 @@ public class TaskManagerSidebar implements OnGetProcessInfoListener {
                 View empty = rootView.findViewById(R.id.TVEmptyText);
                 if (numProcesses == 0) {
                     container.removeAllViews();
+                    iconCache.clear();
+                    seenPids.clear();
                     if (empty != null) empty.setVisibility(View.VISIBLE);
                     return;
                 }
+                if (index == 0) seenPids.clear();
+                seenPids.add(processInfo.pid);
                 if (empty != null) empty.setVisibility(View.GONE);
 
                 int childCount = container.getChildCount();
@@ -249,23 +274,18 @@ public class TaskManagerSidebar implements OnGetProcessInfoListener {
                 itemView.findViewById(R.id.BTMenu)
                         .setOnClickListener(v -> showListItemMenu(v, processInfo));
 
-                XServer xServer = activity.getXServer();
-                Window window;
-                try (XLock xlock = xServer.lock(XServer.Lockable.WINDOW_MANAGER)) {
-                    window = xServer.windowManager.findWindowByProcessName(processInfo.name);
-                }
-
                 ImageView ivIcon = itemView.findViewById(R.id.IVIcon);
                 ivIcon.setImageResource(R.drawable.taskmgr_process);
-                if (window != null) {
-                    Bitmap icon = xServer.pixmapManager.getWindowIcon(window);
-                    if (icon != null) ivIcon.setImageBitmap(icon);
-                }
+                Bitmap icon = resolveProcessIcon(processInfo);
+                if (icon != null) ivIcon.setImageBitmap(icon);
 
                 if (index >= childCount) container.addView(itemView);
 
-                if (index == numProcesses - 1 && childCount > numProcesses) {
-                    for (int i = childCount - 1; i >= numProcesses; i--) container.removeViewAt(i);
+                if (index >= numProcesses - 1) {
+                    iconCache.keySet().retainAll(seenPids);
+                    if (childCount > numProcesses) {
+                        for (int i = childCount - 1; i >= numProcesses; i--) container.removeViewAt(i);
+                    }
                 }
             }
         });

@@ -113,6 +113,7 @@ public class XServerView extends XServerRendererView implements SurfaceHolder.Ca
     }
     
     public void toggleFullscreen() {
+        fullscreen = !fullscreen;
         toggleFullscreen = true;
         nativeToggleFullscreen();
     }

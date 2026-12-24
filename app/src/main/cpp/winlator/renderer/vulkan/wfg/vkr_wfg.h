@@ -5,6 +5,8 @@
 struct VkrWfg;
 bool vkr_wfg_bind_dispatch(PFN_vkGetInstanceProcAddr gipa, VkInstance instance);
 VkrWfg* vkr_wfg_create(VkDevice device, VkPhysicalDevice physicalDevice);
+VkrWfg* vkr_wfg_create_with_cache(VkDevice device, VkPhysicalDevice physicalDevice,
+                                  VkPipelineCache pipelineCache);
 void vkr_wfg_destroy(VkrWfg* engine);
 void vkr_wfg_configure(VkrWfg* engine, uint32_t multiplier, uint32_t targetRate,
                         uint32_t quality, float refreshRate);

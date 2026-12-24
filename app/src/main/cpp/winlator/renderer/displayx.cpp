@@ -382,8 +382,10 @@ void DisplayX::windowThreadLoop() {
             : std::deque<std::unique_ptr<PresentRequest>>{};
         if (paced) requestUpdate = false;
         if (!changed && requests.empty()) continue;
-        if (vsyncId > -1 && pfnASurfaceTransactionSetFrameTimeline)
+        if (vsyncId > -1 && pfnASurfaceTransactionSetFrameTimeline) {
             pfnASurfaceTransactionSetFrameTimeline(windowTransaction, vsyncId);
+            vsyncId = -1;
+        }
         if (perfMode && isPerformanceHintAPIAvailable()) {
             const double hz = std::isfinite(xServer->refreshRate) ? std::clamp(double(xServer->refreshRate), 24., 1000.) : 60.;
             const int64_t target = int64_t(1000000000. / hz);
@@ -436,7 +438,11 @@ void DisplayX::windowThreadLoop() {
             }
             if (drawable->isDisplayX && request->clientFd >= 0) complete->requests.push_back(std::move(request));
         }
-        if (!complete->requests.empty()) pfnASurfaceTransactionSetOnComplete(windowTransaction, complete.release(), DisplayX::onCompleteCallback);
+        if (!complete->requests.empty()) {
+            pfnASurfaceTransactionSetOnComplete(windowTransaction, complete.release(), DisplayX::onCompleteCallback);
+        } else if (pfnASurfaceTransactionSetOnComplete) {
+            pfnASurfaceTransactionSetOnComplete(windowTransaction, nullptr, DisplayX::onEmptyCompleteCallback);
+        }
         pfnASurfaceTransactionApply(windowTransaction);
         const int64_t work = getCurrentTimeNanos() - workStart;
         lock.unlock();
@@ -451,8 +457,22 @@ void DisplayX::windowThreadLoop() {
     }
 }
 
+void DisplayX::onEmptyCompleteCallback(void *, ASurfaceTransactionStats *) {}
+
 void DisplayX::onCompleteCallback(void *context, ASurfaceTransactionStats *) {
     std::unique_ptr<OnCompleteContext> complete(static_cast<OnCompleteContext*>(context));
+    if (complete->requests.size() == 1) {
+        const auto& request = complete->requests[0];
+        if (!request->peer || (request->presentId == UINT64_MAX && request->presentMode != 2)) return;
+        std::lock_guard lock(request->peer->outputLock);
+        if (request->peer->connected &&
+            !displayx_wire::sendSingleCompletion(request->peer->fd, request->swapchainId,
+                                                 request->presentId, request->imageIndex)) {
+            request->peer->connected = false;
+            shutdown(request->peer->fd, SHUT_RDWR);
+        }
+        return;
+    }
     struct Group { std::shared_ptr<DisplayXPeer> peer; std::vector<displayx_wire::Completion> values; };
     std::unordered_map<DisplayXPeer*, Group> groups;
     for (const auto& request : complete->requests) {

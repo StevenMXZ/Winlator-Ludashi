@@ -75,6 +75,7 @@ VkResult VulkanRendererContext::createGraphicsPipeline(const VkGraphicsPipelineC
         auto status = vk_.CreateGraphicsPipelines(device, pipelineCache, 1, &info, nullptr, output);
         if (status == VK_SUCCESS) return status;
         // Discard a driver-rejected cache before retrying ordinary creation.
+        if (frameGen) vkr_lsfg_set_pipeline_cache(frameGen, VK_NULL_HANDLE);
         auto destroy = reinterpret_cast<PFN_vkDestroyPipelineCache>(vk_.GetDeviceProcAddr(device, "vkDestroyPipelineCache"));
         destroy(device, pipelineCache, nullptr);
         pipelineCache = VK_NULL_HANDLE;
@@ -1237,7 +1238,13 @@ bool VulkanRendererContext::ensureFrameGenerationResources() {
             wfgDispatchReady = vkr_wfg_bind_dispatch(gipa, instance);
             if (!wfgDispatchReady) return false;
         }
-        if (!wfg) wfg = vkr_wfg_create(device, physicalDevice);
+        if (!wfg) {
+#ifdef LUDASHI_NATIVE_X11
+            wfg = vkr_wfg_create_with_cache(device, physicalDevice, pipelineCache);
+#else
+            wfg = vkr_wfg_create(device, physicalDevice);
+#endif
+        }
         if (!wfg) return false;
         vkr_wfg_configure(wfg, frameGenMultiplier, frameGenTargetRate,
                           static_cast<uint32_t>(std::lround(frameGenFlowScale * 100.f)),
@@ -1271,6 +1278,9 @@ bool VulkanRendererContext::ensureFrameGenerationResources() {
             frameGen = vkr_lsfg_create(device, physicalDevice, fallback.c_str(), frameGenShaderFloat16);
         }
         if (!frameGen) return false;
+#ifdef LUDASHI_NATIVE_X11
+        vkr_lsfg_set_pipeline_cache(frameGen, pipelineCache);
+#endif
     }
 
     vkr_lsfg_configure(frameGen, frameGenMultiplier, frameGenTargetRate,

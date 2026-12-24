@@ -1840,18 +1840,33 @@ public class WinlatorHUD extends View {
         return (completeMask & ((7 << 6) | (15 << 12))) != 0;
     }
     private int completeFooterCount() {
-        return Integer.bitCount(completeMask & ((3 << 3) | (7 << 9)));
+        return Integer.bitCount(completeMask & (7 << 9));
     }
     private float completeMiddleHeight() {
-        return (completeMask & 39) != 0 ? completeUnit * 3.4f : (completeMask & 24) != 0 ? completeUnit * 1.6f : 0;
+        return (completeMask & 63) != 0 ? completeUnit * 3.8f : 0;
     }
 
     private void completeRule(Canvas canvas, float left, float right, float y) {
+        completeDivider.setColor(0x33FFFFFF);
         canvas.drawLine(left, y, right, y, completeDivider);
     }
 
     private void completeSplit(Canvas canvas, float x, float top, float height) {
-        canvas.drawLine(x, top + completeUnit * .55f, x, top + height - completeUnit * .55f, completeDivider);
+        completeDivider.setColor(0x2EFFFFFF);
+        canvas.drawLine(x, top + completeUnit * .45f, x, top + height - completeUnit * .45f, completeDivider);
+    }
+
+    private void drawCompleteSubBox(Canvas canvas, float left, float top, float right, float bottom) {
+        if (right <= left || bottom <= top) return;
+        float r = completeUnit * 0.42f;
+        completeBar.setStyle(Paint.Style.FILL);
+        completeBar.setColor(0x16FFFFFF);
+        canvas.drawRoundRect(left, top, right, bottom, r, r, completeBar);
+        completeBar.setStyle(Paint.Style.STROKE);
+        completeBar.setStrokeWidth(Math.max(1f, completeUnit / 14f));
+        completeBar.setColor(0x22FFFFFF);
+        canvas.drawRoundRect(left, top, right, bottom, r, r, completeBar);
+        completeBar.setStyle(Paint.Style.FILL);
     }
 
     // All geometry is bounded by the chosen layout, never by live numeric values.
@@ -1882,7 +1897,7 @@ public class WinlatorHUD extends View {
     private boolean completeFpsVisible() { return completeEnabled(0) || completeEnabled(1); }
 
     private void completeFps(Canvas canvas, float left, float right, float top, float height) {
-        float baseline = top + height * .5f - (completeTitle.ascent() + completeTitle.descent()) * .5f;
+        float baseline = top + height * .52f - (completeTitle.ascent() + completeTitle.descent()) * .5f;
         canvas.save(); canvas.clipRect(left, top, right, top + height);
         float x = left;
         if (completeEnabled(0)) {
@@ -1899,113 +1914,198 @@ public class WinlatorHUD extends View {
         }
         if (completeFpsVisible()) {
             completeLabel.setColor(C_FPS);
-            canvas.drawText("FPS", x + completeGap(), baseline, completeLabel);
+            canvas.drawText("FPS", x + completeGap() * 0.7f, baseline, completeLabel);
         }
         canvas.restore();
     }
 
     private void completeHistory(Canvas canvas, float left, float right, float top, float height) {
-        if (completeEnabled(5)) {
-            float bottom = top + height - completeUnit * 1.25f;
-            float graphHeight = Math.max(completeUnit, height - completeUnit * 1.7f);
-            float step = (right - left) / completeGraph.length;
+        drawCompleteSubBox(canvas, left, top, right, top + height);
+        float innerPad = completeGap() * 0.65f;
+        float gLeft = left + innerPad;
+        float gRight = right - innerPad;
+        float gTop = top + innerPad * 0.8f;
+        float gBottom = top + height - innerPad * 0.8f;
+        float graphHeight = Math.max(completeUnit * 0.8f, gBottom - gTop);
+
+        if (completeEnabled(5) && gRight > gLeft) {
+            // Subtle 16.6ms (60 FPS) and 33.3ms (30 FPS) reference guides.
+            completeDivider.setColor(0x1EFFFFFF);
+            float y16 = gBottom - (16.667f / 50f) * graphHeight;
+            float y33 = gBottom - (33.333f / 50f) * graphHeight;
+            canvas.drawLine(gLeft, y16, gRight, y16, completeDivider);
+            canvas.drawLine(gLeft, y33, gRight, y33, completeDivider);
+
+            float step = (gRight - gLeft) / completeGraph.length;
             float mean = productionIntervals.mean;
             float threshold = Float.isFinite(mean) ? Math.max(1f, mean) * 1.5f : 33.333f;
             float previousX = 0, previousY = 0;
             boolean connected = false;
-            completeBar.setStrokeWidth(Math.max(1f, completeUnit / 9));
+            completeBar.setStrokeWidth(Math.max(1.2f, completeUnit / 8.5f));
             for (int i = 0; i < completeCount; i++) {
                 float sample = completeGraph[i];
                 if (!Float.isFinite(sample)) { connected = false; continue; }
-                float x = left + (i + completeGraph.length - completeCount) * step;
-                float y = bottom - Math.min(1f, sample / 50f) * graphHeight;
+                float x = gLeft + (i + completeGraph.length - completeCount) * step;
+                float y = gBottom - Math.min(1f, sample / 50f) * graphHeight;
                 completeBar.setColor(sample > threshold ? C_BATT : C_FPS);
                 if (connected) canvas.drawLine(previousX, previousY, x, y, completeBar);
                 previousX = x; previousY = y; connected = true;
             }
         }
-        if ((completeMask & 60) != 0) {
-            canvas.save(); canvas.clipRect(left, top, right, top + height);
-            canvas.drawText(completeSourceLabel, left, top + height - completeUnit * .25f, completeMuted);
-            canvas.restore();
-        }
     }
 
     private void drawCompleteHorizontal(Canvas canvas, float pad, float right) {
-        float top = pad, headerHeight = completeHeaderVisible() ? completeUnit * 2.7f : 0;
+        float top = pad;
+        float gap = completeGap();
+        float innerWidth = right - pad;
+
+        // Block 1: Hardware Identity + Utilization Strip (with micro load bars)
+        float headerHeight = completeHeaderVisible() ? completeUnit * 2.85f : 0;
+        if (headerHeight > 0) {
+            boolean showGpu = completeEnabled(12);
+            boolean showRend = completeEnabled(13);
+            int loadCount = 0;
+            for (int i = 0; i < completeRowsCount; i++) if (completeKinds[i] <= 8) loadCount++;
+
+            float x = pad;
+            if (showGpu || showRend) {
+                String hwText = (showGpu && showRend) ? (completeGpuName + " · " + strRend)
+                        : (showGpu ? completeGpuName : strRend);
+                float hwDesired = completeLabel.measureText(hwText) + gap * 2.2f;
+                float hwMax = loadCount > 0 ? innerWidth * 0.44f : innerWidth;
+                float hwW = Math.min(hwMax, Math.max(completeUnit * 7f, hwDesired));
+                drawCompleteSubBox(canvas, x, top + completeUnit * 0.15f, x + hwW, top + headerHeight - completeUnit * 0.25f);
+                canvas.save();
+                canvas.clipRect(x + gap * 0.8f, top, x + hwW - gap * 0.8f, top + headerHeight);
+                float baseY = top + completeUnit * 1.72f;
+                float tx = x + gap * 0.9f;
+                if (showGpu) {
+                    completeLabel.setColor(C_GPU_NAME);
+                    canvas.drawText(completeGpuName, tx, baseY, completeLabel);
+                    tx += completeLabel.measureText(completeGpuName);
+                }
+                if (showGpu && showRend) {
+                    completeMuted.setColor(0x88FFFFFF);
+                    canvas.drawText(" · ", tx, baseY, completeMuted);
+                    tx += completeMuted.measureText(" · ");
+                }
+                if (showRend) {
+                    completeLabel.setColor(C_REND);
+                    canvas.drawText(strRend, tx, baseY, completeLabel);
+                }
+                canvas.restore();
+                x += hwW + gap;
+            }
+
+            if (loadCount > 0 && right > x) {
+                float loadWeights = 0f;
+                for (int i = 0; i < completeRowsCount; i++) if (completeKinds[i] <= 8)
+                    loadWeights += (completeKinds[i] == 7 && completeEnabled(14)) ? 1.85f : 1.0f;
+                float loadUnit = loadWeights > 0 ? (right - x) / loadWeights : 0;
+                drawCompleteSubBox(canvas, x, top + completeUnit * 0.15f, right, top + headerHeight - completeUnit * 0.25f);
+                float lx = x;
+                boolean firstLoad = true;
+                for (int i = 0; i < completeRowsCount; i++) if (completeKinds[i] <= 8) {
+                    float cellW = loadUnit * ((completeKinds[i] == 7 && completeEnabled(14)) ? 1.85f : 1.0f);
+                    if (!firstLoad) completeSplit(canvas, lx, top + completeUnit * 0.15f, headerHeight - completeUnit * 0.4f);
+                    firstLoad = false;
+                    float cLeft = lx + gap * 0.75f;
+                    float cRight = lx + cellW - gap * 0.75f;
+                    completeCell(canvas, completeRows[i], completeValues[i], completeColors[i].getColor(),
+                            cLeft, cRight, top + completeUnit * 1.62f, true);
+                    if (completePercent[i] >= 0 && cRight > cLeft) {
+                        float barY = top + completeUnit * 2.15f;
+                        float barH = Math.max(1.5f, completeUnit * 0.16f);
+                        float barR = barH * 0.5f;
+                        completeBar.setColor(0x28FFFFFF);
+                        canvas.drawRoundRect(cLeft, barY, cRight, barY + barH, barR, barR, completeBar);
+                        float fillW = (cRight - cLeft) * Math.max(0f, Math.min(100, completePercent[i])) / 100f;
+                        if (fillW > 0.5f) {
+                            completeBar.setColor(completeColors[i].getColor());
+                            canvas.drawRoundRect(cLeft, barY, cLeft + fillW, barY + barH, barR, barR, completeBar);
+                        }
+                    }
+                    lx += cellW;
+                }
+            }
+            top += headerHeight + gap * 0.45f;
+        }
+
+        // Block 2: Performance (FPS) + Grouped Frame Pacing (AVG / P99 / JIT) + Frametime Graph
         float middleHeight = completeMiddleHeight();
-        float weights = (completeEnabled(12) ? 1.5f : 0) + (completeEnabled(13) ? .9f : 0);
-        for (int i = 0; i < completeRowsCount; i++) if (completeKinds[i] <= 8)
-            weights += completeKinds[i] == 7 && completeEnabled(14) ? 2.9f : 1.2f;
-        float unit = weights > 0 ? (right - pad) / weights : 0;
-        float x = pad;
-        if (completeEnabled(12)) {
-            float end = x + unit * 1.5f;
-            completeCell(canvas, completeGpuName, null, C_GPU_NAME, x, end - completeGap(), top + completeUnit * 1.7f, false);
-            x = end;
-        }
-        if (completeEnabled(13)) {
-            if (x > pad) completeSplit(canvas, x, top, headerHeight);
-            float end = x + unit * .9f;
-            completeCell(canvas, strRend, null, C_REND, x + (x > pad ? completeGap() : 0), end - completeGap(), top + completeUnit * 1.7f, false);
-            x = end;
-        }
-        for (int i = 0; i < completeRowsCount; i++) if (completeKinds[i] <= 8) {
-            if (x > pad) completeSplit(canvas, x, top, headerHeight);
-            float end = x + unit * (completeKinds[i] == 7 && completeEnabled(14) ? 2.9f : 1.2f);
-            completeCell(canvas, completeRows[i], completeValues[i], completeColors[i].getColor(),
-                x + (x > pad ? completeGap() : 0), end - completeGap(), top + completeUnit * 1.7f, false);
-            x = end;
-        }
-        if (headerHeight > 0) completeRule(canvas, pad, right, top += headerHeight);
-        boolean fps = completeFpsVisible();
-        float fpsRight = pad + (right - pad) * (frameGenerationActive ? .3f : .18f);
-        x = pad;
-        if (fps) { completeFps(canvas, pad, fpsRight - completeGap(), top, middleHeight); x = fpsRight; }
-        if (completeEnabled(2)) {
-            if (x > pad) completeSplit(canvas, x, top, middleHeight);
-            float end = x + (right - pad) * .16f;
-            canvas.drawText(completeAverage, x + (x > pad ? completeGap() : 0), top + middleHeight * .6f, completeText);
-            x = end;
-        }
-        if ((completeMask & 60) != 0) {
-            if (x > pad) completeSplit(canvas, x, top, middleHeight);
-            completeHistory(canvas, x + (x > pad ? completeGap() : 0), right, top + completeUnit * .2f, middleHeight - completeUnit * .3f);
-        }
         if (middleHeight > 0) {
-            top += middleHeight;
-            if (completeFooterCount() > 0) completeRule(canvas, pad, right, top);
+            boolean fps = completeFpsVisible();
+            boolean hasPacing = completeEnabled(2) || completeEnabled(3) || completeEnabled(4);
+            boolean hasGraph = completeEnabled(5);
+            float x = pad;
+
+            if (fps) {
+                float fpsW = innerWidth * (frameGenerationActive ? 0.30f : 0.21f);
+                drawCompleteSubBox(canvas, x, top, x + fpsW, top + middleHeight);
+                completeFps(canvas, x + gap * 0.85f, x + fpsW - gap * 0.7f, top, middleHeight);
+                x += fpsW + gap;
+            }
+
+            if (hasPacing) {
+                float pacingW = hasGraph ? innerWidth * 0.28f : (right - x);
+                drawCompleteSubBox(canvas, x, top, x + pacingW, top + middleHeight);
+                int rows = (completeEnabled(2) ? 1 : 0) + (completeEnabled(3) ? 1 : 0) + (completeEnabled(4) ? 1 : 0);
+                float rowH = middleHeight / Math.max(1, rows);
+                float py = top;
+                float pLeft = x + gap * 0.85f;
+                float pRight = x + pacingW - gap * 0.85f;
+                if (completeEnabled(2)) {
+                    completeDetailCell(canvas, "AVG", completeAverage, 0xFFE6EDF3, pLeft, pRight, py + rowH * 0.72f, true);
+                    py += rowH;
+                }
+                if (completeEnabled(3)) {
+                    completeDetailCell(canvas, "P99", completeP99, 0xFFD7C2A1, pLeft, pRight, py + rowH * 0.72f, true);
+                    py += rowH;
+                }
+                if (completeEnabled(4)) {
+                    completeDetailCell(canvas, "JIT", completeJitter, 0xFFD7C2A1, pLeft, pRight, py + rowH * 0.72f, true);
+                }
+                x += pacingW + gap;
+            }
+
+            if (hasGraph && right > x) {
+                completeHistory(canvas, x, right, top, middleHeight);
+            }
+            top += middleHeight + gap * 0.45f;
         }
+
+        // Block 3: Dedicated Power & Thermals Footer (PWR · CPU TEMP · BAT)
         int footerCount = completeFooterCount();
-        float footerWeight = (completeEnabled(3) ? 1.1f : 0) + (completeEnabled(4) ? 1.35f : 0)
-            + (completeEnabled(9) ? .85f : 0) + (completeEnabled(10) ? 1.25f : 0) + (completeEnabled(11) ? .95f : 0);
-        float footerUnit = footerCount > 0 ? (right - pad) / footerWeight : 0;
-        x = pad;
-        if (completeEnabled(3)) {
-            float cell = footerUnit * 1.1f;
-            completeDetailCell(canvas, "P99", completeP99, 0xffd7c2a1, x, x + cell - completeGap(), top + completeUnit * 1.8f, false); x += cell;
-        }
-        if (completeEnabled(4)) {
-            float cell = footerUnit * 1.35f;
-            if (x > pad) completeSplit(canvas, x, top, completeUnit * 2.7f);
-            completeDetailCell(canvas, "Jitter", completeJitter, 0xffd7c2a1, x + (x > pad ? completeGap() : 0), x + cell - completeGap(), top + completeUnit * 1.8f, false); x += cell;
-        }
-        for (int i = 0; i < completeRowsCount; i++) if (completeKinds[i] > 8) {
-            float cell = footerUnit * (completeKinds[i] == 9 ? .85f : completeKinds[i] == 10 ? 1.25f : .95f);
-            if (x > pad) completeSplit(canvas, x, top, completeUnit * 2.7f);
-            completeDetailCell(canvas, completeRows[i], completeValues[i], completeColors[i].getColor(),
-                x + (x > pad ? completeGap() : 0), x + cell - completeGap(), top + completeUnit * 1.8f, false); x += cell;
+        if (footerCount > 0) {
+            float footerH = completeUnit * 2.35f;
+            drawCompleteSubBox(canvas, pad, top, right, top + footerH);
+            float cellW = innerWidth / footerCount;
+            float fx = pad;
+            boolean firstFooter = true;
+            for (int i = 0; i < completeRowsCount; i++) if (completeKinds[i] > 8) {
+                if (!firstFooter) completeSplit(canvas, fx, top, footerH);
+                firstFooter = false;
+                float cLeft = fx + gap * 0.85f;
+                float cRight = fx + cellW - gap * 0.85f;
+                float dotR = Math.max(2f, completeUnit * 0.22f);
+                float midY = top + footerH * 0.52f;
+                completeBar.setColor(completeColors[i].getColor());
+                canvas.drawCircle(cLeft + dotR, midY, dotR, completeBar);
+                completeDetailCell(canvas, completeRows[i], completeValues[i], completeColors[i].getColor(),
+                        cLeft + dotR * 2f + gap * 0.45f, cRight, top + footerH * 0.70f, true);
+                fx += cellW;
+            }
         }
     }
 
     private void drawComplete(Canvas canvas) {
-        float pad = completeGap() * 1.5f, right = getWidth() - pad;
+        float pad = completeGap() * 1.4f, right = getWidth() - pad;
         bgRect.set(0, 0, getWidth(), getHeight());
         canvas.drawRoundRect(bgRect, CORNER * completeUnit / TS, CORNER * completeUnit / TS, pBg);
         if (completeHorizontal) { drawCompleteHorizontal(canvas, pad, right); return; }
         float y = pad;
         if (completeLayout != 2 && (completeEnabled(12) || completeEnabled(13))) {
-            float split = completeEnabled(12) && completeEnabled(13) ? pad + (right - pad) * .7f : right;
+            float split = completeEnabled(12) && completeEnabled(13) ? pad + (right - pad) * .68f : right;
             if (completeEnabled(12)) completeCell(canvas, completeGpuName, null, C_GPU_NAME, pad, split - completeGap(), y + completeUnit * 1.8f, false);
             if (completeEnabled(13)) {
                 if (completeEnabled(12)) completeSplit(canvas, split, y, completeUnit * 2.7f);
@@ -2019,37 +2119,38 @@ public class WinlatorHUD extends View {
             if (completeEnabled(2)) {
                 boolean fps = completeFpsVisible();
                 if (fps) completeSplit(canvas, split, y, completeUnit * 3.2f);
-                completeCell(canvas, completeAverage, null, C_WHITE, fps ? split + completeGap() : pad, right, y + completeUnit * 2.3f, false);
+                completeDetailCell(canvas, "AVG", completeAverage, 0xFFE6EDF3, fps ? split + completeGap() : pad, right, y + completeUnit * 2.1f, true);
             }
             completeRule(canvas, pad, right, y += completeUnit * 3.2f);
         }
-        if ((completeMask & 60) != 0) {
-            float height = completeUnit * (completeEnabled(5) ? 3.2f : 1.6f);
-            completeHistory(canvas, pad, right, y, height);
+        if (completeEnabled(5)) {
+            float height = completeUnit * 3.2f;
+            completeHistory(canvas, pad, right, y + completeUnit * 0.25f, height - completeUnit * 0.5f);
             completeRule(canvas, pad, right, y += height);
         }
         if (completeLayout == 2) return;
         if (completeEnabled(3) || completeEnabled(4)) {
-            float split = pad + (right - pad) * .48f;
-            if (completeEnabled(3)) completeDetailCell(canvas, "P99", completeP99, 0xffd7c2a1, pad, completeEnabled(4) ? split - completeGap() : right, y + completeUnit * 1.9f, false);
+            float split = pad + (right - pad) * .50f;
+            if (completeEnabled(3)) completeDetailCell(canvas, "P99", completeP99, 0xffd7c2a1, pad, completeEnabled(4) ? split - completeGap() : right, y + completeUnit * 1.9f, true);
             if (completeEnabled(4)) {
                 if (completeEnabled(3)) completeSplit(canvas, split, y, completeUnit * 2.7f);
-                completeDetailCell(canvas, "Jitter", completeJitter, 0xffd7c2a1, completeEnabled(3) ? split + completeGap() : pad, right, y + completeUnit * 1.9f, false);
+                completeDetailCell(canvas, "JIT", completeJitter, 0xffd7c2a1, completeEnabled(3) ? split + completeGap() : pad, right, y + completeUnit * 1.9f, true);
             }
             completeRule(canvas, pad, right, y += completeUnit * 2.7f);
         }
         for (int i = 0; i < completeRowsCount; i++) {
             int kind = completeKinds[i];
             boolean bar = kind <= 8 && completeEnabled(kind);
-            float height = completeUnit * (bar ? 3.6f : 2.7f);
+            float height = completeUnit * (bar ? 3.5f : 2.6f);
             completeCell(canvas, completeRows[i], completeValues[i], completeColors[i].getColor(), pad, right, y + completeUnit * 1.8f, true);
             if (bar) {
-                float barY = y + completeUnit * 2.65f, barHeight = Math.max(1f, completeUnit * .16f);
-                completeBar.setColor(C_SEP);
-                canvas.drawRect(pad, barY, right, barY + barHeight, completeBar);
+                float barY = y + completeUnit * 2.55f, barHeight = Math.max(1.5f, completeUnit * .18f);
+                float barR = barHeight * 0.5f;
+                completeBar.setColor(0x28FFFFFF);
+                canvas.drawRoundRect(pad, barY, right, barY + barHeight, barR, barR, completeBar);
                 if (completePercent[i] >= 0) {
                     completeBar.setColor(completeColors[i].getColor());
-                    canvas.drawRect(pad, barY, pad + (right - pad) * Math.min(100, completePercent[i]) / 100f, barY + barHeight, completeBar);
+                    canvas.drawRoundRect(pad, barY, pad + (right - pad) * Math.min(100, completePercent[i]) / 100f, barY + barHeight, barR, barR, completeBar);
                 }
             }
             y += height;

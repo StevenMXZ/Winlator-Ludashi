@@ -13,7 +13,7 @@ namespace ludashi::x11 {
 namespace {
 
 constexpr size_t maximumFrameSize = 16 * 1024 * 1024;
-constexpr size_t readSize = 16 * 1024;
+constexpr size_t readSize = 64 * 1024;
 constexpr size_t descriptorCapacity = 16;
 static_assert(std::endian::native == std::endian::little);
 
@@ -114,7 +114,16 @@ bool RequestStream::EnsureAvailable(size_t required, bool allowSocketRead) {
         const ssize_t bytes = recvmsg(socket, &message, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
         if (bytes < 0 && errno == EINTR) continue;
         if (bytes < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return false;
-        if (bytes <= 0) throw std::runtime_error("X11 client socket closed");
+        if (bytes == 0) {
+            if (tail == head) {
+                closed = true;
+                return false;
+            }
+            throw std::runtime_error("X11 client socket closed mid-request");
+        }
+        if (bytes < 0) {
+            throw std::runtime_error(std::string("X11 client read failed: ") + std::strerror(errno));
+        }
 
         for (auto* header = CMSG_FIRSTHDR(&message); header; header = CMSG_NXTHDR(&message, header)) {
             if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS) continue;

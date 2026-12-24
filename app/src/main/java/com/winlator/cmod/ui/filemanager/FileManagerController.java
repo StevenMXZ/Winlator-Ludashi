@@ -82,12 +82,18 @@ public class FileManagerController {
         this.activity = activity;
         UiStrings.install(activity);
         this.modelSink = modelSink;
-        containerManager = new ContainerManager(activity);
 
         File startDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
         if (!startDir.exists()) startDir = Environment.getExternalStorageDirectory();
         currentDriveRoot = inferDriveRoot(startDir);
         currentDir = startDir;
+    }
+
+    private ContainerManager getContainerManager() {
+        if (containerManager == null) {
+            containerManager = new ContainerManager(activity);
+        }
+        return containerManager;
     }
 
     // True while the route is in composition; model pushes are dropped otherwise — async
@@ -199,6 +205,11 @@ public class FileManagerController {
             }
 
             @Override
+            public void onInstallDriver(String path) {
+                installDriverPackage(new File(path));
+            }
+
+            @Override
             public void onShowProperties(String path) {
                 showProperties(new File(path));
             }
@@ -283,28 +294,12 @@ public class FileManagerController {
 
     private List<FileEntryUiModel> buildEntries(File dir, boolean includeHidden) {
         File[] files = dir.listFiles();
-        List<File> fileList = new ArrayList<>();
-        if (files != null) {
-            for (File f : files) {
-                if (!includeHidden && f.getName().startsWith(".")) continue;
-                fileList.add(f);
-            }
-        }
+        if (files == null || files.length == 0) return Collections.emptyList();
 
-        Collections.sort(fileList, (f1, f2) -> {
-            if (f1.isDirectory() && !f2.isDirectory()) return -1;
-            if (!f1.isDirectory() && f2.isDirectory()) return 1;
-            if (!f1.isDirectory() && !f2.isDirectory()) {
-                boolean isExe1 = isExecutable(f1);
-                boolean isExe2 = isExecutable(f2);
-                if (isExe1 && !isExe2) return -1;
-                if (!isExe1 && isExe2) return 1;
-            }
-            return f1.getName().compareToIgnoreCase(f2.getName());
-        });
-
-        List<FileEntryUiModel> result = new ArrayList<>(fileList.size());
-        for (File file : fileList) {
+        List<FileEntryUiModel> result = new ArrayList<>(files.length);
+        for (File file : files) {
+            String name = file.getName();
+            if (!includeHidden && name.startsWith(".")) continue;
             boolean isDir = file.isDirectory();
             boolean executable = !isDir && isExecutable(file);
             boolean wcp = !isDir && isWcpPackage(file);
@@ -312,7 +307,7 @@ public class FileManagerController {
             FileManagerIcon icon;
             String iconCachePath = null;
             int itemCount = -1;
-            String displayName = file.getName();
+            String displayName = name;
             if (isDir) {
                 icon = FileManagerIcon.FOLDER;
                 String[] children = file.list();
@@ -327,10 +322,16 @@ public class FileManagerController {
                 icon = FileManagerIcon.FILE;
             }
             result.add(new FileEntryUiModel(
-                    file.getAbsolutePath(), file.getName(), displayName, isDir, executable, archive,
+                    file.getAbsolutePath(), name, displayName, isDir, executable, archive,
                     wcp, file.length(), file.lastModified(), itemCount, icon, iconCachePath
             ));
         }
+
+        Collections.sort(result, (e1, e2) -> {
+            if (e1.isDirectory() != e2.isDirectory()) return e1.isDirectory() ? -1 : 1;
+            if (!e1.isDirectory() && e1.isExecutable() != e2.isExecutable()) return e1.isExecutable() ? -1 : 1;
+            return e1.getName().compareToIgnoreCase(e2.getName());
+        });
         return result;
     }
 
@@ -500,7 +501,7 @@ public class FileManagerController {
     }
 
     private void handleDriveCSelection() {
-        ArrayList<Container> containers = containerManager.getContainers();
+        ArrayList<Container> containers = getContainerManager().getContainers();
         if (containers == null || containers.isEmpty()) {
             ThemedAlertHost.info(activity, "No Containers", "You need to create a container first to access Drive C:.");
             return;
@@ -556,7 +557,7 @@ public class FileManagerController {
     }
 
     private void performContainerAction(File file, ContainerAction action) {
-        ArrayList<Container> containers = containerManager.getContainers();
+        ArrayList<Container> containers = getContainerManager().getContainers();
         if (containers == null || containers.isEmpty()) {
             WinToast.show(activity, UiStrings.get(R.string.ui_create_a_container_first), Toast.LENGTH_SHORT);
             return;
@@ -1334,9 +1335,13 @@ public class FileManagerController {
     private void installWcpPackage(File file) {
         if (file == null || !file.isFile()) return;
         View overlay = ThemedProgressHost.show(activity, UiStrings.get(R.string.fm_installing_component), null);
+        ThemedProgressHost.update(overlay, 0, file.getName());
         ioExecutor.execute(() -> {
             com.winlator.cmod.contents.ContentsManager manager = new com.winlator.cmod.contents.ContentsManager(activity);
-            manager.extraContentFile(android.net.Uri.fromFile(file), new com.winlator.cmod.contents.ContentsManager.OnInstallFinishedCallback() {
+            manager.extraContentFile(
+                    android.net.Uri.fromFile(file),
+                    progress -> mainHandler.post(() -> ThemedProgressHost.update(overlay, Math.max(0, Math.min(100, progress)), file.getName())),
+                    new com.winlator.cmod.contents.ContentsManager.OnInstallFinishedCallback() {
                 @Override
                 public void onFailed(com.winlator.cmod.contents.ContentsManager.InstallFailedReason reason, Exception e) {
                     com.winlator.cmod.contents.ContentsManager.cleanTmpDir(activity);
@@ -1378,6 +1383,102 @@ public class FileManagerController {
                 }
             });
         });
+    }
+
+    private void installDriverPackage(File file) {
+        if (file == null || !file.isFile()) return;
+        View overlay = ThemedProgressHost.show(activity, UiStrings.get(R.string.fm_installing_driver), null);
+        ThemedProgressHost.update(overlay, 50, file.getName());
+        ioExecutor.execute(() -> {
+            try {
+                com.winlator.cmod.contents.DriverPackageInstaller.Result res =
+                        com.winlator.cmod.contents.DriverPackageInstaller.install(activity, android.net.Uri.fromFile(file));
+                mainHandler.post(() -> {
+                    ThemedProgressHost.dismiss(overlay);
+                    WinToast.show(activity, UiStrings.get(R.string.fm_driver_installed, res.id), Toast.LENGTH_LONG);
+                });
+            } catch (Exception e) {
+                String detail = e.getMessage();
+                String msg = (detail != null && !detail.isEmpty())
+                        ? UiStrings.get(R.string.fm_driver_install_failed) + ": " + detail
+                        : UiStrings.get(R.string.fm_driver_install_failed);
+                mainHandler.post(() -> {
+                    ThemedProgressHost.dismiss(overlay);
+                    WinToast.show(activity, msg, Toast.LENGTH_LONG);
+                });
+            }
+        });
+    }
+
+    public static String detectDriverPackageLabel(File file) {
+        if (file == null || !file.isFile() || !file.getName().toLowerCase(Locale.ENGLISH).endsWith(".zip")) {
+            return null;
+        }
+        try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(file)) {
+            String prefix = "";
+            java.util.zip.ZipEntry metaEntry = zip.getEntry("meta.json");
+            if (metaEntry == null) {
+                String candidateRoot = null;
+                boolean multipleRoots = false;
+                int count = 0;
+                java.util.Enumeration<? extends java.util.zip.ZipEntry> entries = zip.entries();
+                while (entries.hasMoreElements() && ++count <= 4096) {
+                    String name = entries.nextElement().getName();
+                    if (name == null || name.isEmpty()) continue;
+                    int slash = name.indexOf('/');
+                    if (slash <= 0) {
+                        multipleRoots = true;
+                        break;
+                    }
+                    String root = name.substring(0, slash + 1);
+                    if (candidateRoot == null) candidateRoot = root;
+                    else if (!candidateRoot.equals(root)) {
+                        multipleRoots = true;
+                        break;
+                    }
+                }
+                if (count > 4096) return null;
+                if (!multipleRoots && candidateRoot != null) {
+                    prefix = candidateRoot;
+                    metaEntry = zip.getEntry(prefix + "meta.json");
+                }
+            }
+            if (metaEntry == null || metaEntry.isDirectory() || metaEntry.getSize() > 65536L) return null;
+
+            byte[] buf = new byte[4096];
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            try (java.io.InputStream in = zip.getInputStream(metaEntry)) {
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    if (out.size() + n > 65536) return null;
+                    out.write(buf, 0, n);
+                }
+            }
+            org.json.JSONObject meta = new org.json.JSONObject(new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8));
+            String type = meta.optString("type", "").trim();
+            String name = meta.optString("name", "").trim();
+            String version = meta.optString("driverVersion", "").trim();
+            String libName = meta.optString("libraryName", "").trim();
+
+            if ("gladio".equalsIgnoreCase(type)) {
+                if (!prefix.isEmpty()) return null;
+                return !name.isEmpty() ? name : (!version.isEmpty() ? "Gladio " + version : "Gladio");
+            }
+            if ("freedreno".equalsIgnoreCase(type)) {
+                if (!prefix.isEmpty()) return null;
+                return !name.isEmpty() ? name : (!version.isEmpty() ? "Freedreno " + version : "Freedreno");
+            }
+            if (name.isEmpty() || libName.isEmpty()
+                    || name.equals(".") || name.equals("..")
+                    || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf('\u0000') >= 0
+                    || libName.startsWith("libGL.so")) {
+                return null;
+            }
+            if (zip.getEntry(prefix + libName) == null) return null;
+            return (!version.isEmpty() && !name.contains(version)) ? (name + " (" + version + ")") : name;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private void confirmDelete(List<String> paths) {

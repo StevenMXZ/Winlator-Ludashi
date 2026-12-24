@@ -38,6 +38,8 @@ public:
     bool IsWaiting() const { return pendingImport || !await_fences.empty(); }
     bool HasPendingRequests() const { return requestsPending; }
     bool IsInputSuspended() const { return inputSuspended; }
+    bool IsClosed() const { return is_dead || requestStream.IsClosed(); }
+    bool HasShmReadDeadline() const { return shmReadDeadline != std::chrono::steady_clock::time_point{}; }
     int ShmReadTimeoutMs(std::chrono::steady_clock::time_point now, int limit) const;
     void SendPacket(const void* data, size_t size) { WriteImmediately(data, size); }
     u16 Sequence() const { return sequence; }

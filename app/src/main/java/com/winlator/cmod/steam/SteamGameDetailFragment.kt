@@ -36,7 +36,8 @@ class SteamGameDetailFragment : Fragment() {
         val context = requireContext()
         val title = SteamGames.info(context, appId).optJSONObject("common")?.optString("name").orEmpty().ifBlank { "Steam $appId" }
         SteamLibrary.requestArtwork(context, "steam://$appId", "banner")
-        return GameDetailComposeHost.createSteam(context, title, File(context.cacheDir, "steam-art/$appId-banner.jpg").path, appId, object : SteamDetailCallbacks {
+        val initialArt = SteamLibrary.artworkPath(context, appId, "banner") ?: SteamLibrary.artworkPath(context, appId, "cover")
+        return GameDetailComposeHost.createSteam(context, title, initialArt, appId, object : SteamDetailCallbacks {
             override fun onPlay() {
                 val shortcut = SteamGames.shortcut(context, appId)
                 if (shortcut == null || !SteamGames.configured(context, appId)) { setupPlay(true); return }

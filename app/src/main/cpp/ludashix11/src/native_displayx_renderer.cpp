@@ -6,6 +6,9 @@
 #include <android/hdr_metadata.h>
 #include <sys/syscall.h>
 #include <dlfcn.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 namespace ludashi::x11 {
 namespace {
@@ -93,6 +96,7 @@ class DisplayXNativeRenderer final : public NativeRenderer {
         sp<HardwareBuffer> image;
         u64 drawable{}, revision{}, seen{};
         std::weak_ptr<NativeExternalFrame> presentation;
+        std::weak_ptr<PresentTicket> ticket;
         bool attached{}, stateValid{}, visible{}, opaque{}, backPressure{};
         ARect source{}, destination{};
         u64 layoutRevision{};
@@ -134,6 +138,7 @@ class DisplayXNativeRenderer final : public NativeRenderer {
     NativeMagnifierPan pan;
     NativeBackendGeometry geometry;
     u64 layoutRevision{};
+    int64_t lastFrameTimeline{-1};
     std::chrono::steady_clock::time_point target{};
     static void OnComplete(void *value, ASurfaceTransactionStats *) {
         std::unique_ptr<Callback> callback(static_cast<Callback *>(value));
@@ -182,7 +187,17 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             const auto *source =
                 reinterpret_cast<const u32 *>(pixels->data() + size_t(y) * drawable->GetStride());
             auto *destination = static_cast<u32 *>(address) + size_t(y) * description.stride;
-            for (u32 x = 0; x < drawable->GetWidth(); ++x) {
+            u32 x = 0;
+#if defined(__aarch64__)
+            for (const u32 width = drawable->GetWidth(); x + 16 <= width; x += 16) {
+                uint8x16x4_t px = vld4q_u8(reinterpret_cast<const uint8_t *>(source + x));
+                const uint8x16_t tmp = px.val[0];
+                px.val[0] = px.val[2];
+                px.val[2] = tmp;
+                vst4q_u8(reinterpret_cast<uint8_t *>(destination + x), px);
+            }
+#endif
+            for (; x < drawable->GetWidth(); ++x) {
                 const u32 pixel = source[x];
                 destination[x] = (pixel & 0xff00ff00u) | ((pixel & 0xffu) << 16) | ((pixel >> 16) & 0xffu);
             }
@@ -192,7 +207,8 @@ class DisplayXNativeRenderer final : public NativeRenderer {
     }
     void SetLayer(ASurfaceTransaction *transaction, u64 key, const sp<NativeDrawable> &drawable,
                   const sp<const std::vector<u8>> &pixels, u64 revision, int x, int y, int w, int h,
-                  int order, bool opaque, bool cursor, const sp<NativeExternalFrame> &external = {}) {
+                  int order, bool opaque, bool cursor, const sp<NativeExternalFrame> &external = {},
+                  const sp<PresentTicket> &ticket = {}) {
         auto &layer = layers[key];
         layer.seen = sceneSerial;
         if (!layer.control) {
@@ -234,8 +250,9 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             layer.attached = false;
             return;
         }
+        const bool ticketChanged = ticket && layer.ticket.lock() != ticket;
         const bool changed = layer.drawable != drawable->ID() || layer.revision != revision ||
-                             layer.opaque != opaque;
+                             layer.opaque != opaque || (ticketChanged && !drawable->HardwareBuffer());
         if (changed) {
             // Imported AHBs are already retained by the selected NativeFrame and
             // by SurfaceControl after apply. Avoid a shared wrapper allocation
@@ -244,11 +261,12 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             layer.drawable = drawable->ID();
             layer.revision = revision;
         }
-        if (changed || !layer.attached || (external && layer.presentation.lock() != external)) {
+        if (changed || !layer.attached || (external && layer.presentation.lock() != external) || ticketChanged) {
             int fence = external && external->fence >= 0 ? dup(external->fence) : -1;
             api->buffer(transaction, layer.control, drawable->HardwareBuffer()
                             ? drawable->HardwareBuffer() : layer.image->value, fence);
             layer.presentation = external;
+            layer.ticket = ticket;
             layer.attached = true;
         }
         auto sameRect = [](const ARect &a, const ARect &b) {
@@ -280,7 +298,7 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             if (api->cta) api->cta(transaction, layer.control, &cta);
             layer.hdr = external->hdr; layer.hasHdr = true;
         }
-        const bool backPressure = !cursor && (external ? external->presentMode == 2 : config.presentMode == 2);
+        const bool backPressure = !cursor && external && external->presentMode == 2;
         if (api->backPressure && (!layer.stateValid || layer.backPressure != backPressure))
             api->backPressure(transaction, layer.control, backPressure);
         layer.source = source;
@@ -343,6 +361,7 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             ANativeWindow_release(window);
         window = next;
         target = {};
+        lastFrameTimeline = -1;
         if (window) {
             if (!api) {
                 apiOwner = std::make_unique<SurfaceAPI>();
@@ -424,7 +443,7 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             SetLayer(transaction, key, entry.drawable, entry.pixels, entry.revision, entry.x, entry.y,
                      entry.windowWidth ? entry.windowWidth : entry.drawable->GetWidth(),
                      entry.windowHeight ? entry.windowHeight : entry.drawable->GetHeight(), ++order, entry.opaque, false,
-                     entry.external);
+                     entry.external, entry.ticket);
             if (entry.external)
                 submission->external.push_back(entry.external);
         }
@@ -459,8 +478,10 @@ class DisplayXNativeRenderer final : public NativeRenderer {
         const bool wrapperFifo = std::ranges::any_of(frame.entries, [](const auto& entry) {
             return entry.external && entry.external->presentMode == 2;
         });
-        if (api->frameTimeline && frame.frameTimeline >= 0)
+        if (api->frameTimeline && frame.frameTimeline >= 0 && frame.frameTimeline != lastFrameTimeline) {
             api->frameTimeline(transaction, frame.frameTimeline);
+            lastFrameTimeline = frame.frameTimeline;
+        }
         if (api->presentTime && config.presentAtRefreshRate && !wrapperFifo &&
             (!api->frameTimeline || frame.frameTimeline < 0)) {
             const auto now = std::chrono::steady_clock::now();
