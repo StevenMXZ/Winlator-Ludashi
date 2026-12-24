@@ -765,4 +765,5 @@
     <string name="ui_frame_pacing">Frame Pacing</string>
     <string name="ui_frame_pacing_summary">Vulkan pacer com fila de 1 frame e input sem buffer (requer limite de FPS)</string>
     <string name="ui_swipeable">Deslizável</string>
+    <string name="ui_update">Atualizar</string>
 </resources>

@@ -109,6 +109,14 @@ public final class LosslessScaling {
         }
     }
 
+    public static synchronized void clear(Context context) {
+        deleteQuietly(getCacheFile(context, false));
+        deleteQuietly(getCacheFile(context, true));
+        File store = getStoreDir(context);
+        deleteQuietly(new File(store, CACHE_FP32 + ".pending"));
+        deleteQuietly(new File(store, CACHE_FP16 + ".pending"));
+    }
+
     public static synchronized int installFrom(Context context, Uri uri) {
         if (uri == null) return STATUS_NOT_INSTALLED;
 

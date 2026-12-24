@@ -903,4 +903,5 @@ E.g. <b>META</b> for <i>META key</i>, \n
     <string name="egs_cloud_no_local">No local save files found in container.</string>
     <string name="egs_verifying">Verifying files…</string>
     <string name="egs_assembling">Assembling game files…</string>
+    <string name="ui_update">Update</string>
 </resources>
