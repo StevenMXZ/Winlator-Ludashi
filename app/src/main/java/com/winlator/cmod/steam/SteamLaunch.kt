@@ -110,8 +110,9 @@ object SteamLaunch {
         link.parentFile?.mkdirs()
         if (!Files.exists(link.toPath())) Files.createSymbolicLink(link.toPath(), game.toPath())
         check(link.canonicalFile == game) { "A different installation already occupies $installName" }
+        val launchLanguage = SteamInstallOptions.effectiveLaunchLanguage(context, id, info)
         fun vdf(value: String) = value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ").replace("\r", " ")
-        File(steam, "steamapps/appmanifest_$id.acf").writeText("\"AppState\"\n{\n\"appid\" \"$id\"\n\"Universe\" \"1\"\n\"name\" \"${vdf(info.optJSONObject("common")?.optString("name") ?: installName)}\"\n\"StateFlags\" \"4\"\n\"installdir\" \"${vdf(installName)}\"\n}\n")
+        File(steam, "steamapps/appmanifest_$id.acf").writeText("\"AppState\"\n{\n\"appid\" \"$id\"\n\"Universe\" \"1\"\n\"name\" \"${vdf(info.optJSONObject("common")?.optString("name") ?: installName)}\"\n\"StateFlags\" \"4\"\n\"installdir\" \"${vdf(installName)}\"\n\"UserConfig\"\n{\n\"language\" \"${vdf(launchLanguage)}\"\n}\n}\n")
         val spec = File(steam, "ludashi-game-$id.txt")
         spec.writeText("$ROOT\\steamapps\\common\\$installName\\${exe.replace('/', '\\')}\n$id\n")
         WineRegistryEditor(File(prefix, "user.reg")).use { registry ->
@@ -160,7 +161,7 @@ object SteamLaunch {
             runCatching {
                 val game = SteamGames.directory(context, id)
                 SteamGoldberg.restore(game)
-                if (shortcutMode == "Goldberg") SteamGoldberg.prepare(context, game, id)
+                if (shortcutMode == "Goldberg") SteamGoldberg.prepare(context, game, id, language = SteamInstallOptions.effectiveLaunchLanguage(context, id))
             }.onFailure { error.addSuppressed(it) }
             throw error
         }
@@ -180,9 +181,12 @@ object SteamLaunch {
         owner?.markSteamSessionPaused()
         SteamAchievements.begin(context, shortcut!!)
         val game = SteamGames.directory(context, id)
+        val infoFile = File(context.filesDir, "steam-library/$id.json")
+        val info = runCatching { JSONObject(infoFile.readText()) }.getOrNull()
+        val language = SteamInstallOptions.effectiveLaunchLanguage(context, id, info)
         // Also covers pinned/home shortcuts and a different container sharing this install.
         SteamGoldberg.restore(game)
-        if (shortcut!!.getExtra("steamLaunchMode") == "Goldberg") SteamGoldberg.prepare(context, game, id)
+        if (shortcut!!.getExtra("steamLaunchMode") == "Goldberg") SteamGoldberg.prepare(context, game, id, language = language)
         if (shortcut.getExtra("steamLaunchMode", "RealSteam") != "RealSteam") { SteamSocial.status.value = com.winlator.cmod.ui.uiStr(com.winlator.cmod.R.string.steam_friends_empty); return }
         val saved = SteamCredentials.load(context) ?: error("Sign in to Steam before launching this game")
         env.put("LUDASHI_STEAM_TOKEN", saved.getString("token"))
@@ -191,18 +195,17 @@ object SteamLaunch {
         env.put("LUDASHI_STEAM_APPID", id)
         gameArguments(shortcut).takeUnless { it.isBlank() }?.let { env.put("LUDASHI_STEAM_USER_ARGS", it) }
         if (shortcut.getExtra(SKIP_PREREQUISITES) == "1") env.put("LUDASHI_STEAM_SKIP_PREREQUISITES", "1")
-        val info = JSONObject(File(context.filesDir, "steam-library/$id.json").readText())
+        val resolvedInfo = info ?: JSONObject(infoFile.readText())
         if (SteamSocial.enabled(context) || SteamAchievements.enabled(context)) SteamSocial.beginGuest(context, env, id)
-        val cloudEnabled = SteamCloud.supportsCloud(info) != false
+        val cloudEnabled = SteamCloud.supportsCloud(resolvedInfo) != false
         SteamCloud.begin(context, shortcut, cloudEnabled)
         env.put("LUDASHI_STEAM_AGENT_CLOUD", if (cloudEnabled) "1" else "0")
-        val branch = info.optString("ludashiInstallBranch", "public")
-        val language = info.optString("ludashiInstallLanguage", "english")
+        val branch = resolvedInfo.optString("ludashiInstallBranch", "public")
         env.put("LUDASHI_STEAM_LANGUAGE", language)
-        env.put("LUDASHI_STEAM_APP_NAME", info.optJSONObject("common")?.optString("name").orEmpty())
-        env.put("LUDASHI_STEAM_BUILD_ID", info.optJSONObject("depots")?.optJSONObject("branches")?.optJSONObject(branch)?.optString("buildid", "0") ?: "0")
-        val manifests = info.optString("ludashiInstalledDepots").ifEmpty {
-            SteamCatalog.manifestList(SteamCatalog.depots(info, branch, language))
+        env.put("LUDASHI_STEAM_APP_NAME", resolvedInfo.optJSONObject("common")?.optString("name").orEmpty())
+        env.put("LUDASHI_STEAM_BUILD_ID", resolvedInfo.optJSONObject("depots")?.optJSONObject("branches")?.optJSONObject(branch)?.optString("buildid", "0") ?: "0")
+        val manifests = resolvedInfo.optString("ludashiInstalledDepots").ifEmpty {
+            SteamCatalog.manifestList(SteamCatalog.depots(resolvedInfo, branch, language))
         }
         env.put("LUDASHI_STEAM_DEPOTS", manifests)
         env.put("SteamAppId", id)

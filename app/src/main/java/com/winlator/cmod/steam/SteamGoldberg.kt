@@ -80,7 +80,7 @@ object SteamGoldberg {
             File(target.parentFile, target.name + ".ludashi-original").takeIf { it.isFile }?.copyTo(target, true)
         }
     }
-    @JvmOverloads fun prepare(context: Context, game: File, id: Int, progress: ((String, Long, Long) -> Unit)? = null) {
+    @JvmOverloads fun prepare(context: Context, game: File, id: Int, progress: ((String, Long, Long) -> Unit)? = null, language: String? = null) {
         invalidate(game)
         val dlls = apiDlls(game).filter { it.isFile }
         if (dlls.isEmpty()) {
@@ -90,12 +90,17 @@ object SteamGoldberg {
         }
         ensureInstalled(context, progress)
         progress?.invoke("prepare", 0L, 0L)
+        val resolvedLang = language?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
         dlls.forEach { dll ->
             val backup = File(dll.parentFile, dll.name + ".ludashi-original")
             if (!backup.exists()) dll.copyTo(backup)
             val arch = if (dll.name.equals("steam_api64.dll", true)) "x64" else "x86"
             File(root(context), "regular/$arch/${dll.name.lowercase()}").copyTo(dll, true)
             File(dll.parentFile, "steam_appid.txt").writeText(id.toString())
+            if (resolvedLang != null) {
+                val settingsDir = File(dll.parentFile, "steam_settings").apply { mkdirs() }
+                File(settingsDir, "force_language.txt").writeText(resolvedLang)
+            }
         }
     }
 }

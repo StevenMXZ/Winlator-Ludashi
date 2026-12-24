@@ -203,6 +203,7 @@ private class ShortcutEditorStateV2(val shortcut: Shortcut) {
     var displayXPresentMode by mutableStateOf(shortcut.getDisplayXPresentMode())
     var displayXPrecisePresentation by mutableStateOf(shortcut.getDisplayXPrecisePresentation())
     var fpsLimit by mutableStateOf(com.winlator.cmod.widget.FpsLimitSettings.read(container, shortcut))
+    var framePacing by mutableStateOf(com.winlator.cmod.core.VulkanPacer.isEnabled(container, shortcut))
     var frameGenEngine by mutableStateOf(
         if (shortcut.getExtra("frameGenEngine", container.getExtra("frameGenEngine", "lsfg")) == "wfg") "wfg" else "lsfg"
     )
@@ -304,6 +305,11 @@ private class ShortcutEditorStateV2(val shortcut: Shortcut) {
     var sharpnessLevel by mutableStateOf(shortcut.getExtra("sharpnessLevel", "100"))
     var sharpnessDenoise by mutableStateOf(shortcut.getExtra("sharpnessDenoise", "100"))
     var lcAll by mutableStateOf(shortcut.getExtra("lc_all", container.getLC_ALL()))
+    var windowsVersion by mutableStateOf(
+        com.winlator.cmod.core.WineWindowsVersion.normalizeShortcutVersion(
+            shortcut.getExtra(com.winlator.cmod.core.WineWindowsVersion.EXTRA_KEY, "")
+        )
+    )
     var midiSoundFont by mutableStateOf(shortcut.getExtra("midiSoundFont", container.getMIDISoundFont()))
     var gameSavesEnabled by mutableStateOf(GameSaveManager.isEnabled(shortcut))
     var autoSaveBackup by mutableStateOf(GameSaveManager.isAutoBackupEnabled(shortcut))
@@ -406,6 +412,7 @@ private class ShortcutEditorStateV2(val shortcut: Shortcut) {
     fun saveRenderer() {
         shortcut.putExtra("nativeFpsLimit", fpsLimit.toString())
         shortcut.putExtra("nativeFpsLimiterEnabled", if (fpsLimit > 0) "1" else "0")
+        shortcut.putExtra(com.winlator.cmod.core.VulkanPacer.EXTRA_ENABLED, if (fpsLimit > 0 && framePacing) "1" else "0")
         shortcut.putExtra("graphicsFpsPreset", null)
         shortcut.setRendererNative(renderer == "EGL")
         shortcut.setUseDisplayX(renderer == "DisplayX")
@@ -553,7 +560,7 @@ private fun ShortcutEditorContent(fragment: Fragment, shortcut: Shortcut, data: 
         }
     }
     val needsCatalog = (requestedCategories and 3) != 0
-    val catalog by produceState<SettingsCatalog?>(null, needsCatalog, state.arm64, state.revision, state.dxvkVersion, state.vkd3dVersion, state.driverVersion, state.fexVersion, state.boxVersion) {
+    val catalog by produceState<SettingsCatalog?>(null, needsCatalog, state.arm64, state.revision) {
         if (!needsCatalog) return@produceState
         val dxvk = state.dxvkVersion
         val vkd3d = state.vkd3dVersion
@@ -1041,14 +1048,34 @@ private fun LazyListScope.ShortcutCategoryV2(
                     }
                 }
             }
-            if (s.shortcut.getExtra("steamAppId").toIntOrNull() != null &&
-                s.shortcut.getExtra("steamLaunchMode", "RealSteam") == "RealSteam"
-            ) {
+            val steamAppId = s.shortcut.getExtra("steamAppId").toIntOrNull()
+            if (steamAppId != null) {
                 item(key = "general-2") {
                     SettingsCard {
-                        SettingToggle(uiStr(R.string.steam_skip_prerequisites), s.skipSteamPrerequisites) {
-                            s.skipSteamPrerequisites = it
-                            s.extra(SteamLaunch.SKIP_PREREQUISITES, if (it) "1" else null)
+                        var steamLang by remember(steamAppId) {
+                            mutableStateOf(
+                                if (com.winlator.cmod.steam.SteamInstallOptions.hasGameLanguage(context, steamAppId))
+                                    com.winlator.cmod.steam.SteamInstallOptions.language(context, steamAppId)
+                                else ""
+                            )
+                        }
+                        val langOptions = remember {
+                            linkedMapOf("" to uiStr(R.string.ui_store_default)).apply {
+                                com.winlator.cmod.steam.SteamSettings.ALL_LANGUAGES.forEach { put(it, it) }
+                            }
+                        }
+                        SettingMappedChoice(uiStr(R.string.ui_steam_language), steamLang, langOptions) { chosen ->
+                            runCatching {
+                                com.winlator.cmod.steam.SteamInstallOptions.setLanguage(context, steamAppId, chosen)
+                                steamLang = chosen
+                            }
+                        }
+                        if (s.shortcut.getExtra("steamLaunchMode", "RealSteam") == "RealSteam") {
+                            SettingsDivider()
+                            SettingToggle(uiStr(R.string.steam_skip_prerequisites), s.skipSteamPrerequisites) {
+                                s.skipSteamPrerequisites = it
+                                s.extra(SteamLaunch.SKIP_PREREQUISITES, if (it) "1" else null)
+                            }
                         }
                     }
                 }
@@ -1089,6 +1116,18 @@ private fun LazyListScope.ShortcutCategoryV2(
                     SettingChoice(uiStr(R.string.ui_locale_lc_all), locale, localeEntries) {
                         s.lcAll = normalizeLocaleValue(it)
                         s.extra("lc_all", s.lcAll)
+                    }
+                    SettingsDivider()
+                    SettingMappedChoice(
+                        uiStr(R.string.ui_windows_version),
+                        s.windowsVersion,
+                        com.winlator.cmod.core.WineWindowsVersion.shortcutOptions()
+                    ) {
+                        s.windowsVersion = it
+                        s.extra(
+                            com.winlator.cmod.core.WineWindowsVersion.EXTRA_KEY,
+                            if (it == com.winlator.cmod.core.WineWindowsVersion.INHERIT_ID) null else it
+                        )
                     }
                     SettingsDivider()
                     val sound = s.midiSoundFont.ifBlank { "Disabled" }
@@ -1162,11 +1201,24 @@ private fun LazyListScope.ShortcutCategoryV2(
                     }
                     if (s.displayServer == "X++" && s.renderer == "Vulkan") {
                         SettingsDivider()
-                        com.winlator.cmod.ui.settings.RendererFpsOptions(s.fpsLimit, {
-                            s.fpsLimit = it
-                            s.extra("nativeFpsLimit", it.toString())
-                            s.extra("nativeFpsLimiterEnabled", if (it > 0) "1" else "0")
-                        })
+                        com.winlator.cmod.ui.settings.RendererFpsOptions(
+                            limit = s.fpsLimit,
+                            onLimit = {
+                                s.fpsLimit = it
+                                s.extra("nativeFpsLimit", it.toString())
+                                s.extra("nativeFpsLimiterEnabled", if (it > 0) "1" else "0")
+                                if (it == 0) {
+                                    s.extra(com.winlator.cmod.core.VulkanPacer.EXTRA_ENABLED, "0")
+                                } else {
+                                    s.extra(com.winlator.cmod.core.VulkanPacer.EXTRA_ENABLED, if (s.framePacing) "1" else "0")
+                                }
+                            },
+                            framePacing = s.framePacing,
+                            onFramePacing = {
+                                s.framePacing = it
+                                s.extra(com.winlator.cmod.core.VulkanPacer.EXTRA_ENABLED, if (s.fpsLimit > 0 && it) "1" else "0")
+                            }
+                        )
                     }
                     if (s.renderer == "DisplayX") {
                         SettingsDivider()

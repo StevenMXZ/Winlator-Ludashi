@@ -314,7 +314,26 @@ private fun SettingsScreen(
         ) {
             item("appearance-title") { SectionTitle(uiStr(R.string.ui_appearance)) }
             item("theme") { WinlatorThemePreferenceCard() }
-            item("language") { GroupCard { AppLanguagePreference() } }
+            item("language") {
+                GroupCard {
+                    AppLanguagePreference()
+                    GroupDivider()
+                    ScreenOrientationPreference(activity)
+                    GroupDivider()
+                    ToggleRow(
+                        title = uiStr(R.string.ui_immersive_menus),
+                        checked = com.winlator.cmod.ui.theme.MenuImmersivePrefs.rememberEnabled()
+                    ) { enabled ->
+                        com.winlator.cmod.ui.theme.MenuImmersivePrefs.setEnabled(context, enabled)
+                        callbacks.onBooleanChanged(com.winlator.cmod.ui.theme.MenuImmersivePrefs.PREF_KEY, enabled)
+                    }
+                    GroupDivider()
+                    ToggleRow(
+                        title = stringResource(R.string.remove_loading_bar_when_booting_games),
+                        checked = model.removeLoadingBar
+                    ) { callbacks.onBooleanChanged("remove_loading_bar_when_booting_games", it) }
+                }
+            }
 
             item("environment-title") { SectionTitle(uiStr(R.string.ui_environments)) }
             item("environment-navigation") {
@@ -441,8 +460,6 @@ private fun SettingsScreen(
                     ToggleRow(stringResource(R.string.pause_resume_wine), model.pauseWine) { callbacks.onBooleanChanged("pause_resume_wine", it) }
                     GroupDivider()
                     ToggleRow(stringResource(R.string.high_refresh_rate), model.highRefreshRate) { callbacks.onBooleanChanged("high_refresh_rate_mode", it) }
-                    GroupDivider()
-                    ToggleRow(stringResource(R.string.remove_loading_bar_when_booting_games), model.removeLoadingBar) { callbacks.onBooleanChanged("remove_loading_bar_when_booting_games", it) }
                 }
             }
             item("contents-url") { EditableValueCard(uiStr(R.string.ui_downloadable_contents_url), model.contentsUrl, callbacks::onContentsUrlChanged) }
@@ -814,3 +831,82 @@ private fun EditableInlineValue(label: String, initial: String, onSave: (String)
         Button(onClick = { onSave(value) }, modifier = Modifier.align(Alignment.End)) { Text(uiStr(R.string.save)) }
     }
 }
+
+@Composable
+private fun ScreenOrientationPreference(activity: MainActivity?) {
+    var expanded by remember { mutableStateOf(false) }
+    var revision by remember { mutableStateOf(0) }
+    val state = remember(activity, revision) {
+        Triple(
+            activity?.isOrientationLocked ?: false,
+            activity?.isVerticalModeEnabled ?: false,
+            activity?.isHorizontalModeEnabled ?: false
+        )
+    }
+    val currentLabel = when {
+        state.second -> uiStr(R.string.ui_vertical_mode)
+        state.third -> uiStr(R.string.ui_horizontal_mode)
+        state.first -> uiStr(R.string.ui_lock_screen_orientation)
+        else -> uiStr(R.string.auto)
+    }
+    Box {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = true }
+                .padding(horizontal = 15.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    uiStr(R.string.orientation),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    currentLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Icon(
+                Icons.Outlined.ChevronRight,
+                null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            DropdownMenuItem(
+                text = { Text(uiStr(R.string.ui_lock_screen_orientation)) },
+                trailingIcon = { Switch(checked = state.first, onCheckedChange = null) },
+                onClick = {
+                    activity?.toggleOrientationLock()
+                    revision++
+                    expanded = false
+                }
+            )
+            DropdownMenuItem(
+                text = { Text(uiStr(R.string.ui_vertical_mode)) },
+                trailingIcon = { Switch(checked = state.second, onCheckedChange = null) },
+                onClick = {
+                    activity?.toggleVerticalMode()
+                    revision++
+                    expanded = false
+                }
+            )
+            DropdownMenuItem(
+                text = { Text(uiStr(R.string.ui_horizontal_mode)) },
+                trailingIcon = { Switch(checked = state.third, onCheckedChange = null) },
+                onClick = {
+                    activity?.toggleHorizontalMode()
+                    revision++
+                    expanded = false
+                }
+            )
+        }
+    }
+}
+

@@ -16,14 +16,17 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,10 +34,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.material3.Button
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -179,7 +184,20 @@ internal fun LibraryRoot(
         }
     }
 
-    if (landscape && visible.isNotEmpty() && !grid) {
+    val layoutPrefs = remember(context) {
+        context.getSharedPreferences("library_compose_state", android.content.Context.MODE_PRIVATE)
+    }
+    var landscapeLayoutMode by remember {
+        mutableStateOf(layoutPrefs.getInt("landscape_layout_mode", if (grid) 2 else 0).coerceIn(0, 2))
+    }
+    fun cycleLandscapeLayout() {
+        val next = (landscapeLayoutMode + 1) % 3
+        landscapeLayoutMode = next
+        layoutPrefs.edit().putInt("landscape_layout_mode", next).apply()
+        cb.onGridViewChanged(next == 2)
+    }
+
+    if (landscape && visible.isNotEmpty() && landscapeLayoutMode == 0) {
         var menu by remember { mutableStateOf<LibraryItem?>(null) }
         LandscapePagerCore(
             items = visible,
@@ -188,10 +206,10 @@ internal fun LibraryRoot(
             header = {
                 LibraryLandscapeHeader(
                     activity = activity,
-                    grid = grid,
+                    layoutMode = landscapeLayoutMode,
                     onArtwork = true,
                     onAddGames = { showAddGames.value = true },
-                    onGridViewChanged = cb::onGridViewChanged
+                    onCycleLayout = ::cycleLandscapeLayout
                 )
                 Spacer(Modifier.height(7.dp))
                 LibraryFilters(filter, selectFilter, storeMask, changeStores)
@@ -208,10 +226,10 @@ internal fun LibraryRoot(
         if (landscape) {
             LibraryLandscapeHeader(
                 activity = activity,
-                grid = grid,
+                layoutMode = landscapeLayoutMode,
                 onArtwork = false,
                 onAddGames = { showAddGames.value = true },
-                onGridViewChanged = cb::onGridViewChanged
+                onCycleLayout = ::cycleLandscapeLayout
             )
             Spacer(Modifier.height(7.dp))
         }
@@ -250,6 +268,13 @@ internal fun LibraryRoot(
                     }
                 }
             }
+        } else if (landscape && landscapeLayoutMode == 1) {
+            LandscapeSplitLibrary(
+                visible = visible,
+                selectedShortcutPath = selectedShortcutPath,
+                cb = cb,
+                modifier = Modifier.weight(1f)
+            )
         } else {
             val scroll = rememberLazyGridState(cache?.libraryIndex ?: 0, cache?.libraryOffset ?: 0)
             LaunchedEffect(scroll, cache) {
@@ -267,14 +292,156 @@ internal fun LibraryRoot(
             }
             LazyVerticalGrid(
                 state = scroll,
-                columns = GridCells.Adaptive(if (grid) 172.dp else 360.dp),
+                columns = GridCells.Adaptive(if (grid || (landscape && landscapeLayoutMode == 2)) 172.dp else 360.dp),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 112.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(visible, key = { it.id }) { item ->
-                    if (grid) CoverArtworkCard(item, cb) else CompactArtworkCard(item, cb)
+                    if (grid || (landscape && landscapeLayoutMode == 2)) CoverArtworkCard(item, cb) else CompactArtworkCard(item, cb)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun LandscapeSplitLibrary(
+    visible: List<LibraryItem>,
+    selectedShortcutPath: MutableState<String?>,
+    cb: LibraryCallbacks,
+    modifier: Modifier = Modifier
+) {
+    val selection = remember(visible, selectedShortcutPath.value) {
+        visible.firstOrNull { it.shortcutPath == selectedShortcutPath.value } ?: visible.firstOrNull()
+    }
+    val accent = com.winlator.cmod.ui.theme.controlAccentColor()
+    Row(
+        modifier = modifier.fillMaxSize().padding(bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        androidx.compose.foundation.lazy.LazyColumn(
+            modifier = Modifier.weight(0.38f).fillMaxHeight(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 14.dp)
+        ) {
+            items(visible, key = { it.id }) { item ->
+                RequestArtworkCompat(item, cb)
+                val selected = item.id == selection?.id
+                Surface(
+                    modifier = Modifier.fillMaxWidth().height(72.dp).combinedClickable(
+                        onClick = { selectedShortcutPath.value = item.shortcutPath },
+                        onLongClick = { cb.onAction(item.shortcutPath, LibraryComposeHost.ACTION_SETTINGS) }
+                    ),
+                    shape = RoundedCornerShape(13.dp),
+                    color = if (selected) accent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(
+                        width = if (selected) 1.5.dp else 1.dp,
+                        color = if (selected) accent else MaterialTheme.colorScheme.outlineVariant
+                    )
+                ) {
+                    Row(
+                        Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ArtworkCompat(
+                            item.coverPath?.takeIf { it.endsWith(".user.png", true) }
+                                ?: userArtworkPath(item)
+                                ?: item.coverPath ?: item.bannerPath ?: item.iconPath,
+                            item.fallbackIcon,
+                            Modifier.size(52.dp).clip(RoundedCornerShape(9.dp))
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                item.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            LibraryStoreLabel(item, false)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (selection != null) {
+            BoxWithConstraints(Modifier.weight(0.62f).fillMaxHeight()) {
+                val bannerWidth = (maxWidth - 16.dp).coerceAtLeast(0.dp)
+                val bannerHeight = minOf(bannerWidth * (9f / 16f), (maxHeight - 120.dp).coerceAtLeast(110.dp))
+                androidx.compose.animation.AnimatedContent(
+                    targetState = selection,
+                    contentKey = { it.id },
+                    label = "librarySplitPreview"
+                ) { item ->
+                    RequestArtworkCompat(item, cb)
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(bannerHeight)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .clickable { cb.onOpen(item.shortcutPath) }
+                            ) {
+                                ArtworkCompat(
+                                    item.bannerPath?.takeIf { it.endsWith(".user.png", true) }
+                                        ?: userArtworkPath(item)
+                                        ?: item.bannerPath ?: item.coverPath ?: item.iconPath,
+                                    item.fallbackIcon,
+                                    Modifier.fillMaxSize()
+                                )
+                                Box(
+                                    Modifier.fillMaxSize().background(
+                                        Brush.verticalGradient(
+                                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f))
+                                        )
+                                    )
+                                )
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        item.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    LibraryStoreLabel(item, false)
+                                }
+                                Button(
+                                    onClick = { cb.onRun(item.shortcutPath) },
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Outlined.PlayArrow, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(uiStr(R.string.ui_play))
+                                }
+                                OutlinedButton(
+                                    onClick = { cb.onOpen(item.shortcutPath) },
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text(uiStr(R.string.settings))
+                                }
+                                MenuButtonCompat(item, cb, false)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -284,10 +451,10 @@ internal fun LibraryRoot(
 @Composable
 private fun LibraryLandscapeHeader(
     activity: MainActivity?,
-    grid: Boolean,
+    layoutMode: Int,
     onArtwork: Boolean,
     onAddGames: () -> Unit,
-    onGridViewChanged: (Boolean) -> Unit
+    onCycleLayout: () -> Unit
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
@@ -297,65 +464,22 @@ private fun LibraryLandscapeHeader(
             fontWeight = FontWeight.Medium
         )
         Spacer(Modifier.weight(1f))
+        com.winlator.cmod.ui.LandscapeStatusCluster(
+            modifier = Modifier.padding(end = 8.dp),
+            onArtwork = onArtwork
+        )
         LibraryTopIcon(
-            if (grid) Icons.Outlined.ViewList else Icons.Outlined.GridView,
-            uiStr(if (grid) R.string.ui_list_view else R.string.ui_grid_view)
-        ) {
-            onGridViewChanged(!grid)
-        }
+            when (layoutMode) {
+                0 -> Icons.Outlined.ViewList
+                1 -> Icons.Outlined.GridView
+                else -> Icons.Outlined.Photo
+            },
+            uiStr(if (layoutMode == 2) R.string.ui_list_view else R.string.ui_grid_view),
+            onCycleLayout
+        )
         LibraryTopIcon(Icons.Outlined.Add, uiStr(R.string.ui_add_games), onAddGames)
-        LibraryOrientationMenu(activity)
         MainNavigationGroup(activity, R.id.main_menu_shortcuts, onArtwork)
     }
-}
-
-@Composable
-private fun LibraryOrientationMenu(activity: MainActivity?) {
-    var expanded by remember { mutableStateOf(false) }
-    var orientationRevision by remember { mutableStateOf(0) }
-    val orientationState = remember(activity, orientationRevision) {
-        Triple(
-            activity?.isOrientationLocked ?: false,
-            activity?.isVerticalModeEnabled ?: false,
-            activity?.isHorizontalModeEnabled ?: false
-        )
-    }
-
-    Box {
-        Surface(
-            onClick = { expanded = true },
-            modifier = Modifier.padding(horizontal = 3.dp),
-            shape = RoundedCornerShape(12.dp),
-            color = Color.Transparent
-        ) {
-            Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_orientation), uiStr(R.string.orientation), Modifier.size(23.dp), tint = Color.White.copy(alpha = .68f))
-            }
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            OrientationToggleMenuItem(uiStr(R.string.ui_lock_screen_orientation), orientationState.first) {
-                activity?.toggleOrientationLock()
-                orientationRevision++
-            }
-            OrientationToggleMenuItem(uiStr(R.string.ui_vertical_mode), orientationState.second) {
-                activity?.toggleVerticalMode()
-                orientationRevision++
-            }
-            OrientationToggleMenuItem(uiStr(R.string.ui_horizontal_mode), orientationState.third) {
-                activity?.toggleHorizontalMode()
-                orientationRevision++
-            }
-        }
-    }
-}
-
-@Composable
-private fun OrientationToggleMenuItem(label: String, checked: Boolean, onClick: () -> Unit) {
-    DropdownMenuItem(
-        text = { Text(label) },
-        trailingIcon = { Switch(checked = checked, onCheckedChange = null) },
-        onClick = onClick
-    )
 }
 
 @Composable

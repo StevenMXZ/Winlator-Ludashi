@@ -110,11 +110,18 @@ void DisplayRuntime::RunLoop() {
         // Only this thread changes the scheduling flags. Skip the second
         // traversal when all clients are waiting for new socket input.
         bool serviceBuffered = false;
+        const auto nowBeforePoll = std::chrono::steady_clock::now();
+        const int limitBeforePoll = screen->GetProducerFpsLimit();
         for (const auto& [fd, client] : clients) {
             if (client->HasPendingRequests()) {
                 serviceBuffered = true;
                 timeout = 0;
                 break;
+            }
+            const int shmTimeout = client->ShmReadTimeoutMs(nowBeforePoll, limitBeforePoll);
+            if (shmTimeout >= 0) {
+                serviceBuffered = true;
+                if (timeout < 0 || shmTimeout < timeout) timeout = shmTimeout;
             }
             serviceBuffered |= client->IsWaiting();
         }
@@ -127,10 +134,13 @@ void DisplayRuntime::RunLoop() {
             try { screen->DispatchCompletions(); }
             catch (const std::exception& e) { diagnostics::Write(diagnostics::Severity::Warning, "X11 completion: {}", e.what()); }
         }
+        const auto nowAfterPoll = std::chrono::steady_clock::now();
+        const int limitAfterPoll = screen->GetProducerFpsLimit();
         for (auto j = clients.begin(); serviceBuffered && j != clients.end();) {
             // The event loop owns the client map and these scheduling flags.
             // Only the DRI3 worker's completion bit is written across threads.
-            if (!j->second->HasPendingRequests() && !j->second->IsWaiting()) {
+            if (!j->second->HasPendingRequests() && !j->second->IsWaiting() &&
+                j->second->ShmReadTimeoutMs(nowAfterPoll, limitAfterPoll) != 0) {
                 ++j;
                 continue;
             }

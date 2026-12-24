@@ -1197,9 +1197,10 @@ public class WinlatorHUD extends View {
             if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED)
                 available = Math.min(available, MeasureSpec.getSize(widthMeasureSpec));
             boolean previousHorizontal = completeHorizontal;
-            completeHorizontal = completeLayout == 1 && available >= TS * 40;
-            int width = Math.min(available, (int) (TS * (completeHorizontal ? 64 : 27)));
-            float unit = Math.min(TS, width / (completeHorizontal ? 64f : 27f));
+            float completeBase = TS * 0.62f;
+            completeHorizontal = completeLayout == 1 && available >= completeBase * 40;
+            int width = Math.min(available, (int) (completeBase * (completeHorizontal ? 64 : 27)));
+            float unit = Math.min(completeBase, width / (completeHorizontal ? 64f : 27f));
             boolean textGeometryChanged = unit != completeUnit || previousHorizontal != completeHorizontal;
             completeUnit = unit;
             float pad = PAD * 1.5f * completeUnit / TS;
@@ -1705,6 +1706,7 @@ public class WinlatorHUD extends View {
             frameGenerationActive = active;
             pFps.setColor(C_FPS);
             generatedCounterPrimed = false;
+            productionIntervals.reset();
         }
 
         if (!active) {

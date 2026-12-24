@@ -74,7 +74,9 @@ bool ClientSession::DispatchBatch(unsigned budget, bool trace, std::unique_lock<
     auto& screen = server.GetScreen();
     while (budget && !is_dead) {
         const auto readStart = trace ? Clock::now() : Clock::time_point{};
-        auto frame = CommandStreamReady() ? requestStream.ReadCommand(big_request, lock) : std::span<u8>{};
+        auto frame = CommandStreamReady()
+            ? requestStream.ReadCommand(big_request, lock, shmReadDeadline == Clock::time_point{})
+            : std::span<u8>{};
         if (trace) screen.RecordInputRead(ElapsedNanoseconds(readStart));
         if (frame.empty()) return false;
 
@@ -97,23 +99,74 @@ bool ClientSession::DispatchBatch(unsigned budget, bool trace, std::unique_lock<
 }
 
 void ClientSession::ServiceInput(std::unique_lock<std::recursive_mutex>& lock) {
+    auto& screen = server.GetScreen();
+    UpdateShmPacing(Clock::now(), screen.GetProducerFpsLimit());
     if (pendingImport && pendingImport->done.load(std::memory_order_acquire)) FinishDRI3Import();
 
     constexpr unsigned commandsPerTurn = 64;
-    const bool trace = server.GetScreen().DiagnosticsEnabled();
+    const bool trace = screen.DiagnosticsEnabled();
     unsigned budget = commandsPerTurn;
     if (!established && !is_dead && CompleteSetup(trace)) --budget;
     const bool usedBudget = established && DispatchBatch(budget, trace, lock);
 
     batchReplies = false;
     if (!outputWritable) FlushOutput();
-    const bool suspended = IsWaiting();
+    const bool suspended = IsWaiting() || shmReadDeadline != Clock::time_point{};
     requestsPending = usedBudget && !is_dead && !suspended;
     if (inputSuspended != suspended) {
         inputSuspended = suspended;
-        // A phase waiting for a fence or import must not spin on EPOLLIN.
+        // Suppress EPOLLIN until the fence, import or SHM pacing pause is ready.
         server.SetWritable(Socket(), outputWritable);
     }
+}
+
+int ClientSession::ShmReadTimeoutMs(Clock::time_point now, int limit) const {
+    if (shmReadDeadline == Clock::time_point{}) return -1;
+    if (limit != shmFpsLimit || now >= shmReadDeadline) return 0;
+    return static_cast<int>(std::chrono::ceil<std::chrono::milliseconds>(shmReadDeadline - now).count());
+}
+
+void ClientSession::UpdateShmPacing(Clock::time_point now, int limit) {
+    if (limit != shmFpsLimit) {
+        shmFrameDeadlines.clear();
+        shmFpsLimit = limit;
+        shmReadDeadline = {};
+    }
+    if (now >= shmReadDeadline) {
+        shmReadDeadline = {};
+        shmPacedSupersedes = 0;
+    }
+}
+
+void ClientSession::PaceShmFrame(u64 drawableId) {
+    const auto now = Clock::now();
+    const int limit = server.GetScreen().GetProducerFpsLimit();
+    UpdateShmPacing(now, limit);
+    if (limit == 0 || shmPacingExempt) return;
+
+    constexpr size_t maxTrackedDrawables = 128;
+    auto entry = shmFrameDeadlines.find(drawableId);
+    if (entry == shmFrameDeadlines.end()) {
+        if (shmFrameDeadlines.size() >= maxTrackedDrawables) {
+            const auto oldest = std::ranges::min_element(shmFrameDeadlines, {}, &decltype(shmFrameDeadlines)::value_type::second);
+            shmFrameDeadlines.erase(oldest);
+        }
+        entry = shmFrameDeadlines.emplace(drawableId, now).first;
+    }
+    const auto release = std::max(now, entry->second);
+    entry->second = release + std::chrono::nanoseconds(1000000000LL / limit);
+    if (release == now) return;
+
+    // Buffered blits can arrive while a pause is pending. Repeated bursts
+    // indicate a client without a per-frame sync, so exempt that connection.
+    constexpr unsigned maxSupersedes = 8;
+    if (shmReadDeadline != Clock::time_point{} && shmPacedSupersedes++ >= maxSupersedes) {
+        shmPacingExempt = true;
+        shmReadDeadline = {};
+        shmFrameDeadlines.clear();
+        return;
+    }
+    shmReadDeadline = std::max(shmReadDeadline, release);
 }
 
 void ClientSession::ReplyWithError(u16 serial, u8 opcode, u16 minor, const XRequestError& error) {

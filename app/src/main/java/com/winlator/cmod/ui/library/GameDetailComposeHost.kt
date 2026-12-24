@@ -233,11 +233,21 @@ private fun Artwork(artwork: Bitmap?, modifier: Modifier) {
     }
 }
 
+private tailrec fun Context.findComponentActivity(): androidx.activity.ComponentActivity? = when (this) {
+    is androidx.activity.ComponentActivity -> this
+    is android.content.ContextWrapper -> baseContext.findComponentActivity()
+    else -> null
+}
+
 @Composable
 private fun ArtControls(favorite: Boolean, toggle: () -> Unit) {
-    val activity = LocalContext.current as? androidx.activity.ComponentActivity
+    val context = LocalContext.current
+    val activity = remember(context) { context.findComponentActivity() }
     Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-        ArtButton({ activity?.onBackPressedDispatcher?.onBackPressed() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.ui_back)) }
+        ArtButton({
+            if (activity is MainActivity) activity.onBackPressed()
+            else activity?.onBackPressedDispatcher?.onBackPressed()
+        }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.ui_back)) }
         ArtButton(toggle) { Icon(if (favorite) Icons.Outlined.Star else Icons.Outlined.StarBorder, stringResource(R.string.ui_favorite)) }
     }
 }

@@ -32,7 +32,7 @@ struct Composer { void *dstBuffer{}; };
 struct Drawable { Composer *composerTexture{}; void *ahb{}; bool isDisplayX{}; };
 struct Window { void *control{}; bool enabled{}, backPressureEnabled{};
 uint32_t displayXColorSpace{UINT32_MAX}; std::array<float,12> displayXHdr{}; bool displayXHasHdr{}; };
-struct Request { Window *window{}; Drawable *drawable{}; int sync_fence{-1}, clientFd{-1}, presentMode{};
+struct Request { Window *window{}; Drawable *drawable{}; void *peer{}; int sync_fence{-1}, clientFd{-1}, presentMode{};
 uint32_t colorSpace{UINT32_MAX}; std::array<float,12> hdr{}; bool hasHdr{}; };
 struct Queue {
     bool empty() { return true; }
@@ -47,7 +47,11 @@ struct Lock {
     auto lock() { return std::unique_lock<std::mutex>(mutex); }
     template<class L, class P> void wait(L &, P p) { if (onWait) onWait(p()); assert(p()); }
 };
-struct Cache { void detachEnv(void *) {} };
+struct JNIEnv {};
+constexpr int JNI_VERSION_1_6 = 0;
+constexpr int JNI_OK = 0;
+struct JavaVMStub { int GetEnv(void **, int) { return -1; } };
+struct Cache { JavaVMStub *vm{}; void detachEnv(void *) {} };
 struct Server { float refreshRate{60}; };
 struct ComposerAPI { bool isSuitableForColorSwap(Drawable *) { return false; } };
 struct DisplayX {

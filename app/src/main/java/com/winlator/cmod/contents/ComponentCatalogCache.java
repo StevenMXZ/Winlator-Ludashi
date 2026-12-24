@@ -6,6 +6,11 @@ import android.os.SystemClock;
 
 import org.json.JSONArray;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.OkHttpClient;
@@ -18,8 +23,8 @@ public final class ComponentCatalogCache {
     private static final long RETRY_MS = 15_000L;
     private static final int MAX_BYTES = 2 * 1024 * 1024;
     private static final Object[] LOCKS = new Object[16];
-    private static final java.util.concurrent.ConcurrentHashMap<String, Long> failedAt =
-            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Long> failedAt = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, String> memoryCache = new ConcurrentHashMap<>();
     private static final OkHttpClient HTTP = new OkHttpClient.Builder()
             .callTimeout(15, TimeUnit.SECONDS).build();
 
@@ -33,12 +38,57 @@ public final class ComponentCatalogCache {
         return context.getApplicationContext().getSharedPreferences("component_catalog_cache", Context.MODE_PRIVATE);
     }
 
+    private static File cacheFile(Context context, String key) {
+        File dir = new File(context.getApplicationContext().getCacheDir(), "catalog_cache");
+        if (!dir.exists()) dir.mkdirs();
+        String safe = key.replaceAll("[^a-zA-Z0-9._-]", "_");
+        return new File(dir, safe + ".json");
+    }
+
+    private static String readDiskPayload(Context context, SharedPreferences p, String key) {
+        File file = cacheFile(context, key);
+        if (file.isFile() && file.length() > 0 && file.length() <= MAX_BYTES) {
+            try {
+                return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            } catch (Exception ignored) {}
+        }
+        // Migrate legacy SharedPreferences payload if present.
+        String legacy = p.getString(key, null);
+        if (legacy != null && legacy.length() <= MAX_BYTES) {
+            writeDiskPayload(context, key, legacy);
+            p.edit().remove(key).apply();
+            return legacy;
+        }
+        return null;
+    }
+
+    private static void writeDiskPayload(Context context, String key, String json) {
+        File target = cacheFile(context, key);
+        File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(json.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            if (!tmp.renameTo(target)) {
+                tmp.delete();
+            }
+        } catch (Exception ignored) {
+            tmp.delete();
+        }
+    }
+
     public static String read(Context context, String key, String url) {
         if (url == null || url.isEmpty()) return null;
+        String memKey = key + "\n" + url;
+        String mem = memoryCache.get(memKey);
+        if (mem != null) return mem;
         SharedPreferences p = prefs(context);
         if (!url.equals(p.getString(key + "_url", ""))) return null;
-        String json = p.getString(key, null);
-        return json != null && json.length() <= MAX_BYTES ? json : null;
+        String json = readDiskPayload(context, p, key);
+        if (json != null && json.length() <= MAX_BYTES) {
+            memoryCache.put(memKey, json);
+            return json;
+        }
+        return null;
     }
 
     public static String refresh(Context context, String key, String url) {
@@ -62,7 +112,10 @@ public final class ComponentCatalogCache {
                     throw new java.io.IOException("Catalog too large");
                 String json = source.readUtf8();
                 new JSONArray(json);
-                p.edit().putString(key + "_url", url).putString(key, json)
+                writeDiskPayload(context, key, json);
+                memoryCache.put(requestKey, json);
+                p.edit().putString(key + "_url", url)
+                        .remove(key)
                         .putLong(key + "_fetched", System.currentTimeMillis()).apply();
                 failedAt.remove(requestKey);
                 return json;

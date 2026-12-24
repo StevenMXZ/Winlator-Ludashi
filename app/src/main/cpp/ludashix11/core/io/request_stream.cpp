@@ -48,13 +48,13 @@ std::span<uint8_t> RequestStream::ReadSetup() {
     return {incoming.data() + head, bytes};
 }
 
-std::span<uint8_t> RequestStream::ReadCommand(bool bigRequests, std::unique_lock<std::recursive_mutex>& lock) {
-    if (!EnsureAvailable(sz_xReq)) return {};
+std::span<uint8_t> RequestStream::ReadCommand(bool bigRequests, std::unique_lock<std::recursive_mutex>& lock, bool allowSocketRead) {
+    if (!EnsureAvailable(sz_xReq, allowSocketRead)) return {};
     size_t words = ReadInteger<uint16_t>(incoming.data() + head + 2);
     const bool extended = words == 0;
     if (extended) {
         if (!bigRequests) throw std::runtime_error("BIG-REQUESTS was not enabled");
-        if (!EnsureAvailable(8)) return {};
+        if (!EnsureAvailable(8, allowSocketRead)) return {};
         words = ReadInteger<uint32_t>(incoming.data() + head + 4);
         if (words < 2 || words > maximumFrameSize / 4)
             throw std::runtime_error("Invalid BIG-REQUESTS length");
@@ -62,6 +62,7 @@ std::span<uint8_t> RequestStream::ReadCommand(bool bigRequests, std::unique_lock
 
     const size_t bytes = words * 4;
     if (bytes > readSize && tail - head < bytes) {
+        if (!allowSocketRead) return {};
         // Only the event loop owns this socket, receive buffer and descriptor queue.
         // Large uploads may grow the buffer and drain several socket reads.
         struct Relock {
@@ -70,8 +71,8 @@ std::span<uint8_t> RequestStream::ReadCommand(bool bigRequests, std::unique_lock
         };
         lock.unlock();
         Relock relock{lock};
-        if (!EnsureAvailable(bytes)) return {};
-    } else if (!EnsureAvailable(bytes)) return {};
+        if (!EnsureAvailable(bytes, allowSocketRead)) return {};
+    } else if (!EnsureAvailable(bytes, allowSocketRead)) return {};
     frameEnd = head + bytes;
     auto* frame = incoming.data() + head;
     if (extended) {
@@ -90,7 +91,8 @@ void RequestStream::Consume() {
     if (head == tail) head = tail = 0;
 }
 
-bool RequestStream::EnsureAvailable(size_t required) {
+bool RequestStream::EnsureAvailable(size_t required, bool allowSocketRead) {
+    if (!allowSocketRead) return tail - head >= required;
     while (tail - head < required) {
         if (incoming.size() - head < required) {
             std::memmove(incoming.data(), incoming.data() + head, tail - head);

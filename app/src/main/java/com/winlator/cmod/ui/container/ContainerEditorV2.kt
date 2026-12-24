@@ -118,6 +118,7 @@ import com.winlator.cmod.ui.settings.cleanContainerEnvironment
 import com.winlator.cmod.ui.settings.dxvkAsyncMode
 import com.winlator.cmod.ui.settings.envPut
 import com.winlator.cmod.ui.settings.envValue
+import com.winlator.cmod.ui.settings.fallbackVersionCatalog
 import com.winlator.cmod.ui.settings.filterDxvkForVkd3d
 import com.winlator.cmod.ui.settings.installAdrenoDriver
 import com.winlator.cmod.ui.settings.installRuntimeComponent
@@ -131,6 +132,7 @@ import com.winlator.cmod.ui.settings.localeDisplayValue
 import com.winlator.cmod.ui.settings.normalizeLocaleValue
 import com.winlator.cmod.ui.settings.normalizeResolution
 import com.winlator.cmod.ui.settings.readConfig
+import com.winlator.cmod.ui.settings.withSelectedDriver
 import com.winlator.cmod.ui.settings.writeConfig
 import com.winlator.cmod.winhandler.WinHandler
 import kotlinx.coroutines.launch
@@ -152,7 +154,8 @@ private val containerComponentRowsV2 = listOf(
 private class ContainerEditorStateV2(
     context: Context,
     manager: ContainerManager,
-    val editing: Container?
+    val editing: Container?,
+    initialArm64: Boolean? = null
 ) {
     private val preferredDriver by lazy {
         if (GPUInformation.isDriverSupported(DefaultVersion.WRAPPER_ADRENO, context)) {
@@ -195,6 +198,11 @@ private class ContainerEditorStateV2(
         WineThemeManager.getUserWallpaperFile(context).takeIf { it.isFile }?.lastModified() ?: 0L
     )
     var mouseWarp by mutableStateOf(editing?.getExtra("mouseWarpOverride", "disable") ?: "disable")
+    var windowsVersion by mutableStateOf(
+        com.winlator.cmod.core.WineWindowsVersion.normalizeContainerVersion(
+            editing?.getExtra(com.winlator.cmod.core.WineWindowsVersion.EXTRA_KEY, "")
+        )
+    )
     var drives by mutableStateOf(editing?.drives ?: Container.DEFAULT_DRIVES)
 
     var displayServer by mutableStateOf(
@@ -219,6 +227,7 @@ private class ContainerEditorStateV2(
     var displayXPresentMode by mutableStateOf(editing?.getDisplayXPresentMode() ?: "auto")
     var displayXPrecisePresentation by mutableStateOf(editing?.getDisplayXPrecisePresentation() ?: false)
     var fpsLimit by mutableStateOf(com.winlator.cmod.widget.FpsLimitSettings.read(editing, null))
+    var framePacing by mutableStateOf(com.winlator.cmod.core.VulkanPacer.isEnabled(editing, null))
     var frameGenEngine by mutableStateOf(if (editing?.getExtra("frameGenEngine", "lsfg") == "wfg") "wfg" else "lsfg")
     var frameGenEnabled by mutableStateOf((editing?.getExtra("frameGen", "0") ?: "0") == "1")
     var frameGenMultiplier by mutableIntStateOf(
@@ -267,7 +276,13 @@ private class ContainerEditorStateV2(
     var asyncCache by mutableStateOf(readConfig(wrapperConfig, "asyncCache", ',') == "1")
     var ddrawWrapper by mutableStateOf(readConfig(wrapperConfig, "ddrawrapper", ',').ifBlank { "none" })
 
-    var emulator by mutableStateOf(editing?.emulator ?: "FEXCore")
+    var emulator by mutableStateOf(
+        when {
+            editing == null -> "FEXCore"
+            initialArm64 == true -> if (editing.emulator.equals("FEXCore", true)) "FEXCore" else "WOWBox64"
+            else -> editing.emulator ?: "Box64"
+        }
+    )
     var fexVersion by mutableStateOf(editing?.fexCoreVersion ?: DefaultVersion.FEXCORE)
     var boxVersion by mutableStateOf(editing?.box64Version ?: DefaultVersion.BOX64)
     var fexPreset by mutableStateOf(editing?.fexCorePreset ?: FEXCorePreset.INTERMEDIATE)
@@ -347,10 +362,10 @@ private class ContainerEditorStateV2(
 
     fun fingerprint(): String = listOf(
         name, screen, audio, audioOptions.toSortedMap(), builtinDecoder, softwareDecoding, hudMode, locale, soundFont,
-        fullscreen, desktopTheme, cursorInside, cursorOutline, desktopColor, desktopBackground, wallpaperStamp, mouseWarp, drives,
+        fullscreen, desktopTheme, cursorInside, cursorOutline, desktopColor, desktopBackground, wallpaperStamp, mouseWarp, windowsVersion, drives,
         displayServer, renderer, rendererPresentMode, rendererDriver, filterMode, surfaceFormat, trueDisplayX,
         displayXPerformanceMode, displayXPresentAtRefreshRate, displayXPresentMode, displayXDynamicRange,
-        displayXPrecisePresentation, fpsLimit, frameGenEngine, frameGenEnabled, frameGenMultiplier,
+        displayXPrecisePresentation, fpsLimit, framePacing, frameGenEngine, frameGenEnabled, frameGenMultiplier,
         frameGenTargetRate, frameGenFlowScale, graphicsDriver, freedrenoVersion, gladioVersion, graphicsConfig,
         wrapper, wrapperConfig, emulator, fexVersion, boxVersion, fexPreset, boxPreset, exclusive, xinput, dinput,
         forceSsbs, syncCpu, startup, openGlDefaultInitialized, envVars,
@@ -371,10 +386,10 @@ internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -
                     it.getContainerById(editId)?.configFile?.isFile == true } ?: ContainerManager(context)
                 val editing = editId?.let { manager.getContainerById(it) ?: error("Container missing") }
                 val contents = ContentsManager(context).apply { syncContents() }
-                val state = ContainerEditorStateV2(context, manager, editing)
                 val initialArm64 = editing?.let {
                     runCatching { WineInfo.fromIdentifier(context, contents, it.wineVersion).isArm64EC }.getOrDefault(false)
                 }
+                val state = ContainerEditorStateV2(context, manager, editing, initialArm64)
                 ContainerEditorLoad(manager, contents, editing, state, initialArm64)
             }
         }
@@ -442,6 +457,8 @@ private fun ContainerEditorContent(data: ContainerEditorLoad, onBack: () -> Unit
                 state.emulator = "Box64"
                 if (state.boxVersion == DefaultVersion.WOWBOX64) state.boxVersion = DefaultVersion.BOX64
             }
+        } else if (arm64 && !state.emulator.equals("FEXCore", true)) {
+            state.emulator = "WOWBox64"
         }
     }
 
@@ -463,7 +480,7 @@ private fun ContainerEditorContent(data: ContainerEditorLoad, onBack: () -> Unit
         value = withContext(Dispatchers.IO) { Box64PresetManager.getPresets("box64", context).associate { it.id to it.name } }
     }
 
-    val catalog by produceState<SettingsCatalog?>(null, arm64, revision, state.dxvkVersion, state.vkd3dVersion, state.driverVersion, state.fexVersion, state.boxVersion) {
+    val catalog by produceState<SettingsCatalog?>(null, arm64, revision) {
         val dxvk = state.dxvkVersion
         val vkd3d = state.vkd3dVersion
         val fex = state.fexVersion
@@ -566,6 +583,7 @@ private fun ContainerEditorContent(data: ContainerEditorLoad, onBack: () -> Unit
         container.setDisplayXPrecisePresentation(state.displayXPrecisePresentation)
         container.putExtra("nativeFpsLimit", state.fpsLimit.toString())
         container.putExtra("nativeFpsLimiterEnabled", if (state.fpsLimit > 0) "1" else "0")
+        container.putExtra(com.winlator.cmod.core.VulkanPacer.EXTRA_ENABLED, if (state.fpsLimit > 0 && state.framePacing) "1" else "0")
         container.putExtra("frameGenEngine", state.frameGenEngine)
         container.putExtra("frameGen", if (state.frameGenEnabled) "1" else "0")
         container.putExtra("frameGenMultiplier", state.frameGenMultiplier.toString())
@@ -600,12 +618,21 @@ private fun ContainerEditorContent(data: ContainerEditorLoad, onBack: () -> Unit
         container.setLC_ALL(state.locale)
         container.putExtra("hudMode", state.hudMode.toString())
         container.putExtra("mouseWarpOverride", state.mouseWarp)
+        val previousWinVer = container.getExtra(com.winlator.cmod.core.WineWindowsVersion.EXTRA_KEY, "")
+        container.putExtra(com.winlator.cmod.core.WineWindowsVersion.EXTRA_KEY, state.windowsVersion)
         container.putExtra("openGlDefaultInitialized", if (state.openGlDefaultInitialized) "1" else "0")
         container.putExtra("autoMesaGlVersionOverride", "0")
         container.saveData()
         if (savedMouseWarp != state.mouseWarp) {
             applyMouseWarp(container)
             savedMouseWarp = state.mouseWarp
+        }
+        if (previousWinVer != state.windowsVersion) {
+            runCatching {
+                com.winlator.cmod.core.WineWindowsVersion.applyToContainer(
+                    File(container.rootDir, ".wine"), state.windowsVersion
+                )
+            }
         }
     }
 
@@ -680,6 +707,7 @@ private fun ContainerEditorContent(data: ContainerEditorLoad, onBack: () -> Unit
                     .put("softwareDecoding", if (state.softwareDecoding) "1" else "0")
                     .put("hudMode", state.hudMode.toString())
                     .put("mouseWarpOverride", state.mouseWarp)
+                    .put(com.winlator.cmod.core.WineWindowsVersion.EXTRA_KEY, state.windowsVersion)
                     .apply {
                         if (state.cursorInside != CursorTintStore.DEFAULT_INSIDE || state.cursorOutline != CursorTintStore.DEFAULT_OUTLINE)
                             put("cursorColors", "${state.cursorInside and 0xffffff},${state.cursorOutline and 0xffffff}")
@@ -695,6 +723,7 @@ private fun ContainerEditorContent(data: ContainerEditorLoad, onBack: () -> Unit
                     .put("displayXPrecisePresentation", if (state.displayXPrecisePresentation) "1" else "0")
                     .put("nativeFpsLimit", state.fpsLimit.toString())
                     .put("nativeFpsLimiterEnabled", if (state.fpsLimit > 0) "1" else "0")
+                    .put(com.winlator.cmod.core.VulkanPacer.EXTRA_ENABLED, if (state.fpsLimit > 0 && state.framePacing) "1" else "0")
                     .put("frameGenEngine", state.frameGenEngine)
                     .put("frameGen", if (state.frameGenEnabled) "1" else "0")
                     .put("frameGenMultiplier", state.frameGenMultiplier.toString())
@@ -898,6 +927,12 @@ private fun LazyListScope.ContainerCategoryV2(
                         s.locale = normalizeLocaleValue(it)
                     }
                     SettingsDivider()
+                    SettingMappedChoice(
+                        uiStr(R.string.ui_windows_version),
+                        s.windowsVersion,
+                        com.winlator.cmod.core.WineWindowsVersion.containerOptions()
+                    ) { s.windowsVersion = it }
+                    SettingsDivider()
                     SettingChoice(uiStr(R.string.midi_sound_font), s.soundFont.ifBlank { "Disabled" }, soundFonts) {
                         s.soundFont = if (it == "Disabled") "" else it
                     }
@@ -1012,7 +1047,12 @@ private fun LazyListScope.ContainerCategoryV2(
                     ) { s.surfaceFormat = if (it == "BGRA") "bgra8" else "rgba8" }
                     if (s.displayServer == "X++" && s.renderer == "Vulkan") {
                         SettingsDivider()
-                        com.winlator.cmod.ui.settings.RendererFpsOptions(s.fpsLimit, { s.fpsLimit = it })
+                        com.winlator.cmod.ui.settings.RendererFpsOptions(
+                            limit = s.fpsLimit,
+                            onLimit = { s.fpsLimit = it },
+                            framePacing = s.framePacing,
+                            onFramePacing = { s.framePacing = it }
+                        )
                     }
                     if (s.renderer == "DisplayX") {
                         SettingsDivider()
@@ -1043,11 +1083,10 @@ private fun LazyListScope.ContainerCategoryV2(
                             SettingChoice(uiStr(R.string.ui_present_mode), s.rendererPresentMode, listOf("fifo", "mailbox")) {
                                 s.rendererPresentMode = it
                             }
-                            catalog?.let { c ->
-                                SettingsDivider()
-                                SettingMappedChoice(uiStr(R.string.ui_renderer_driver), s.rendererDriver, c.rendererDrivers) {
-                                    s.rendererDriver = it
-                                }
+                            val rendererDrivers = catalog?.rendererDrivers ?: mapOf("system" to "System")
+                            SettingsDivider()
+                            SettingMappedChoice(uiStr(R.string.ui_renderer_driver), s.rendererDriver, rendererDrivers) {
+                                s.rendererDriver = it
                             }
                         }
                         SettingsDivider()
@@ -1113,18 +1152,17 @@ private fun LazyListScope.ContainerCategoryV2(
                         SettingsDivider()
                         SettingMappedChoice("Gladio", s.gladioVersion, gladioLabels) { s.gladioVersion = it }
                     }
-                    catalog?.let { c ->
-                        SettingsDivider()
-                        SettingDriverChoice(uiStr(R.string.ui_driver_version), s.driverVersion, c.drivers, installing, installDriver) {
-                            s.driverVersion = it
-                            s.graphics("version", it)
-                        }
-                        SettingsDivider()
-                        ContainerVulkanExtensionsV2(context, s.driverVersion, s.blacklistedExtensions) {
-                            s.graphics("blacklistedExtensions", it)
-                        }
-                        SettingsDivider()
+                    val driverChoices = (catalog?.drivers ?: emptyList()).withSelectedDriver(s.driverVersion)
+                    SettingsDivider()
+                    SettingDriverChoice(uiStr(R.string.ui_driver_version), s.driverVersion, driverChoices, installing, installDriver) {
+                        s.driverVersion = it
+                        s.graphics("version", it)
                     }
+                    SettingsDivider()
+                    ContainerVulkanExtensionsV2(context, s.driverVersion, s.blacklistedExtensions) {
+                        s.graphics("blacklistedExtensions", it)
+                    }
+                    SettingsDivider()
                     SettingChoice(uiStr(R.string.graphics_driver_vulkan_version), s.vulkanVersion, listOf("1.1", "1.2", "1.3")) {
                         s.vulkanVersion = it; s.graphics("vulkanVersion", it)
                     }
@@ -1169,26 +1207,28 @@ private fun LazyListScope.ContainerCategoryV2(
                 SettingsCard {
                     val shownWrapper = wrapperEntries.firstOrNull { StringUtils.parseIdentifier(it).equals(s.wrapper, true) } ?: s.wrapper
                     SettingChoice(uiStr(R.string.dxwrapper), shownWrapper, wrapperEntries) { s.wrapper = StringUtils.parseIdentifier(it) }
-                    if (s.wrapper.contains("dxvk", true)) catalog?.let { c ->
-                        val dxvkCatalog = filterDxvkForVkd3d(c.dxvk, s.vkd3dVersion)
+                    if (s.wrapper.contains("dxvk", true)) {
+                        val baseDxvk = (catalog?.dxvk ?: fallbackVersionCatalog(s.dxvkVersion)).withSelected(s.dxvkVersion)
+                        val dxvkCatalog = filterDxvkForVkd3d(baseDxvk, s.vkd3dVersion)
+                        val vkd3dCatalog = (catalog?.vkd3d ?: fallbackVersionCatalog(s.vkd3dVersion)).withSelected(s.vkd3dVersion)
                         SettingsDivider()
                         SettingInstallChoice(uiStr(R.string.dxvk_version), s.dxvkVersion, dxvkCatalog, installing, "DXVK", { v ->
                             installRuntime("DXVK", v) { installed -> s.selectDxvkVersion(installed) }
                         }) { s.selectDxvkVersion(it) }
                         SettingsDivider()
-                        SettingInstallChoice(uiStr(R.string.vkd3d_version), s.vkd3dVersion, c.vkd3d, installing, "VKD3D", { v ->
+                        SettingInstallChoice(uiStr(R.string.vkd3d_version), s.vkd3dVersion, vkd3dCatalog, installing, "VKD3D", { v ->
                             installRuntime("VKD3D", v) { installed ->
                                 s.vkd3dVersion = installed
                                 s.wrapperValue("vkd3dVersion", installed)
                                 if (isVkd3dEnabled(installed) && !isDxvkCompatibleWithVkd3d(s.dxvkVersion)) {
-                                    c.dxvk.all.firstOrNull { candidate -> isDxvkCompatibleWithVkd3d(candidate) && candidate in c.dxvk.installed }?.let(s::selectDxvkVersion)
+                                    baseDxvk.all.firstOrNull { candidate -> isDxvkCompatibleWithVkd3d(candidate) && candidate in baseDxvk.installed }?.let(s::selectDxvkVersion)
                                 }
                             }
                         }) {
                             s.vkd3dVersion = it
                             s.wrapperValue("vkd3dVersion", it)
                             if (isVkd3dEnabled(it) && !isDxvkCompatibleWithVkd3d(s.dxvkVersion)) {
-                                c.dxvk.all.firstOrNull { candidate -> isDxvkCompatibleWithVkd3d(candidate) && candidate in c.dxvk.installed }?.let(s::selectDxvkVersion)
+                                baseDxvk.all.firstOrNull { candidate -> isDxvkCompatibleWithVkd3d(candidate) && candidate in baseDxvk.installed }?.let(s::selectDxvkVersion)
                             }
                         }
                         SettingsDivider()
@@ -1222,27 +1262,25 @@ private fun LazyListScope.ContainerCategoryV2(
             item(key = "compatibility-1") {
                 SettingsCard {
                     if (arm64) {
-                        SettingChoice(uiStr(R.string.ui_32_bit_emulator), s.emulator, listOf("FEXCore", "WOWBox64")) { s.emulator = it }
-                        catalog?.let { c ->
-                            SettingsDivider()
-                            SettingInstallChoice(uiStr(R.string.fexcore_version), s.fexVersion, c.fex, installing, "FEXCore", { v ->
-                                installRuntime("FEXCore", v) { installed -> s.fexVersion = installed }
-                            }) { s.fexVersion = it }
-                        }
+                        val shownEmulator = if (s.emulator.equals("FEXCore", true)) "FEXCore" else "WOWBox64"
+                        SettingChoice(uiStr(R.string.ui_32_bit_emulator), shownEmulator, listOf("FEXCore", "WOWBox64")) { s.emulator = it }
+                        val fexCatalog = (catalog?.fex ?: fallbackVersionCatalog(s.fexVersion)).withSelected(s.fexVersion)
+                        SettingsDivider()
+                        SettingInstallChoice(uiStr(R.string.fexcore_version), s.fexVersion, fexCatalog, installing, "FEXCore", { v ->
+                            installRuntime("FEXCore", v) { installed -> s.fexVersion = installed }
+                        }) { s.fexVersion = it }
                         SettingsDivider()
                         SettingMappedChoice(uiStr(R.string.fexcore_preset), s.fexPreset, fexPresets) { s.fexPreset = it }
                         SettingsDivider()
                         SettingToggle(uiStr(R.string.ui_force_ssbs_cpu_speed_fix), s.forceSsbs) { s.forceSsbs = it }
                     }
-                    if (!arm64 || s.emulator == "WOWBox64") {
-                        catalog?.let { c ->
-                            val type = if (arm64) "WOWBox64" else "Box64"
-                            val versions = if (arm64) c.wow else c.box
-                            if (arm64) SettingsDivider()
-                            SettingInstallChoice(uiStr(R.string.ui_1_s_version, type), s.boxVersion, versions, installing, type, { v ->
-                                installRuntime(type, v) { installed -> s.boxVersion = installed }
-                            }) { s.boxVersion = it }
-                        }
+                    if (!arm64 || !s.emulator.equals("FEXCore", true)) {
+                        val type = if (arm64) "WOWBox64" else "Box64"
+                        val versions = ((if (arm64) catalog?.wow else catalog?.box) ?: fallbackVersionCatalog(s.boxVersion)).withSelected(s.boxVersion)
+                        if (arm64) SettingsDivider()
+                        SettingInstallChoice(uiStr(R.string.ui_1_s_version, type), s.boxVersion, versions, installing, type, { v ->
+                            installRuntime(type, v) { installed -> s.boxVersion = installed }
+                        }) { s.boxVersion = it }
                         SettingsDivider()
                         SettingMappedChoice(uiStr(R.string.box64_preset), s.boxPreset, boxPresets) { s.boxPreset = it }
                     }

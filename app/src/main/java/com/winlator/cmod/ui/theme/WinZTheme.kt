@@ -350,21 +350,83 @@ private fun ConfigureComposeHostFocus() {
     }
 }
 
-@Composable
-private fun HideSystemBars(colors: ColorScheme) {
-    val activity = LocalContext.current.findActivity()
-    DisposableEffect(activity, colors) {
-        val window = activity?.window
-        if (window != null) {
+object MenuImmersivePrefs {
+    const val PREF_KEY = "immersive_menus"
+    private val enabledState = mutableStateOf<Boolean?>(null)
+
+    @JvmStatic
+    fun isEnabled(context: Context): Boolean {
+        val current = enabledState.value
+        if (current != null) return current
+        val stored = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
+            .getBoolean(PREF_KEY, true)
+        enabledState.value = stored
+        return stored
+    }
+
+    @JvmStatic
+    fun setEnabled(context: Context, enabled: Boolean) {
+        PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
+            .edit().putBoolean(PREF_KEY, enabled).apply()
+        enabledState.value = enabled
+    }
+
+    @JvmStatic
+    fun applyToWindow(window: android.view.Window, context: Context, backgroundColor: Int, lightBars: Boolean) {
+        val immersive = isEnabled(context)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        if (immersive) {
             WindowCompat.setDecorFitsSystemWindows(window, false)
-            window.statusBarColor = colors.background.toArgb()
-            window.navigationBarColor = colors.background.toArgb()
-            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            window.statusBarColor = backgroundColor
+            window.navigationBarColor = backgroundColor
             controller.hide(WindowInsetsCompat.Type.systemBars())
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        } else {
+            WindowCompat.setDecorFitsSystemWindows(window, true)
+            window.statusBarColor = backgroundColor
+            window.navigationBarColor = backgroundColor
+            controller.show(WindowInsetsCompat.Type.systemBars())
+            @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                window.decorView.systemUiVisibility = 0
+            }
+        }
+        controller.isAppearanceLightStatusBars = lightBars
+        controller.isAppearanceLightNavigationBars = lightBars
+    }
+
+    @JvmStatic
+    fun applyToActivity(activity: Activity?) {
+        if (activity == null) return
+        val window = activity.window ?: return
+        val bg = WinlatorThemeManager.currentTheme(activity)
+        val light = bg == WinlatorThemeType.WHITE
+        val bgColor = when (bg) {
+            WinlatorThemeType.WHITE -> android.graphics.Color.parseColor("#F5F6F8")
+            WinlatorThemeType.AMOLED -> android.graphics.Color.BLACK
+            else -> android.graphics.Color.parseColor("#111214")
+        }
+        applyToWindow(window, activity, bgColor, light)
+    }
+
+    @Composable
+    internal fun rememberEnabled(): Boolean {
+        val context = LocalContext.current
+        val current = enabledState.value
+        return current ?: isEnabled(context)
+    }
+}
+
+@Composable
+private fun HideSystemBars(colors: ColorScheme) {
+    val context = LocalContext.current
+    val activity = context.findActivity()
+    val immersive = MenuImmersivePrefs.rememberEnabled()
+    DisposableEffect(activity, colors, immersive) {
+        val window = activity?.window
+        if (window != null) {
             val light = colors.background.luminance() > .45f
-            controller.isAppearanceLightStatusBars = light
-            controller.isAppearanceLightNavigationBars = light
+            MenuImmersivePrefs.applyToWindow(window, context, colors.background.toArgb(), light)
         }
         onDispose { }
     }

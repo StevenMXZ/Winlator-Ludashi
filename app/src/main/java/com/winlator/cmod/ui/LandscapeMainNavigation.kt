@@ -66,9 +66,12 @@ fun applyAppFullscreen(activity: Activity?) {
     if (activity == null) return
 
     val window = activity.window
-    WindowCompat.setDecorFitsSystemWindows(window, false)
-    window.statusBarColor = android.graphics.Color.TRANSPARENT
-    window.navigationBarColor = android.graphics.Color.TRANSPARENT
+    val immersive = com.winlator.cmod.ui.theme.MenuImmersivePrefs.isEnabled(activity)
+    WindowCompat.setDecorFitsSystemWindows(window, !immersive)
+    if (immersive) {
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+    }
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
         val cutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -84,8 +87,12 @@ fun applyAppFullscreen(activity: Activity?) {
     }
 
     WindowInsetsControllerCompat(window, window.decorView).apply {
-        hide(WindowInsetsCompat.Type.systemBars())
-        systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (immersive) {
+            hide(WindowInsetsCompat.Type.systemBars())
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        } else {
+            show(WindowInsetsCompat.Type.systemBars())
+        }
     }
 }
 
@@ -156,6 +163,7 @@ fun LandscapeMainNavigation(
             color = MaterialTheme.colorScheme.onBackground
         )
         Spacer(Modifier.weight(1f))
+        LandscapeStatusCluster(modifier = Modifier.padding(end = 10.dp), onArtwork = false)
         if (actionIcon != null && onAction != null) {
             Destination(actionIcon, actionDescription, false, onAction)
         }

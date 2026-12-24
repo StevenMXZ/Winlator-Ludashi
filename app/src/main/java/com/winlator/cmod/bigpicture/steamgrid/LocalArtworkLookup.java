@@ -67,6 +67,21 @@ public final class LocalArtworkLookup {
 
     private LocalArtworkLookup() {}
 
+    private static final double AUTO_MATCH_THRESHOLD = 0.6;
+    private static final double EARLY_STOP_SCORE = 0.98;
+    private static final int MAX_QUERIES = 5;
+
+    private static final java.util.Set<String> GENERIC_NAMES = new java.util.HashSet<>(java.util.Arrays.asList(
+            "game", "games", "launcher", "setup", "installer", "start", "run", "update", "patch", "loader",
+            "client", "app", "main", "boot", "play", "application", "shipping", "x64", "x86", "win64",
+            "win32", "binaries", "bin", "bin32", "bin64", "system", "system32", "release", "retail",
+            "common", "steamapps", "steam", "program files", "program files x86", "users", "storage",
+            "sdcard", "emulated", "download", "downloads", "drive c", "windows", "data", "content",
+            "engine", "exe", "wine", "z", "c", "d", "e", "f", "g", "gog games"));
+
+    private static final java.util.Set<String> STOP_TOKENS = new java.util.HashSet<>(java.util.Arrays.asList(
+            "the", "a", "an", "of", "and"));
+
     static String normalized(String title) {
         if (title == null) return "";
         return Normalizer.normalize(title, Normalizer.Form.NFKD)
@@ -78,28 +93,145 @@ public final class LocalArtworkLookup {
                 .replaceAll("[^\\p{L}\\p{N}]+", " ").trim().replaceAll(" +", " ");
     }
 
-    // Exact normalized titles first. Reject mismatched sequel numbers and edition/tool suffixes.
-    // Do not silently pick a loosely related title from autocomplete.
-    static int matchScore(String query, String title) {
-        String a = normalized(query), b = normalized(title);
-        if (a.isEmpty() || b.isEmpty()) return 0;
-        if (a.equals(b)) return 100;
-        if (a.replace(" ", "").equals(b.replace(" ", ""))) return 98;
-        if (canonicalSequel(a).equals(canonicalSequel(b))) return 95;
-        // A reordered title can describe a different game; only accept an exact
-        // ordered normalized match. Users can provide an explicit alternate title.
-        return 0;
+    static String cleanQuery(String raw) {
+        if (raw == null) return "";
+        String n = raw;
+        n = n.replaceAll("\\[[^\\]]*\\]|\\([^)]*\\)", " ");
+        n = n.replaceAll("(?i)\\bv?\\d+(?:\\.\\d+)+\\b", " ");
+        n = n.replaceAll("(?i)\\bv\\d+\\b", " ");
+        n = n.replace('_', ' ').replace('-', ' ').replace('.', ' ');
+        n = n.replaceAll("(?i)\\b(repack|setup|installer|portable|goty|gog|fitgirl|dodi|codex|skidrow|win64|win32|x64|x86|shipping|dx11|dx12|vulkan|benchmark|performance|test|launcher|demo|retail)\\b", " ");
+        n = n.replaceAll("[^\\p{L}\\p{N}' ]+", " ");
+        return n.replaceAll("\\s+", " ").trim();
     }
 
-    private static String canonicalSequel(String title) {
-        int split = title.lastIndexOf(' ');
-        if (split < 0) return title;
-        String suffix = title.substring(split + 1);
-        String[] numerals = {"ii", "iii", "iv", "v", "vi", "vii", "viii", "ix"};
-        for (int i = 0; i < numerals.length; i++) {
-            if (suffix.equals(numerals[i])) return title.substring(0, split + 1) + (i + 2);
+    static String splitCamel(String s) {
+        if (s == null) return "";
+        return s.replaceAll("(?<=\\p{Ll})(?=\\p{Lu})", " ")
+                .replaceAll("(?<=\\p{Lu})(?=\\p{Lu}\\p{Ll})", " ")
+                .replaceAll("(?<=\\p{L})(?=\\p{N})", " ")
+                .replaceAll("(?<=\\p{N})(?=\\p{L})", " ")
+                .replaceAll("\\s+", " ").trim();
+    }
+
+    private static boolean isGeneric(String text) {
+        if (text == null) return true;
+        String key = text.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+", " ").trim();
+        return key.isEmpty() || GENERIC_NAMES.contains(key);
+    }
+
+    private static void addQuery(java.util.Map<String, String> out, String query) {
+        if (query == null) return;
+        String trimmed = query.trim();
+        if (trimmed.length() < 2 || isGeneric(trimmed)) return;
+        if (trimmed.matches("^[\\p{N} ]+$")) return;
+        String key = trimmed.toLowerCase(Locale.ROOT);
+        if (!out.containsKey(key)) out.put(key, trimmed);
+    }
+
+    static List<String> buildQueries(String name, String windowsPath) {
+        java.util.LinkedHashMap<String, String> out = new java.util.LinkedHashMap<>();
+        String cleanedName = cleanQuery(name);
+        addQuery(out, cleanedName);
+        addQuery(out, splitCamel(cleanedName));
+        if (name != null) {
+            String rawSplit = splitCamel(name.replace('_', ' ').replace('-', ' ').trim());
+            addQuery(out, rawSplit);
         }
-        return title;
+
+        if (windowsPath != null && !windowsPath.isEmpty()) {
+            String norm = windowsPath.replace('"', ' ').trim().replace('\\', '/');
+            String[] parts = norm.split("/+");
+            int taken = 0;
+            for (int i = parts.length - 2; i >= 0 && taken < 4; i--) {
+                String segment = parts[i].trim();
+                if (segment.isEmpty()) continue;
+                String cleaned = cleanQuery(segment);
+                if (isGeneric(cleaned)) continue;
+                taken++;
+                addQuery(out, cleaned);
+                addQuery(out, splitCamel(cleaned));
+            }
+            if (parts.length > 0) {
+                String exe = parts[parts.length - 1].trim();
+                int dot = exe.lastIndexOf('.');
+                if (dot > 0) exe = exe.substring(0, dot);
+                addQuery(out, splitCamel(cleanQuery(exe)));
+            }
+        }
+
+        List<String> list = new ArrayList<>(out.values());
+        return list.size() > MAX_QUERIES ? new ArrayList<>(list.subList(0, MAX_QUERIES)) : list;
+    }
+
+    private static List<String> tokens(String text) {
+        String n = Normalizer.normalize(text == null ? "" : text, Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "")
+                .replace("'", "").replace("’", "")
+                .toLowerCase(Locale.ROOT);
+        List<String> list = new ArrayList<>();
+        for (String token : n.split("[^\\p{L}\\p{N}]+")) {
+            if (!token.isEmpty()) list.add(token);
+        }
+        for (int i = 0; i < list.size(); i++) {
+            String number = romanToDigits(list.get(i), i == list.size() - 1 && list.size() >= 2);
+            if (number != null) list.set(i, number);
+        }
+        return list;
+    }
+
+    private static String romanToDigits(String token, boolean lastWord) {
+        if (token.length() == 1) {
+            if (!lastWord) return null;
+            switch (token.charAt(0)) {
+                case 'i': return "1";
+                case 'v': return "5";
+                case 'x': return "10";
+                default: return null;
+            }
+        }
+        if (token.length() > 4 || !token.matches("[ivx]+")) return null;
+        int total = 0, previous = 0;
+        for (int i = token.length() - 1; i >= 0; i--) {
+            int value = token.charAt(i) == 'i' ? 1 : token.charAt(i) == 'v' ? 5 : 10;
+            total += value < previous ? -value : value;
+            previous = Math.max(previous, value);
+        }
+        return total >= 2 && total <= 20 ? String.valueOf(total) : null;
+    }
+
+    private static String joinTokens(List<String> list) {
+        StringBuilder sb = new StringBuilder();
+        for (String t : list) sb.append(t);
+        return sb.toString();
+    }
+
+    static double similarity(String query, String title) {
+        List<String> a = tokens(splitCamel(query));
+        List<String> b = tokens(splitCamel(title));
+        if (a.isEmpty() || b.isEmpty()) return 0.0;
+        String compactA = joinTokens(a);
+        String compactB = joinTokens(b);
+        if (compactA.equals(compactB)) return 1.0;
+        int shorter = Math.min(compactA.length(), compactB.length());
+        int longer = Math.max(compactA.length(), compactB.length());
+        if (shorter >= 4 && (compactA.contains(compactB) || compactB.contains(compactA))) {
+            return 0.6 + 0.3 * shorter / longer;
+        }
+        java.util.Set<String> setA = new java.util.HashSet<>(a);
+        java.util.Set<String> setB = new java.util.HashSet<>(b);
+        setA.removeAll(STOP_TOKENS);
+        setB.removeAll(STOP_TOKENS);
+        if (setA.isEmpty() || setB.isEmpty()) return 0.0;
+        java.util.Set<String> intersection = new java.util.HashSet<>(setA);
+        intersection.retainAll(setB);
+        java.util.Set<String> union = new java.util.HashSet<>(setA);
+        union.addAll(setB);
+        return (double) intersection.size() / union.size();
+    }
+
+    static int matchScore(String query, String title) {
+        return (int) Math.round(similarity(query, title) * 100.0);
     }
 
     private static void checkActive() throws IOException {
@@ -117,45 +249,54 @@ public final class LocalArtworkLookup {
         return response.body();
     }
 
-    private static int identify(Context context, String auth, String title, boolean retryMiss) throws IOException {
+    private static int identify(Context context, String auth, String title, String windowsPath, boolean retryMiss) throws IOException {
         String normalized = normalized(title);
-        if (normalized.isEmpty()) return 0;
-        String key = "title:" + normalized;
+        if (normalized.isEmpty() && (windowsPath == null || windowsPath.trim().isEmpty())) return 0;
+        String key = "title:" + normalized + (windowsPath != null ? "|" + windowsPath.hashCode() : "");
         synchronized (ID_LOCK) {
             checkActive();
-            SharedPreferences prefs = context.getSharedPreferences("local-artwork-identities-v1", Context.MODE_PRIVATE);
+            SharedPreferences prefs = context.getSharedPreferences("local-artwork-identities-v2", Context.MODE_PRIVATE);
             Integer memory = identities.get(key);
             if (memory != null) return memory;
             int saved = prefs.getInt(key, 0);
             if (saved > 0) { identities.put(key, saved); return saved; }
             Long until = failures.get(key);
             if (!retryMiss && until != null && until > SystemClock.elapsedRealtime()) return 0;
-            int best = 0, score = 0;
-            boolean ambiguous = false;
-            // A second, normalized lookup helps with joined names and punctuation only
-            // when the original search cannot confidently identify the game.
-            String[] queries = {title, normalized};
-            for (int queryIndex = 0; queryIndex < queries.length; queryIndex++) {
-                if (queryIndex > 0 && (score == 100 && !ambiguous || title.equalsIgnoreCase(normalized))) break;
-                checkActive();
-                SteamGridSearchResponse response = checked(Network.API.searchGame(auth, queries[queryIndex]).execute());
-                if (response != null && response.data != null) for (SteamGridSearchResponse.GameData game : response.data) {
-                    if (game == null || game.id <= 0) continue;
-                    int value = matchScore(title, game.name);
-                    if (value > score) { best = game.id; score = value; ambiguous = false; }
-                    else if (value > 0 && value == score && game.id != best) ambiguous = true;
-                }
+
+            List<String> queries = buildQueries(title, windowsPath);
+            if (queries.isEmpty() && title != null && !title.trim().isEmpty()) {
+                queries = Collections.singletonList(title.trim());
             }
-            if (best == 0 || ambiguous) {
+            int bestId = 0;
+            double bestScore = -1.0;
+            double threshold = retryMiss ? 0.0 : AUTO_MATCH_THRESHOLD;
+
+            for (String query : queries) {
+                if (query.isEmpty()) continue;
+                checkActive();
+                SteamGridSearchResponse response = checked(Network.API.searchGame(auth, query).execute());
+                if (response != null && response.data != null) {
+                    for (SteamGridSearchResponse.GameData game : response.data) {
+                        if (game == null || game.id <= 0) continue;
+                        double score = similarity(query, game.name == null ? "" : game.name);
+                        if (score > bestScore) {
+                            bestScore = score;
+                            bestId = game.id;
+                        }
+                    }
+                }
+                if (bestId > 0 && bestScore >= EARLY_STOP_SCORE) break;
+            }
+
+            if (bestId == 0 || bestScore < threshold) {
                 failures.put(key, SystemClock.elapsedRealtime() + MISS_DELAY);
                 return 0;
             }
-            identities.put(key, best);
-            // Keep persisted lookup size bounded; no credentials or artwork bytes in this cache.
+            identities.put(key, bestId);
             if (prefs.getAll().size() >= 512 && !prefs.contains(key)) prefs.edit().clear().apply();
-            prefs.edit().putInt(key, best).apply();
+            prefs.edit().putInt(key, bestId).apply();
             failures.remove(key);
-            return best;
+            return bestId;
         }
     }
 
@@ -197,16 +338,21 @@ public final class LocalArtworkLookup {
 
     public static boolean fetch(Context context, String key, String title, File dest,
                                 boolean background, boolean replace, boolean manual) {
-        return guardedFetch(context, key, title, 0, dest, background, replace, manual, () -> true);
+        return guardedFetch(context, key, title, null, 0, dest, background, replace, manual, () -> true);
+    }
+
+    public static boolean fetch(Context context, String key, String title, String windowsPath, File dest,
+                                boolean background, boolean replace, boolean manual) {
+        return guardedFetch(context, key, title, windowsPath, 0, dest, background, replace, manual, () -> true);
     }
 
     /** Official store assets must be attempted first. Known Steam IDs never use title matching. */
     public static boolean storeFallback(Context context, String key, String title, int steamAppId,
                                         File dest, boolean background, java.util.function.BooleanSupplier allowed) {
-        return guardedFetch(context, key, title, steamAppId, dest, background, false, false, allowed);
+        return guardedFetch(context, key, title, null, steamAppId, dest, background, false, false, allowed);
     }
 
-    private static boolean guardedFetch(Context context, String key, String title, int steamAppId,
+    private static boolean guardedFetch(Context context, String key, String title, String windowsPath, int steamAppId,
                                         File dest, boolean background, boolean replace, boolean manual,
                                         java.util.function.BooleanSupplier allowed) {
         boolean acquired = false;
@@ -214,7 +360,7 @@ public final class LocalArtworkLookup {
             requestSlots.acquire();
             acquired = true;
             requestGuard.set(allowed);
-            return fetchInternal(context, key, title, steamAppId, dest, background, replace, manual);
+            return fetchInternal(context, key, title, windowsPath, steamAppId, dest, background, replace, manual);
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
             return false;
@@ -224,7 +370,7 @@ public final class LocalArtworkLookup {
         }
     }
 
-    private static boolean fetchInternal(Context context, String key, String title, int steamAppId,
+    private static boolean fetchInternal(Context context, String key, String title, String windowsPath, int steamAppId,
                                          File dest, boolean background, boolean replace, boolean manual) {
         if (key == null || key.trim().isEmpty()) return false;
         String failureKey = dest.getAbsolutePath() + (background ? ":background" : ":cover");
@@ -234,7 +380,7 @@ public final class LocalArtworkLookup {
             checkActive();
             if (!replace && dest.isFile()) return true;
             String auth = "Bearer " + key.trim();
-            int id = steamAppId > 0 ? steamAppId : identify(context, auth, title, manual);
+            int id = steamAppId > 0 ? steamAppId : identify(context, auth, title, windowsPath, manual);
             if (id == 0) {
                 failures.put(failureKey, SystemClock.elapsedRealtime() + MISS_DELAY);
                 return false;

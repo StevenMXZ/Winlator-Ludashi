@@ -196,14 +196,8 @@ object StoreSessions {
     }
     internal fun allGames(snapshot: StoreSnapshot): List<StoreGame> =
         (snapshot.games + snapshot.installed.values.mapNotNull { runCatching { StoreGame.parse(it.getJSONObject("game")) }.getOrNull() }).distinctBy { it.id }
-    private val badges = ConcurrentHashMap<LudashiStore, android.graphics.Bitmap>()
     internal fun items(context: Context, store: LudashiStore, snapshot: StoreSnapshot, mainLibraryOnly: Boolean = false): List<LibraryItem> {
         if (!store.enabled(context)) return emptyList()
-        val fallback = badges.computeIfAbsent(store) {
-            android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888).also { bitmap ->
-                context.getDrawable(store.icon)?.apply { setBounds(0, 0, 64, 64); draw(android.graphics.Canvas(bitmap)) }
-            }
-        }
         val prefs = context.getSharedPreferences("ludashi-store-games", 0)
         val artNames = File(context.cacheDir, "${store.id}-art").list()?.toSet().orEmpty()
         return allGames(snapshot).filter { game ->
@@ -214,13 +208,18 @@ object StoreSessions {
             val record = snapshot.installed[game.key]
             val art = File(context.cacheDir, "${store.id}-art/${game.key}.jpg").takeIf { "${game.key}.jpg" in artNames }
             LibraryItem("${store.id}-${game.key}", game.uri, game.title, "${store.title} · " + if (record != null) "Installed" else "Not installed",
-                art?.path, art?.path, null, fallback, prefs.getBoolean("${store.id}-${game.key}-favorite", false), prefs.getLong("${store.id}-${game.key}-last", 0))
+                art?.path, art?.path, null, null, prefs.getBoolean("${store.id}-${game.key}-favorite", false), prefs.getLong("${store.id}-${game.key}-last", 0))
         }
     }
     fun openGame(context: Context, path: String) {
         val store = LudashiStore.fromPath(path) ?: return
         val id = Uri.decode(path.substringAfter("://"))
-        StoreDetailActivity.open(context, store.id, id)
+        val key = storeHash(id).take(32)
+        if (StoreInstalls.installedRecord(context, store, key) != null) {
+            StoreDetailActivity.open(context, store.id, id)
+        } else {
+            StoreSheets.game(context, store.id, id)
+        }
     }
     private val artwork = ConcurrentHashMap.newKeySet<String>()
     private val artworkTasks = ConcurrentHashMap<String, Job>()

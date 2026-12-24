@@ -706,8 +706,26 @@ public class InputControlsView extends View {
                         int pid = event.getPointerId(i);
 
                         handled = false;
+                        ControlElement heldSwipe = null;
                         for (ControlElement element : profile.getElements()) {
+                            if (element.isSwipeEnabled() && element.isHoldingPointer(pid)) {
+                                heldSwipe = element;
+                            }
                             if (element.handleTouchMove(pid, x, y)) handled = true;
+                        }
+                        if (heldSwipe != null && !heldSwipe.containsPoint(x, y)) {
+                            for (ControlElement target : profile.getElements()) {
+                                if (target != heldSwipe && target.isSwipeEnabled() && target.containsPoint(x, y)) {
+                                    heldSwipe.handleTouchUp(pid);
+                                    if (target.handleTouchDown(pid, x, y)) {
+                                        handled = true;
+                                        if (hapticsEnabled) {
+                                            performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
                         }
                         if (!handled) touchpadView.onTouchEvent(event);
                     }

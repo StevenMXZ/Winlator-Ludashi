@@ -18,8 +18,10 @@ object FileManagerFragmentHost {
             if (landscape) KeepLandscapeChromeHidden(activity)
             DisposableEffect(landscape) {
                 activity.setBottomNavigationVisible(!landscape)
-                activity.setMainToolbarVisible(!landscape)
-                onDispose { }
+                activity.setMainToolbarVisible(false)
+                onDispose {
+                    activity.setMainToolbarVisible(!landscape)
+                }
             }
             state.model?.let { FileManagerScreen(it, remember(controller) { controller.createCallbacks() }) }
         } }

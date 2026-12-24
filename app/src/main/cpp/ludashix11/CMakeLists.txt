@@ -37,6 +37,7 @@ if(ANDROID)
     add_dependencies(ludashix11 vulkan_renderer)
     target_include_directories(ludashix11 PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../winlator/renderer/vulkan
+        ${CMAKE_CURRENT_SOURCE_DIR}/../vulkan_pacer
         ${CMAKE_CURRENT_BINARY_DIR}/..)
     target_link_libraries(ludashix11 PRIVATE android log vulkan EGL GLESv2 adrenotools dl atomic wfg)
 else()

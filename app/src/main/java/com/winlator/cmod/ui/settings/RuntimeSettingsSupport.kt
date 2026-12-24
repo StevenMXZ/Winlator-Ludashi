@@ -73,7 +73,21 @@ import java.io.FileOutputStream
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 
-internal data class VersionCatalog(val all: List<String>, val installed: Set<String>)
+internal data class VersionCatalog(val all: List<String>, val installed: Set<String>) {
+    fun withSelected(selected: String): VersionCatalog {
+        if (selected.isBlank() || all.any { it.equals(selected, ignoreCase = true) }) return this
+        return copy(all = listOf(selected) + all, installed = installed + selected)
+    }
+}
+
+internal fun fallbackVersionCatalog(selected: String): VersionCatalog =
+    if (selected.isBlank()) VersionCatalog(emptyList(), emptySet())
+    else VersionCatalog(listOf(selected), setOf(selected))
+
+internal fun List<DriverOption>.withSelectedDriver(selected: String): List<DriverOption> {
+    if (selected.isBlank() || any { it.id.equals(selected, ignoreCase = true) }) return this
+    return listOf(DriverOption(selected, selected, true)) + this
+}
 
 /** Presentation order only; preserve component IDs, availability and the VKD3D off option. */
 internal fun orderSettingsVersions(
@@ -746,7 +760,13 @@ internal fun SettingToggle(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        Text(
+            label,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (enabled) MaterialTheme.colorScheme.onSurface
+            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+        )
         Switch(checked = checked, onCheckedChange = onChanged, enabled = enabled)
     }
 }

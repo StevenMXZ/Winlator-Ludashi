@@ -104,6 +104,27 @@ class StoreSettingsActivity : ImmersiveSteamActivity() {
                             }
                         }
                         StoreSection {
+                            var defaultLanguage by remember { mutableStateOf(SteamSettings.defaultLanguage(this@StoreSettingsActivity)) }
+                            var languageMenu by remember { mutableStateOf(false) }
+                            Box {
+                                ListItem(
+                                    headlineContent = { Text(uiStr(R.string.steam_default_language)) },
+                                    supportingContent = { Text(defaultLanguage) },
+                                    leadingContent = { Icon(Icons.Outlined.Language, null) },
+                                    trailingContent = { Icon(Icons.Outlined.ExpandMore, null) },
+                                    modifier = Modifier.clickable(enabled = !SteamSession.gameActive) { languageMenu = true }
+                                )
+                                DropdownMenu(languageMenu, { languageMenu = false }) {
+                                    SteamSettings.ALL_LANGUAGES.forEach { option ->
+                                        DropdownMenuItem(text = { Text(option) }, onClick = {
+                                            defaultLanguage = option
+                                            SteamSettings.setDefaultLanguage(this@StoreSettingsActivity, option)
+                                            languageMenu = false
+                                        })
+                                    }
+                                }
+                            }
+                            HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                             Box {
                                 ListItem(headlineContent = { Text(uiStr(R.string.steam_ui_download_speed)) }, supportingContent = { Text(speedLabel(tier)) }, leadingContent = { Icon(Icons.Outlined.Speed, null) },
                                     trailingContent = { Icon(Icons.Outlined.ExpandMore, null) }, modifier = Modifier.clickable { speedMenu = true })

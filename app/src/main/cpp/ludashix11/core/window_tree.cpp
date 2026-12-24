@@ -21,6 +21,17 @@ WindowTree::WindowTree(DisplayRuntime& server, DisplayDimensions screen_info)
     root_window->mapped = true;
     server.AddResource(root_window);
 
+    // Xcursor reads these defaults from the root window when Wine opens the display.
+    constexpr char cursorResources[] =
+        "Xcursor.size:\t20\n"
+        "Xcursor.theme:\tdmz\n"
+        "Xcursor.theme_core:\ttrue\n";
+    const auto resourceManager = static_cast<u32>(server.Atoms().Find("RESOURCE_MANAGER"));
+    const auto stringType = static_cast<u32>(server.Atoms().Find("STRING"));
+    const auto* resourceBytes = reinterpret_cast<const u8*>(cursorResources);
+    root_window->ModifyProperty(resourceManager, stringType, 8, PropModeReplace,
+                                {resourceBytes, sizeof(cursorResources) - 1});
+
     const auto cursor =
             std::make_shared<PointerSprite>(server.GetScreen(), ServerID::DefaultCursor, 0, 1, 0x000000, 0xffffff);
     server.AddResource(cursor);

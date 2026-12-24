@@ -33,7 +33,7 @@ object SteamCatalog {
         return (listOf("public") + available.filter { it != "public" }.sorted()).distinct()
     }
 
-    fun languages(info: JSONObject): List<String> {
+    fun depotLanguages(info: JSONObject): List<String> {
         val depots = info.optJSONObject("depots") ?: return listOf("english")
         val names = depots.keys().asSequence().mapNotNull { key ->
             if (key.toIntOrNull() == null) return@mapNotNull null
@@ -43,6 +43,30 @@ object SteamCatalog {
             config.optString("language").lowercase().takeIf { it.isNotBlank() }
         }.toList()
         return (listOf("english") + names.filter { it != "english" }.sorted()).distinct()
+    }
+
+    fun resolveDepotLanguage(info: JSONObject, language: String): String {
+        val normalized = language.trim().lowercase().ifBlank { "english" }
+        val available = depotLanguages(info)
+        return if (normalized in available) normalized else "english"
+    }
+
+    fun languages(info: JSONObject): List<String> {
+        val names = linkedSetOf("english")
+        names.addAll(depotLanguages(info))
+        info.optJSONObject("depots")?.optString("baselanguages").orEmpty()
+            .split(',').map { it.trim().lowercase() }.filter { it.isNotBlank() }.forEach(names::add)
+        val supported = info.optJSONObject("common")?.opt("supported_languages")
+        when (supported) {
+            is JSONObject -> supported.keys().forEach { key ->
+                val clean = key.trim().lowercase()
+                if (clean.isNotBlank()) names.add(clean)
+            }
+            is String -> supported.split(',').map { it.trim().lowercase() }
+                .filter { it.isNotBlank() }.forEach(names::add)
+        }
+        names.addAll(SteamSettings.ALL_LANGUAGES)
+        return listOf("english") + names.filter { it != "english" }.sorted()
     }
 
     fun depots(
@@ -61,7 +85,7 @@ object SteamCatalog {
     ): List<Depot> {
         val all = info.optJSONObject("depots") ?: error("No depot metadata")
         require(branch in branches(info)) { "Selected Steam version is unavailable" }
-        require(language in languages(info)) { "Selected Steam language is unavailable" }
+        val depotLang = resolveDepotLanguage(info, language)
         val sources = mutableMapOf<Int, JSONObject>()
         val lookup = sourceInfo?.let { fetch -> { appId: Int -> sources.getOrPut(appId) { fetch(appId) } } }
         val shared = mutableListOf<Depot>()
@@ -70,7 +94,7 @@ object SteamCatalog {
             val id = key.toIntOrNull() ?: continue
             val depot = all.optJSONObject(key) ?: continue
             // Mode 1 is a separate shared installation, such as Steamworks Common Redistributables.
-            val resolved = resolveDepot(id, depot, branch, language,
+            val resolved = resolveDepot(id, depot, branch, depotLang,
                 lookup.takeUnless { depot.optInt("sharedinstall") == 1 }, selectedDlc) ?: continue
             if (resolved.manifestAppId == 0) local.add(resolved) else shared.add(resolved)
         }
@@ -220,7 +244,19 @@ object SteamCatalog {
 object SteamInstallOptions {
     private fun prefs(context: Context) = context.getSharedPreferences("steam-settings", 0)
     fun branch(context: Context, id: Int): String = prefs(context).getString("install-branch-$id", "public") ?: "public"
-    fun language(context: Context, id: Int): String = prefs(context).getString("install-language-$id", "english") ?: "english"
+    fun hasGameLanguage(context: Context, id: Int): Boolean =
+        !prefs(context).getString("install-language-$id", null).isNullOrBlank()
+    fun language(context: Context, id: Int): String =
+        prefs(context).getString("install-language-$id", null)?.lowercase()?.takeIf { it.isNotBlank() }
+            ?: SteamSettings.defaultLanguage(context)
+    fun effectiveLaunchLanguage(context: Context, id: Int, info: JSONObject? = null): String {
+        val gameOverride = prefs(context).getString("install-language-$id", null)?.trim()?.lowercase()
+        if (!gameOverride.isNullOrBlank()) return gameOverride
+        val globalDefault = SteamSettings.defaultLanguage(context)
+        if (globalDefault != "english") return globalDefault
+        return info?.optString("ludashiInstallLanguage", "english")?.trim()?.lowercase()
+            ?.takeIf { it.isNotBlank() } ?: "english"
+    }
     fun excludedDlc(context: Context, id: Int): Set<Int> =
         prefs(context).getStringSet("install-dlc-excluded-$id", emptySet()).orEmpty()
             .mapNotNull { it.toIntOrNull() }.toSet()
@@ -234,6 +270,11 @@ object SteamInstallOptions {
     }
     fun setLanguage(context: Context, id: Int, value: String) {
         check(!SteamSession.downloading && !SteamSession.gameActive)
-        prefs(context).edit().putString("install-language-$id", value).apply()
+        val normalized = value.trim().lowercase()
+        if (normalized.isEmpty()) {
+            prefs(context).edit().remove("install-language-$id").apply()
+        } else {
+            prefs(context).edit().putString("install-language-$id", normalized).apply()
+        }
     }
 }

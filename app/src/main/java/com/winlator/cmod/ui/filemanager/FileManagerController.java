@@ -52,13 +52,17 @@ public class FileManagerController {
 
     private final AppCompatActivity activity;
     private final Consumer<FileManagerModel> modelSink;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final java.util.concurrent.ExecutorService ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.atomic.AtomicInteger loadGeneration = new java.util.concurrent.atomic.AtomicInteger(0);
     private boolean active;
     private List<File> discoveredExternalStorageRoots;
     private File currentDir;
     private File currentDriveRoot;
     private ContainerManager containerManager;
-    private File clipboardFile = null;
+    private final List<File> clipboardFiles = new ArrayList<>();
     private boolean isCutOperation = false;
+    private boolean showHidden = false;
     private View progressOverlay;
     private volatile boolean isOperationCancelled = false;
 
@@ -90,6 +94,7 @@ public class FileManagerController {
     // paste/progress callbacks can land after the screen is gone.
     public void setActive(boolean active) {
         this.active = active;
+        if (!active) loadGeneration.incrementAndGet();
     }
 
     // Rebuilds and publishes the model (first show, and whenever the tab is shown again).
@@ -131,7 +136,15 @@ public class FileManagerController {
             @Override
             public void onRunFile(String path) {
                 File file = new File(path);
-                performContainerAction(file, container -> runFileDirectly(file, container));
+                performContainerAction(file, container -> runFileDirectly(file, container, null));
+            }
+
+            @Override
+            public void onRunFileWithOptions(String path) {
+                File file = new File(path);
+                ThemedAlertHost.prompt(activity, UiStrings.get(R.string.fm_run_args_prompt), "",
+                        UiStrings.get(R.string.fm_run), args ->
+                                performContainerAction(file, container -> runFileDirectly(file, container, args)));
             }
 
             @Override
@@ -141,13 +154,13 @@ public class FileManagerController {
             }
 
             @Override
-            public void onCopyFile(String path) {
-                copyToClipboard(new File(path), false);
+            public void onCopyFiles(List<String> paths) {
+                copyToClipboard(paths, false);
             }
 
             @Override
-            public void onCutFile(String path) {
-                copyToClipboard(new File(path), true);
+            public void onCutFiles(List<String> paths) {
+                copyToClipboard(paths, true);
             }
 
             @Override
@@ -156,34 +169,77 @@ public class FileManagerController {
             }
 
             @Override
-            public void onDeleteFile(String path) {
-                confirmDelete(new File(path));
+            public void onDeleteFiles(List<String> paths) {
+                confirmDelete(paths);
             }
 
             @Override
             public void onPasteClick() {
                 startPasteOperation();
             }
+
+            @Override
+            public void onCreateFolder() {
+                createNewFolder();
+            }
+
+            @Override
+            public void onCompressFiles(List<String> paths) {
+                compressFiles(paths);
+            }
+
+            @Override
+            public void onExtractArchive(String path) {
+                extractArchive(new File(path));
+            }
+
+            @Override
+            public void onInstallWcp(String path) {
+                installWcpPackage(new File(path));
+            }
+
+            @Override
+            public void onShowProperties(String path) {
+                showProperties(new File(path));
+            }
+
+            @Override
+            public void onToggleHidden() {
+                showHidden = !showHidden;
+                pushState();
+            }
         };
     }
 
-    // Rebuilds the whole screen state from the current Java-side fields and pushes it into the
-    // already-created Compose view. Every method below that changes directory, drive, clipboard
-    // or external-storage state ends by calling this instead of touching individual Views.
+    // Rebuilds the whole screen state off the UI thread and delivers it once ready,
+    // dropping stale results if the user navigated elsewhere in the meantime.
     private void pushState() {
         if (!active || currentDir == null) return;
-        modelSink.accept(buildModel());
+        final File dirSnapshot = currentDir;
+        final File rootSnapshot = currentDriveRoot;
+        final boolean hiddenSnapshot = showHidden;
+        final int pasteCountSnapshot = clipboardFiles.size();
+        final boolean cutSnapshot = isCutOperation;
+        final int gen = loadGeneration.incrementAndGet();
+        ioExecutor.execute(() -> {
+            FileManagerModel model = buildModel(dirSnapshot, rootSnapshot, hiddenSnapshot, pasteCountSnapshot, cutSnapshot);
+            mainHandler.post(() -> {
+                if (active && gen == loadGeneration.get()) {
+                    modelSink.accept(model);
+                }
+            });
+        });
     }
 
-    private FileManagerModel buildModel() {
-        String path = currentDir.getAbsolutePath();
+    private FileManagerModel buildModel(File dir, File driveRoot, boolean includeHidden, int pasteCount, boolean isCut) {
+        String path = dir.getAbsolutePath();
 
         String driveTitle;
         FileManagerIcon driveIcon;
         String normalized = normalizeFilePath(path);
         String primary = normalizeFilePath(Environment.getExternalStorageDirectory().getAbsolutePath());
         if (normalized.contains("/.wine/drive_c")) {
-            driveTitle = "Drive C:";
+            driveTitle = "C: drive_c";
             driveIcon = FileManagerIcon.WINE;
         } else if (normalized.equals(primary) || normalized.startsWith(primary + File.separator)) {
             driveTitle = "Drive D:";
@@ -198,7 +254,7 @@ public class FileManagerController {
 
         String storageUsedText = "";
         int storagePercent = 0;
-        File storageTarget = currentDriveRoot != null ? currentDriveRoot : currentDir;
+        File storageTarget = driveRoot != null ? driveRoot : dir;
         if (storageTarget != null && storageTarget.exists()) {
             try {
                 StatFs stat = new StatFs(storageTarget.getAbsolutePath());
@@ -213,20 +269,27 @@ public class FileManagerController {
 
         return new FileManagerModel(
                 path,
-                buildEntries(currentDir),
+                buildEntries(dir, includeHidden),
                 driveTitle,
                 driveIcon,
                 buildDriveOptions(),
                 storageUsedText,
                 storagePercent,
-                clipboardFile != null
+                pasteCount,
+                isCut,
+                includeHidden
         );
     }
 
-    private List<FileEntryUiModel> buildEntries(File dir) {
+    private List<FileEntryUiModel> buildEntries(File dir, boolean includeHidden) {
         File[] files = dir.listFiles();
         List<File> fileList = new ArrayList<>();
-        if (files != null) fileList.addAll(Arrays.asList(files));
+        if (files != null) {
+            for (File f : files) {
+                if (!includeHidden && f.getName().startsWith(".")) continue;
+                fileList.add(f);
+            }
+        }
 
         Collections.sort(fileList, (f1, f2) -> {
             if (f1.isDirectory() && !f2.isDirectory()) return -1;
@@ -240,23 +303,32 @@ public class FileManagerController {
             return f1.getName().compareToIgnoreCase(f2.getName());
         });
 
-        List<FileEntryUiModel> result = new ArrayList<>();
+        List<FileEntryUiModel> result = new ArrayList<>(fileList.size());
         for (File file : fileList) {
             boolean isDir = file.isDirectory();
             boolean executable = !isDir && isExecutable(file);
+            boolean wcp = !isDir && isWcpPackage(file);
+            boolean archive = !isDir && isArchive(file);
             FileManagerIcon icon;
             String iconCachePath = null;
+            int itemCount = -1;
+            String displayName = file.getName();
             if (isDir) {
                 icon = FileManagerIcon.FOLDER;
+                String[] children = file.list();
+                itemCount = children != null ? children.length : 0;
             } else if (executable) {
                 icon = FileManagerIcon.WINE;
                 iconCachePath = getFileIconCacheFile(file).getAbsolutePath();
+                displayName = getSmartDisplayName(file);
+            } else if (archive) {
+                icon = FileManagerIcon.ARCHIVE;
             } else {
                 icon = FileManagerIcon.FILE;
             }
             result.add(new FileEntryUiModel(
-                    file.getAbsolutePath(), file.getName(), isDir, executable,
-                    file.length(), file.lastModified(), icon, iconCachePath
+                    file.getAbsolutePath(), file.getName(), displayName, isDir, executable, archive,
+                    wcp, file.length(), file.lastModified(), itemCount, icon, iconCachePath
             ));
         }
         return result;
@@ -266,26 +338,26 @@ public class FileManagerController {
         List<DriveOptionUiModel> options = new ArrayList<>();
 
         File dRoot = Environment.getExternalStorageDirectory();
-        options.add(new DriveOptionUiModel(DRIVE_ID_D, "Drive D:", "Downloads", samePath(currentDriveRoot, dRoot)));
+        options.add(new DriveOptionUiModel(DRIVE_ID_D, "D:", "Downloads", samePath(currentDriveRoot, dRoot)));
 
         boolean inDriveC = currentDir != null && normalizeFilePath(currentDir.getAbsolutePath()).contains("/.wine/drive_c");
-        options.add(new DriveOptionUiModel(DRIVE_ID_C, "Drive C:", "Wine System", inDriveC));
+        options.add(new DriveOptionUiModel(DRIVE_ID_C, "C:", "Wine", inDriveC));
 
         File rootFs = new File(activity.getFilesDir(), "imagefs");
-        options.add(new DriveOptionUiModel(DRIVE_ID_Z, "Drive Z:", "RootFS", samePath(currentDriveRoot, rootFs)));
+        options.add(new DriveOptionUiModel(DRIVE_ID_Z, "Z:", "RootFS", samePath(currentDriveRoot, rootFs)));
 
         if (discoveredExternalStorageRoots != null) {
             for (File external : discoveredExternalStorageRoots) {
                 options.add(new DriveOptionUiModel(
-                        external.getAbsolutePath(), "External Storage", external.getName(),
+                        external.getAbsolutePath(), external.getName(), "USB/SD",
                         samePath(currentDriveRoot, external)));
             }
         }
 
         options.add(new DriveOptionUiModel(
                 DRIVE_ID_SCAN,
-                "Add External Storage",
-                discoveredExternalStorageRoots == null ? "Find SD card or USB storage" : "Scan again",
+                "SD/USB",
+                "",
                 false));
         return options;
     }
@@ -672,7 +744,7 @@ public class FileManagerController {
         writer.println("container_id:" + container.id);
     }
 
-    private void runFileDirectly(File file, Container container) {
+    private void runFileDirectly(File file, Container container, String extraArgs) {
         try {
             if (!ensureExternalStorageMapped(container, file)) {
                 WinToast.show(activity, UiStrings.get(R.string.ui_no_free_drive_letter), Toast.LENGTH_LONG);
@@ -681,6 +753,7 @@ public class FileManagerController {
 
             File tempShortcut = new File(activity.getCacheDir(), "temp_run.desktop");
             String winePrefix = getContainerWineHome(container) + "/.wine";
+            String argsTrimmed = extraArgs == null ? "" : extraArgs.trim();
 
             try (PrintWriter writer = new PrintWriter(new FileWriter(tempShortcut))) {
                 writer.println("[Desktop Entry]");
@@ -688,6 +761,11 @@ public class FileManagerController {
                 writer.println("Exec=env WINEPREFIX=\"" + winePrefix + "\" wine \"" + file.getAbsolutePath() + "\"");
                 writer.println("Type=Application");
                 writer.println("container_id:" + container.id);
+                if (!argsTrimmed.isEmpty()) {
+                    writer.println();
+                    writer.println("[Extra Data]");
+                    writer.println("execArgs=" + argsTrimmed);
+                }
             }
 
             Intent intent = new Intent();
@@ -745,46 +823,97 @@ public class FileManagerController {
             if (!coversDir.exists()) coversDir.mkdirs();
             File autoCover = new File(coversDir, displayName + ".png");
             if (autoCover.exists()) autoCover.delete();
-            // A new library entry starts with clean artwork state: no stale banner from an earlier
-            // game of the same name, and no remembered "not found" from before.
             File staleBanner = new File(new File(Environment.getExternalStorageDirectory(), "Winlator/banners"), displayName + ".png");
             if (staleBanner.exists()) staleBanner.delete();
             File staleGenerated = new File(coversDir, displayName + ".gen.png");
             if (staleGenerated.exists()) staleGenerated.delete();
-            // Preserve Ludashi artwork handling; no generated icon/blur fallback.
         } catch (Exception e) {
             e.printStackTrace();
         }
     }
 
-    private void copyToClipboard(File file, boolean isCut) {
-        this.clipboardFile = file;
+    private void createNewFolder() {
+        if (currentDir == null) return;
+        ThemedAlertHost.prompt(activity, UiStrings.get(R.string.fm_new_folder), "",
+                UiStrings.get(R.string.fm_new_folder), name -> {
+                    String trimmed = name == null ? "" : name.trim();
+                    if (trimmed.isEmpty()) return;
+                    if (trimmed.contains("/") || trimmed.equals(".") || trimmed.equals("..")) {
+                        WinToast.show(activity, UiStrings.get(R.string.ui_name_cant_contain_slash), Toast.LENGTH_SHORT);
+                        return;
+                    }
+                    File target = new File(currentDir, trimmed);
+                    if (target.exists()) {
+                        WinToast.show(activity, "\"" + trimmed + "\" already exists", Toast.LENGTH_SHORT);
+                        return;
+                    }
+                    if (target.mkdirs()) {
+                        loadDirectory(currentDir);
+                        WinToast.show(activity, UiStrings.get(R.string.fm_folder_created, trimmed), Toast.LENGTH_SHORT);
+                    } else {
+                        WinToast.show(activity, UiStrings.get(R.string.fm_folder_create_failed), Toast.LENGTH_SHORT);
+                    }
+                });
+    }
+
+    private void copyToClipboard(List<String> paths, boolean isCut) {
+        if (paths == null || paths.isEmpty()) return;
+        clipboardFiles.clear();
+        for (String p : paths) {
+            File f = new File(p);
+            if (f.exists()) clipboardFiles.add(f);
+        }
+        if (clipboardFiles.isEmpty()) return;
         this.isCutOperation = isCut;
         pushState();
-        WinToast.show(activity, (isCut ? UiStrings.get(R.string.ui_cut_file, file.getName()) : UiStrings.get(R.string.ui_copied_file, file.getName())), Toast.LENGTH_SHORT);
+        String label = clipboardFiles.size() == 1
+                ? clipboardFiles.get(0).getName()
+                : clipboardFiles.size() + " items";
+        WinToast.show(activity, (isCut ? UiStrings.get(R.string.ui_cut_file, label) : UiStrings.get(R.string.ui_copied_file, label)), Toast.LENGTH_SHORT);
     }
 
     private void startPasteOperation() {
-        if (clipboardFile == null || !clipboardFile.exists()) {
+        List<File> sources = new ArrayList<>();
+        for (File f : clipboardFiles) {
+            if (f != null && f.exists()) sources.add(f);
+        }
+        if (sources.isEmpty()) {
             WinToast.show(activity, UiStrings.get(R.string.ui_nothing_to_paste), Toast.LENGTH_SHORT);
             return;
         }
 
-        final File source = clipboardFile;
-        File dest = new File(currentDir, source.getName());
-        if (dest.exists()) {
-            List<ThemedAlertHost.Option> options = new ArrayList<>();
-            options.add(new ThemedAlertHost.Option("Replace", () -> {
-                deleteRecursive(dest);
-                executePaste(source, dest);
-            }, true));
-            options.add(new ThemedAlertHost.Option("Rename", () ->
-                    executePaste(source, getUniqueDestination(currentDir, source.getName()))));
-            ThemedAlertHost.choice(activity, "File Conflict",
-                    "The destination \"" + dest.getName() + "\" already exists.", options, "Cancel");
+        if (sources.size() == 1) {
+            File source = sources.get(0);
+            File dest = new File(currentDir, source.getName());
+            if (dest.exists()) {
+                List<ThemedAlertHost.Option> options = new ArrayList<>();
+                options.add(new ThemedAlertHost.Option("Replace", () -> {
+                    deleteRecursive(dest);
+                    executeBatchPaste(sources, true);
+                }, true));
+                options.add(new ThemedAlertHost.Option("Rename", () -> executeBatchPaste(sources, false)));
+                ThemedAlertHost.choice(activity, "File Conflict",
+                        "The destination \"" + dest.getName() + "\" already exists.", options, "Cancel");
+                return;
+            }
         } else {
-            executePaste(source, dest);
+            boolean anyConflict = false;
+            for (File s : sources) {
+                if (new File(currentDir, s.getName()).exists()) {
+                    anyConflict = true;
+                    break;
+                }
+            }
+            if (anyConflict) {
+                List<ThemedAlertHost.Option> options = new ArrayList<>();
+                options.add(new ThemedAlertHost.Option("Replace existing", () -> executeBatchPaste(sources, true), true));
+                options.add(new ThemedAlertHost.Option("Keep both (Rename)", () -> executeBatchPaste(sources, false)));
+                ThemedAlertHost.choice(activity, "File Conflict",
+                        "Some destination items already exist.", options, "Cancel");
+                return;
+            }
         }
+        executeBatchPaste(sources, false);
     }
 
     private File getUniqueDestination(File dir, String name) {
@@ -805,43 +934,73 @@ public class FileManagerController {
         return dest;
     }
 
-    private void executePaste(File source, File dest) {
-        if (isCutOperation && source.renameTo(dest)) {
-            WinToast.show(activity, UiStrings.get(R.string.ui_moved_instantly), Toast.LENGTH_SHORT);
-            finishPaste(true);
-            return;
+    private void executeBatchPaste(List<File> sources, boolean replaceConflicts) {
+        if (isCutOperation && !replaceConflicts) {
+            boolean allMovedInstantly = true;
+            for (File source : sources) {
+                File dest = new File(currentDir, source.getName());
+                if (dest.exists()) dest = getUniqueDestination(currentDir, source.getName());
+                if (!source.renameTo(dest)) {
+                    allMovedInstantly = false;
+                    break;
+                }
+            }
+            if (allMovedInstantly) {
+                WinToast.show(activity, UiStrings.get(R.string.ui_moved_instantly), Toast.LENGTH_SHORT);
+                finishPaste(true);
+                return;
+            }
         }
 
         showProgressDialog(isCutOperation ? "Moving..." : "Copying...");
         isOperationCancelled = false;
+        final File targetDir = currentDir;
         new Thread(() -> {
+            List<File> created = new ArrayList<>();
             try {
-                long totalBytes = getFolderSize(source);
-                AtomicLong copiedBytes = new AtomicLong(0);
-                copyRecursiveWithProgress(source, dest, totalBytes, copiedBytes);
-                if (isCutOperation && !isOperationCancelled) {
-                    long srcSize = getFolderSize(source);
-                    long dstSize = getFolderSize(dest);
-                    if (srcSize > 0 && srcSize == dstSize && source.canRead()) deleteRecursive(source);
-                    else throw new IOException("Safety Stop: Sizes mismatch (" + srcSize + " vs " + dstSize + ") or source unreadable.");
+                long totalBytes = 0;
+                for (File source : sources) {
+                    if (source.exists()) totalBytes += getFolderSize(source);
                 }
-                new Handler(Looper.getMainLooper()).post(() -> {
+                AtomicLong copiedBytes = new AtomicLong(0);
+                for (File source : sources) {
+                    if (isOperationCancelled) break;
+                    if (!source.exists()) continue;
+                    File dest = new File(targetDir, source.getName());
+                    if (samePath(source, dest)) continue;
+                    if (dest.exists()) {
+                        if (replaceConflicts) deleteRecursive(dest);
+                        else dest = getUniqueDestination(targetDir, source.getName());
+                    }
+                    if (isCutOperation && source.renameTo(dest)) {
+                        continue;
+                    }
+                    created.add(dest);
+                    copyRecursiveWithProgress(source, dest, totalBytes, copiedBytes);
+                    if (isCutOperation && !isOperationCancelled) {
+                        long srcSize = getFolderSize(source);
+                        long dstSize = getFolderSize(dest);
+                        if (srcSize == dstSize && source.canRead()) deleteRecursive(source);
+                        else throw new IOException("Safety Stop: Sizes mismatch (" + srcSize + " vs " + dstSize + ") or source unreadable.");
+                    }
+                }
+                mainHandler.post(() -> {
                     dismissProgressDialog();
                     if (!isOperationCancelled) {
                         WinToast.show(activity, UiStrings.get(R.string.ui_success), Toast.LENGTH_SHORT);
                         finishPaste(isCutOperation);
                     } else {
                         WinToast.show(activity, UiStrings.get(R.string.ui_cancelled), Toast.LENGTH_SHORT);
-                        deleteRecursive(dest);
+                        for (File c : created) deleteRecursive(c);
                         loadDirectory(currentDir);
                     }
                 });
             } catch (Exception e) {
                 final String errorMsg = e.getMessage();
-                new Handler(Looper.getMainLooper()).post(() -> {
+                mainHandler.post(() -> {
                     dismissProgressDialog();
                     WinToast.show(activity, UiStrings.get(R.string.ui_error_source_preserved, errorMsg), Toast.LENGTH_LONG);
-                    deleteRecursive(dest);
+                    for (File c : created) deleteRecursive(c);
                     loadDirectory(currentDir);
                 });
             }
@@ -850,9 +1009,211 @@ public class FileManagerController {
 
     private void finishPaste(boolean clearClipboard) {
         if (clearClipboard) {
-            clipboardFile = null;
+            clipboardFiles.clear();
         }
         loadDirectory(currentDir);
+    }
+
+    private void compressFiles(List<String> paths) {
+        if (paths == null || paths.isEmpty() || currentDir == null) return;
+        List<File> sources = new ArrayList<>();
+        for (String p : paths) {
+            File f = new File(p);
+            if (f.exists()) sources.add(f);
+        }
+        if (sources.isEmpty()) return;
+        String defaultName = sources.size() == 1 ? sources.get(0).getName() + ".zip" : "Archive.zip";
+        ThemedAlertHost.prompt(activity, UiStrings.get(R.string.fm_compress), defaultName,
+                UiStrings.get(R.string.fm_compress), rawName -> {
+                    String name = rawName == null ? "" : rawName.trim();
+                    if (name.isEmpty()) return;
+                    if (name.contains("/")) {
+                        WinToast.show(activity, UiStrings.get(R.string.ui_name_cant_contain_slash), Toast.LENGTH_SHORT);
+                        return;
+                    }
+                    if (!name.toLowerCase(Locale.ENGLISH).endsWith(".zip")) name += ".zip";
+                    File destZip = getUniqueDestination(currentDir, name);
+                    showProgressDialog(UiStrings.get(R.string.fm_compressing));
+                    isOperationCancelled = false;
+                    new Thread(() -> {
+                        try {
+                            long totalBytes = 0;
+                            for (File s : sources) totalBytes += getFolderSize(s);
+                            AtomicLong doneBytes = new AtomicLong(0);
+                            try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(
+                                    new java.io.BufferedOutputStream(new FileOutputStream(destZip), 65536))) {
+                                for (File s : sources) {
+                                    if (isOperationCancelled) break;
+                                    addFileToZip(zos, s, s.getName(), totalBytes, doneBytes);
+                                }
+                            }
+                            if (isOperationCancelled) {
+                                destZip.delete();
+                            }
+                            mainHandler.post(() -> {
+                                dismissProgressDialog();
+                                if (isOperationCancelled) {
+                                    WinToast.show(activity, UiStrings.get(R.string.ui_cancelled), Toast.LENGTH_SHORT);
+                                } else {
+                                    WinToast.show(activity, UiStrings.get(R.string.fm_compressed_to, destZip.getName()), Toast.LENGTH_SHORT);
+                                }
+                                loadDirectory(currentDir);
+                            });
+                        } catch (Exception e) {
+                            destZip.delete();
+                            final String msg = e.getMessage();
+                            mainHandler.post(() -> {
+                                dismissProgressDialog();
+                                WinToast.show(activity, msg != null ? msg : "Compression failed", Toast.LENGTH_LONG);
+                                loadDirectory(currentDir);
+                            });
+                        }
+                    }).start();
+                });
+    }
+
+    private void addFileToZip(java.util.zip.ZipOutputStream zos, File file, String entryName,
+                              long totalBytes, AtomicLong doneBytes) throws IOException {
+        if (isOperationCancelled) return;
+        if (file.isDirectory()) {
+            String dirEntry = entryName.endsWith("/") ? entryName : entryName + "/";
+            zos.putNextEntry(new java.util.zip.ZipEntry(dirEntry));
+            zos.closeEntry();
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    addFileToZip(zos, child, dirEntry + child.getName(), totalBytes, doneBytes);
+                }
+            }
+            return;
+        }
+        zos.putNextEntry(new java.util.zip.ZipEntry(entryName));
+        byte[] buffer = new byte[65536];
+        long oneMb = 1024 * 1024;
+        try (FileInputStream in = new FileInputStream(file)) {
+            int len;
+            while ((len = in.read(buffer)) > 0) {
+                if (isOperationCancelled) break;
+                zos.write(buffer, 0, len);
+                long oldVal = doneBytes.get();
+                long newVal = doneBytes.addAndGet(len);
+                if ((newVal / oneMb) > (oldVal / oneMb)) updateProgress(newVal, totalBytes);
+            }
+        }
+        zos.closeEntry();
+    }
+
+    private void extractArchive(File archive) {
+        if (archive == null || !archive.isFile() || currentDir == null) return;
+        String lower = archive.getName().toLowerCase(Locale.ENGLISH);
+        boolean isZip = lower.endsWith(".zip");
+        boolean isZst = lower.endsWith(".tzst") || lower.endsWith(".tar.zst") || lower.endsWith(".wcp");
+        boolean isXz = lower.endsWith(".txz") || lower.endsWith(".tar.xz");
+        if (!isZip && !isZst && !isXz) {
+            WinToast.show(activity, UiStrings.get(R.string.fm_extract_unsupported), Toast.LENGTH_SHORT);
+            return;
+        }
+
+        String folderBase = archive.getName()
+                .replaceFirst("(?i)\\.(tar\\.zst|tar\\.xz|tzst|txz|zip|wcp)$", "");
+        if (folderBase.isEmpty()) folderBase = "Extracted";
+        File destDir = getUniqueDestination(currentDir, folderBase);
+
+        showProgressDialog(UiStrings.get(R.string.fm_extracting));
+        isOperationCancelled = false;
+        new Thread(() -> {
+            try {
+                if (!destDir.mkdirs()) throw new IOException("Could not create destination folder");
+                if (isZip) {
+                    String canonicalDest = destDir.getCanonicalPath() + File.separator;
+                    long total = Math.max(1L, archive.length());
+                    AtomicLong readBytes = new AtomicLong(0);
+                    byte[] buf = new byte[65536];
+                    try (java.util.zip.ZipInputStream zis = new java.util.zip.ZipInputStream(
+                            new java.io.BufferedInputStream(new FileInputStream(archive), 65536))) {
+                        java.util.zip.ZipEntry entry;
+                        while ((entry = zis.getNextEntry()) != null) {
+                            if (isOperationCancelled) break;
+                            File outFile = new File(destDir, entry.getName());
+                            String canonicalOut = outFile.getCanonicalPath();
+                            if (!canonicalOut.startsWith(canonicalDest)) {
+                                throw new IOException("Blocked unsafe archive entry: " + entry.getName());
+                            }
+                            if (entry.isDirectory()) {
+                                outFile.mkdirs();
+                            } else {
+                                File parent = outFile.getParentFile();
+                                if (parent != null && !parent.exists()) parent.mkdirs();
+                                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                                    int len;
+                                    while ((len = zis.read(buf)) > 0) {
+                                        if (isOperationCancelled) break;
+                                        fos.write(buf, 0, len);
+                                        long cur = readBytes.addAndGet(len);
+                                        if ((cur % (1024 * 1024)) < len) updateProgress(Math.min(cur, total), total);
+                                    }
+                                }
+                            }
+                            zis.closeEntry();
+                        }
+                    }
+                } else {
+                    com.winlator.cmod.core.TarCompressorUtils.Type type = isZst
+                            ? com.winlator.cmod.core.TarCompressorUtils.Type.ZSTD
+                            : com.winlator.cmod.core.TarCompressorUtils.Type.XZ;
+                    boolean ok = com.winlator.cmod.core.TarCompressorUtils.extract(type, archive, destDir, null);
+                    if (!ok) throw new IOException("Extraction failed");
+                }
+                if (isOperationCancelled) deleteRecursive(destDir);
+                mainHandler.post(() -> {
+                    dismissProgressDialog();
+                    if (isOperationCancelled) {
+                        WinToast.show(activity, UiStrings.get(R.string.ui_cancelled), Toast.LENGTH_SHORT);
+                    } else {
+                        WinToast.show(activity, UiStrings.get(R.string.fm_extracted_to, destDir.getName()), Toast.LENGTH_SHORT);
+                    }
+                    loadDirectory(currentDir);
+                });
+            } catch (Exception e) {
+                deleteRecursive(destDir);
+                final String msg = e.getMessage();
+                mainHandler.post(() -> {
+                    dismissProgressDialog();
+                    WinToast.show(activity, msg != null ? msg : "Extraction failed", Toast.LENGTH_LONG);
+                    loadDirectory(currentDir);
+                });
+            }
+        }).start();
+    }
+
+    private void showProperties(File file) {
+        if (file == null || !file.exists()) return;
+        ioExecutor.execute(() -> {
+            boolean isDir = file.isDirectory();
+            long size = isDir ? getFolderSize(file) : file.length();
+            String[] children = isDir ? file.list() : null;
+            String modified = file.lastModified() > 0
+                    ? new java.text.SimpleDateFormat("MMM d, yyyy h:mm a", Locale.getDefault())
+                    .format(new java.util.Date(file.lastModified()))
+                    : "-";
+            String perms = (file.canRead() ? "r" : "-") + (file.canWrite() ? "w" : "-") + (file.canExecute() ? "x" : "-");
+            StringBuilder msg = new StringBuilder();
+            msg.append("Name: ").append(file.getName()).append("\n");
+            msg.append("Type: ").append(isDir ? "Folder" : (isExecutable(file) ? "Executable" : (isArchive(file) ? "Archive" : "File"))).append("\n");
+            if (isDir) {
+                msg.append("Items: ").append(children != null ? children.length : 0).append("\n");
+            }
+            msg.append("Size: ").append(formatSize(size)).append("\n");
+            msg.append("Modified: ").append(modified).append("\n");
+            msg.append("Permissions: ").append(perms).append("\n");
+            msg.append("Path: ").append(file.getAbsolutePath());
+            String details = msg.toString();
+            mainHandler.post(() -> {
+                if (active) {
+                    ThemedAlertHost.info(activity, UiStrings.get(R.string.fm_properties), details);
+                }
+            });
+        });
     }
 
     private void showProgressDialog(String title) {
@@ -867,7 +1228,7 @@ public class FileManagerController {
     private void updateProgress(long current, long total) {
         int percent = total > 0 ? (int) ((current * 100) / total) : 0;
         final String status = formatSize(current) + " / " + formatSize(total);
-        new Handler(Looper.getMainLooper()).post(() -> ThemedProgressHost.update(progressOverlay, percent, status));
+        mainHandler.post(() -> ThemedProgressHost.update(progressOverlay, percent, status));
     }
 
     private long getFolderSize(File file) {
@@ -902,7 +1263,7 @@ public class FileManagerController {
         try {
             in = new FileInputStream(source);
             out = new FileOutputStream(dest);
-            byte[] buffer = new byte[8192];
+            byte[] buffer = new byte[65536];
             int len;
             long oneMb = 1024 * 1024;
 
@@ -957,12 +1318,90 @@ public class FileManagerController {
         return name.endsWith(".exe") || name.endsWith(".msi") || name.endsWith(".bat");
     }
 
-    private void confirmDelete(File file) {
-        ThemedAlertHost.confirm(activity, "Delete", "Are you sure you want to delete " + file.getName() + "?", "Delete", () -> {
-            boolean deleted = deleteRecursive(file);
-            loadDirectory(currentDir);
-            if (deleted) WinToast.show(activity, UiStrings.get(R.string.ui_deleted_file, file.getName()), Toast.LENGTH_SHORT);
-            else WinToast.show(activity, UiStrings.get(R.string.ui_couldnt_delete_file, file.getName()), Toast.LENGTH_LONG);
+    private boolean isWcpPackage(File f) {
+        String name = f.getName().toLowerCase(Locale.ENGLISH);
+        return name.endsWith(".wcp") || name.endsWith(".wcp.xz") || name.endsWith(".wcp.zst");
+    }
+
+    private boolean isArchive(File f) {
+        String name = f.getName().toLowerCase(Locale.ENGLISH);
+        return name.endsWith(".zip") || name.endsWith(".rar") || name.endsWith(".7z")
+                || name.endsWith(".tar") || name.endsWith(".gz") || name.endsWith(".tgz")
+                || name.endsWith(".xz") || name.endsWith(".txz") || name.endsWith(".zst")
+                || name.endsWith(".tzst") || name.endsWith(".wcp");
+    }
+
+    private void installWcpPackage(File file) {
+        if (file == null || !file.isFile()) return;
+        View overlay = ThemedProgressHost.show(activity, UiStrings.get(R.string.fm_installing_component), null);
+        ioExecutor.execute(() -> {
+            com.winlator.cmod.contents.ContentsManager manager = new com.winlator.cmod.contents.ContentsManager(activity);
+            manager.extraContentFile(android.net.Uri.fromFile(file), new com.winlator.cmod.contents.ContentsManager.OnInstallFinishedCallback() {
+                @Override
+                public void onFailed(com.winlator.cmod.contents.ContentsManager.InstallFailedReason reason, Exception e) {
+                    com.winlator.cmod.contents.ContentsManager.cleanTmpDir(activity);
+                    mainHandler.post(() -> {
+                        ThemedProgressHost.dismiss(overlay);
+                        String msg = reason == com.winlator.cmod.contents.ContentsManager.InstallFailedReason.ERROR_EXIST
+                                ? UiStrings.get(R.string.fm_wcp_already_installed)
+                                : UiStrings.get(R.string.fm_wcp_install_failed);
+                        WinToast.show(activity, msg, Toast.LENGTH_LONG);
+                    });
+                }
+
+                @Override
+                public void onSucceed(com.winlator.cmod.contents.ContentProfile extracted) {
+                    manager.finishInstallContent(extracted, new com.winlator.cmod.contents.ContentsManager.OnInstallFinishedCallback() {
+                        @Override
+                        public void onFailed(com.winlator.cmod.contents.ContentsManager.InstallFailedReason reason, Exception e) {
+                            com.winlator.cmod.contents.ContentsManager.cleanTmpDir(activity);
+                            mainHandler.post(() -> {
+                                ThemedProgressHost.dismiss(overlay);
+                                String msg = reason == com.winlator.cmod.contents.ContentsManager.InstallFailedReason.ERROR_EXIST
+                                        ? UiStrings.get(R.string.fm_wcp_already_installed)
+                                        : UiStrings.get(R.string.fm_wcp_install_failed);
+                                WinToast.show(activity, msg, Toast.LENGTH_LONG);
+                            });
+                        }
+
+                        @Override
+                        public void onSucceed(com.winlator.cmod.contents.ContentProfile installed) {
+                            com.winlator.cmod.contents.ContentsManager.cleanTmpDir(activity);
+                            manager.syncContents();
+                            String label = (installed.type != null ? installed.type.toString() + " " : "") + installed.verName;
+                            mainHandler.post(() -> {
+                                ThemedProgressHost.dismiss(overlay);
+                                WinToast.show(activity, UiStrings.get(R.string.fm_wcp_installed, label.trim()), Toast.LENGTH_LONG);
+                            });
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    private void confirmDelete(List<String> paths) {
+        if (paths == null || paths.isEmpty()) return;
+        List<File> targets = new ArrayList<>();
+        for (String p : paths) {
+            File f = new File(p);
+            if (f.exists()) targets.add(f);
+        }
+        if (targets.isEmpty()) return;
+        String label = targets.size() == 1 ? targets.get(0).getName() : targets.size() + " items";
+        ThemedAlertHost.confirm(activity, "Delete", "Are you sure you want to delete " + label + "?", "Delete", () -> {
+            ioExecutor.execute(() -> {
+                boolean allDeleted = true;
+                for (File target : targets) {
+                    allDeleted &= deleteRecursive(target);
+                }
+                final boolean deleted = allDeleted;
+                mainHandler.post(() -> {
+                    loadDirectory(currentDir);
+                    if (deleted) WinToast.show(activity, UiStrings.get(R.string.ui_deleted_file, label), Toast.LENGTH_SHORT);
+                    else WinToast.show(activity, UiStrings.get(R.string.ui_couldnt_delete_file, label), Toast.LENGTH_LONG);
+                });
+            });
         }, true);
     }
 

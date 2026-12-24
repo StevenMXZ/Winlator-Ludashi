@@ -279,26 +279,6 @@ public class ShortcutsFragment extends Fragment {
         MenuItem addItem = menu.add(0, MENU_FILE_MANAGER, 1, com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.ui_open_file_manager));
         addItem.setIcon(R.drawable.ui_ic_add);
         addItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
-
-        MainActivity activity = (MainActivity) requireActivity();
-        SubMenu moreMenu = menu.addSubMenu(0, MENU_MORE, 3, com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.ui_more));
-        MenuItem moreItem = moreMenu.getItem();
-        moreItem.setIcon(R.drawable.ic_orientation);
-        moreItem.setActionView(new com.winlator.cmod.ui.OrientationOverflowView(activity));
-        moreItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
-
-        moreMenu.add(0, MENU_IMPORT_SHORTCUT, 0, com.winlator.cmod.ui.UiStrings.get(R.string.ui_preset_import_shortcut));
-        moreMenu.add(MENU_GROUP_LOCK, MENU_LOCK_ORIENTATION, 1, com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.ui_lock_screen_orientation))
-                .setCheckable(true)
-                .setChecked(activity.isOrientationLocked());
-        moreMenu.add(MENU_GROUP_ORIENTATION_MODE, MENU_VERTICAL_MODE, 1, com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.ui_vertical_mode))
-                .setCheckable(true)
-                .setChecked(activity.isVerticalModeEnabled());
-        moreMenu.add(MENU_GROUP_ORIENTATION_MODE, MENU_HORIZONTAL_MODE, 2, com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.ui_horizontal_mode))
-                .setCheckable(true)
-                .setChecked(activity.isHorizontalModeEnabled());
-        moreMenu.setGroupCheckable(MENU_GROUP_LOCK, true, false);
-        moreMenu.setGroupCheckable(MENU_GROUP_ORIENTATION_MODE, true, true);
     }
 
     @Override
@@ -372,7 +352,7 @@ public class ShortcutsFragment extends Fragment {
         final String selectedKey = artworkKey(app, manual);
         ARTWORK_WORKERS.execute(() -> {
             boolean success = com.winlator.cmod.bigpicture.steamgrid.LocalArtworkLookup.fetch(
-                    app, selectedKey, title, destFile, background, replace, manual);
+                    app, selectedKey, title, shortcut != null ? shortcut.path : null, destFile, background, replace, manual);
             dispatchArtworkResult(success ? onSuccess : onFail);
         });
     }
@@ -564,7 +544,7 @@ public class ShortcutsFragment extends Fragment {
                 boolean exists = banner.isFile();
                 if (exists && !isLegacyLowResolutionBanner(banner)) return;
                 if (com.winlator.cmod.bigpicture.steamgrid.LocalArtworkLookup.fetch(
-                        app, apiKey, shortcut.name, banner, true, exists, false)) {
+                        app, apiKey, shortcut.name, shortcut.path, banner, true, exists, false)) {
                     libraryHandler.post(() -> {
                         LibraryImageCache.notifyArtworkChanged();
                         if (isAdded()) refreshArtworkAndLauncherShortcuts(shortcut);

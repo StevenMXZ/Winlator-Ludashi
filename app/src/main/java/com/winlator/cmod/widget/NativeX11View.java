@@ -366,7 +366,10 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     public synchronized void setCursorColors(int insideRgb, int outlineRgb) {
         if (handle != 0) nativeCursorColors(handle, insideRgb, outlineRgb);
     }
-    @Override public void setFpsLimit(int value) { fpsLimit = Math.max(0, value); updateOptions(); }
+    @Override public synchronized void setFpsLimit(int value) { fpsLimit = Math.max(0, value); updateOptions(); }
+    public synchronized boolean enableVulkanPacer(File state, int dxvkLimit) {
+        return handle != 0 && state != null && nativeEnableVulkanPacer(handle, state.getAbsolutePath(), fpsLimit, dxvkLimit);
+    }
     @Override public int getFpsLimit() { return fpsLimit; }
     @Override public synchronized void setMagnifierZoom(float value) {
         zoom = Float.isFinite(value) ? Math.max(1f, Math.min(3f, value)) : 1f;
@@ -504,6 +507,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     private static native void nativeInput(long handle, int kind, int a, int b);
     private static native void nativeFrameTimeline(long handle, long id);
     private static native void nativeOptions(long handle, boolean fullscreen, boolean cursor, int fps, float refresh);
+    private static native boolean nativeEnableVulkanPacer(long handle, String path, int fps, int dxvkLimit);
     private static native void nativeCursorColors(long handle, int insideRgb, int outlineRgb);
     private static native void nativeMagnifierZoom(long handle, float zoom);
     private static native void nativeRefreshRates(long handle, int[] rates);

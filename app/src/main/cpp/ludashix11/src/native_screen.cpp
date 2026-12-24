@@ -47,16 +47,42 @@ void NativeScreen::SetFrameTimeline(int64_t id) {
     if (dirty) cv.notify_one();
 }
 void NativeScreen::SetOptions(bool fs, bool visible, int limit, float rate) {
-    const int bounded = std::clamp(limit, 0, 1000);
     {
+        auto serverLock = server.Lock();
         std::lock_guard lock(state);
-        fullscreen = fs; cursorVisible = visible; fps = bounded;
+        fullscreen = fs;
+        cursorVisible = visible;
         refresh = std::isfinite(rate) ? std::clamp(rate, 24.f, 1000.f) : 60.f;
-        producerLimit.store(bounded, std::memory_order_relaxed);
+        UpdateFpsLimit(limit);
         optionsDirty = true; dirty = true; cv.notify_one();
     }
     // Wake X11 to release deferred IDLEs when the limiter is switched off.
     server.NotifyScreen();
+}
+bool NativeScreen::EnableVulkanPacer(const char* path, int requestedLimit, int dxvkLimit) {
+    auto serverLock = server.Lock();
+    std::lock_guard lock(state);
+    if (!pacerMapping.Open(path, true)) return false;
+
+    pacerDxvkLimit = std::clamp(dxvkLimit, 0, 1000);
+    pacerState.store(pacerMapping.Get(), std::memory_order_release);
+    UpdateFpsLimit(requestedLimit);
+    optionsDirty = true;
+    dirty = true;
+    cv.notify_one();
+    return true;
+}
+void NativeScreen::UpdateFpsLimit(int requestedLimit) {
+    const int bounded = vulkan_pacer::EffectiveLimit(requestedLimit, pacerDxvkLimit);
+    fps = bounded;
+    producerLimit.store(bounded, std::memory_order_relaxed);
+    if (auto* pacer = pacerState.load(std::memory_order_relaxed)) pacer->SetLimit(bounded);
+}
+int NativeScreen::GetProducerFpsLimit() const {
+    const int limit = producerLimit.load(std::memory_order_relaxed);
+    if (limit == 0) return 0;
+    const auto* pacer = pacerState.load(std::memory_order_acquire);
+    return pacer && pacer->IsActive() ? 0 : limit;
 }
 void NativeScreen::SetMagnifierZoom(float value) {
     if (!std::isfinite(value)) value = 1.f;
@@ -462,7 +488,7 @@ void NativeScreen::Present(sp<PresentTicket> ticket) {
     HudFrame(ticket->window);
     // Limit producer buffer reuse, not the Vulkan compositor. A compositor-only
     // sleep made the game report unbounded FPS while rendering fewer frames.
-    const int limit = producerLimit.load(std::memory_order_relaxed);
+    const int limit = GetProducerFpsLimit();
     if (limit != lastProducerLimit) {
         limiterDeadlines.clear();
         lastProducerLimit = limit;
@@ -567,7 +593,7 @@ u64 NativeScreen::MSC() const {
 }
 bool NativeScreen::PrepareIdle(const sp<PresentTicket>& t) {
     if (!t || t->idle) return false;
-    if (producerLimit.load(std::memory_order_relaxed) > 0 &&
+    if (GetProducerFpsLimit() > 0 &&
         std::chrono::steady_clock::now() < t->releaseAfter) {
         if (!t->idleDeferred) {
             deferredIdles.push_back(t);
@@ -614,7 +640,7 @@ void NativeScreen::SendIdleEvent(const sp<PresentTicket>& t) {
 void NativeScreen::FlushDeferredIdles() {
     if (deferredIdles.empty()) return;
     using Clock = std::chrono::steady_clock;
-    const auto due = producerLimit.load(std::memory_order_relaxed) > 0
+    const auto due = GetProducerFpsLimit() > 0
         ? Clock::now() : Clock::time_point::max();
     if (due < nextIdleDeadline) return;
 
@@ -635,7 +661,7 @@ void NativeScreen::FlushDeferredIdles() {
 }
 int NativeScreen::IdleTimeoutMs() const {
     if (deferredIdles.empty()) return -1;
-    if (producerLimit.load(std::memory_order_relaxed) == 0) return 0;
+    if (GetProducerFpsLimit() == 0) return 0;
     const auto remaining = nextIdleDeadline - std::chrono::steady_clock::now();
     if (remaining <= decltype(remaining)::zero()) return 0;
     const auto ms = std::chrono::ceil<std::chrono::milliseconds>(remaining).count();

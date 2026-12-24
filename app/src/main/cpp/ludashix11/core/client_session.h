@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <list>
 #include <unordered_map>
 #include <unordered_set>
@@ -37,6 +38,7 @@ public:
     bool IsWaiting() const { return pendingImport || !await_fences.empty(); }
     bool HasPendingRequests() const { return requestsPending; }
     bool IsInputSuspended() const { return inputSuspended; }
+    int ShmReadTimeoutMs(std::chrono::steady_clock::time_point now, int limit) const;
     void SendPacket(const void* data, size_t size) { WriteImmediately(data, size); }
     u16 Sequence() const { return sequence; }
     int Socket() const { return connection.Get(); }
@@ -114,6 +116,11 @@ private:
     u32 rid_base{};
     RequestStream requestStream;
     std::unordered_set<u32> shmSegments;
+    std::unordered_map<u64, std::chrono::steady_clock::time_point> shmFrameDeadlines;
+    std::chrono::steady_clock::time_point shmReadDeadline{};
+    int shmFpsLimit{};
+    unsigned shmPacedSupersedes{};
+    bool shmPacingExempt{};
     std::vector<u32> await_fences;
     friend class NativeScreen;
 
@@ -163,6 +170,8 @@ private:
 
     void ProcBigRequest();
     void ProcShmRequest();
+    void PaceShmFrame(u64 drawableId);
+    void UpdateShmPacing(std::chrono::steady_clock::time_point now, int limit);
 
     void ApplyPaintCommand(u8 opcode);
     void ApplyImageResourceCommand(u8 opcode);

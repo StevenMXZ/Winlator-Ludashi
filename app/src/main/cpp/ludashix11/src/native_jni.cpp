@@ -232,6 +232,17 @@ extern "C" JNIEXPORT jboolean JNICALL JNI_NAME(nativeHasContent)(JNIEnv*, jclass
     return server->GetScreen().presentedCount.load() != 0;
 }
 
+extern "C" JNIEXPORT jboolean JNICALL JNI_NAME(nativeEnableVulkanPacer)(JNIEnv* env, jclass, jlong handle,
+        jstring path, jint requestedLimit, jint dxvkLimit) {
+    auto server = session(handle);
+    if (!server || !path) return JNI_FALSE;
+    const char* chars = env->GetStringUTFChars(path, nullptr);
+    if (!chars) return JNI_FALSE;
+    const bool ok = server->GetScreen().EnableVulkanPacer(chars, requestedLimit, dxvkLimit);
+    env->ReleaseStringUTFChars(path, chars);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
 namespace {
 uint64_t windowHandle(ludashi::x11::WindowNode* w, std::uint32_t atom) {
     for (; w; w = w->GetParent()) {

@@ -315,6 +315,11 @@ target_link_libraries(vulkan_renderer
 
 
 
+# Implicit Vulkan layer for present frame pacing and 1-frame GPU queue limit.
+add_library(VkLayer_vulkan_pacer SHARED vulkan_pacer/pacer_layer.cpp)
+set_target_properties(VkLayer_vulkan_pacer PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+target_compile_options(VkLayer_vulkan_pacer PRIVATE -Wall -Wextra -fvisibility=hidden)
+
 # A separate native X11 session. Its core and renderer have no per-frame Java callbacks.
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/ludashix11
                  ${CMAKE_CURRENT_BINARY_DIR}/ludashix11)

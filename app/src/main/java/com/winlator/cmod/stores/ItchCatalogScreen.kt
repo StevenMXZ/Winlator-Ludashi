@@ -58,7 +58,11 @@ import kotlinx.coroutines.withContext
         scope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { ItchCatalog.rememberGame(context, game) } }
             opening = false
-            result.onSuccess { StoreDetailActivity.open(context, "itch", game.id) }.onFailure { openError = it.message.orEmpty() }
+            result.onSuccess {
+                val installed = StoreInstalls.installedRecord(context, LudashiStore.ITCH, storeHash(game.id).take(32)) != null
+                if (installed) StoreDetailActivity.open(context, "itch", game.id)
+                else StoreSheets.game(context, "itch", game.id)
+            }.onFailure { openError = it.message.orEmpty() }
         }
     }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {

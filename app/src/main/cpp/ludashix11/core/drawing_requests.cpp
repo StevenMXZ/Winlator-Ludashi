@@ -232,6 +232,14 @@ void ClientSession::ProcShmRequest() {
             event.offset = request.offset;
             WriteImmediately(&event, sizeof(event));
         }
+        // Treat a blit covering at least 80% of the drawable as a game frame.
+        const int width = std::min(int(image->GetWidth()), int(request.dstX) + request.srcWidth)
+                        - std::max(0, int(request.dstX));
+        const int height = std::min(int(image->GetHeight()), int(request.dstY) + request.srcHeight)
+                         - std::max(0, int(request.dstY));
+        if (width > 0 && height > 0 &&
+            int64_t{width} * height * 5 >= int64_t{image->GetWidth()} * image->GetHeight() * 4)
+            PaceShmFrame(image->ID());
         return;
     }
     case X_ShmGetImage: {

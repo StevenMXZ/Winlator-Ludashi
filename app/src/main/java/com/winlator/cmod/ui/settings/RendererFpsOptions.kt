@@ -9,7 +9,12 @@ import com.winlator.cmod.R
 import com.winlator.cmod.ui.uiStr
 
 @Composable
-internal fun RendererFpsOptions(limit: Int, onLimit: (Int) -> Unit) {
+internal fun RendererFpsOptions(
+    limit: Int,
+    onLimit: (Int) -> Unit,
+    framePacing: Boolean = false,
+    onFramePacing: ((Boolean) -> Unit)? = null
+) {
     var custom by remember { mutableStateOf(limit > 0 && limit !in listOf(30, 40, 60)) }
     var input by remember { mutableStateOf(limit.coerceAtLeast(1).toString()) }
     val off = uiStr(R.string.ui_off)
@@ -24,5 +29,14 @@ internal fun RendererFpsOptions(limit: Int, onLimit: (Int) -> Unit) {
     if (custom && limit > 0) SettingText(uiStr(R.string.fps_custom), input) { value ->
         input = value
         value.toIntOrNull()?.takeIf { it in 1..1000 }?.let(onLimit)
+    }
+    if (onFramePacing != null) {
+        SettingsDivider()
+        SettingToggle(
+            label = uiStr(R.string.ui_frame_pacing),
+            checked = limit > 0 && framePacing,
+            enabled = limit > 0,
+            onChanged = onFramePacing
+        )
     }
 }

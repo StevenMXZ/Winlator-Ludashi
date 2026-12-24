@@ -86,6 +86,7 @@ public class ControlElement {
     private short y;
     private boolean selected = false;
     private boolean toggleSwitch = false;
+    private boolean swipeable = false;
     private float opacity = 1.0f;
     private int customColor = 0; 
     private ColorFilter customColorFilter = null;
@@ -952,6 +953,7 @@ public class ControlElement {
             if (opacity != 1.0f) elementJSONObject.put("opacity", opacity);
             if (customColor != 0) elementJSONObject.put("customColor", customColor);
             if (mouseMoveMode) elementJSONObject.put("mouseMoveMode", true);
+            if (swipeable) elementJSONObject.put("swipeable", true);
             if (customIconPath != null) elementJSONObject.put("customIconPath", customIconPath);
 
             if (type == Type.RANGE_BUTTON && range != null) {
@@ -963,6 +965,24 @@ public class ControlElement {
         catch (JSONException e) {
             return null;
         }
+    }
+
+    public boolean isSwipeable() {
+        return swipeable;
+    }
+
+    public void setSwipeable(boolean swipeable) {
+        this.swipeable = swipeable;
+    }
+
+    public boolean isSwipeEnabled() {
+        if (!swipeable) return false;
+        if (type == Type.D_PAD) return true;
+        return type == Type.BUTTON && !toggleSwitch && !mouseMoveMode;
+    }
+
+    public boolean isHoldingPointer(int pointerId) {
+        return currentPointerId == pointerId;
     }
 
     public boolean containsPoint(float x, float y) {

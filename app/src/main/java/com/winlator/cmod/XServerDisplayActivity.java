@@ -225,6 +225,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
     private String midiSoundFont = "";
     private String lc_all = "";
     private String vkbasaltConfig = "";
+    private File vulkanPacerStateFile = null;
     PreloaderDialog preloaderDialog = null;
     private Runnable configChangedCallback = null;
     private android.os.LocaleList sidebarLocales;
@@ -1000,7 +1001,6 @@ public class XServerDisplayActivity extends AppCompatActivity {
     }
 
     private void finishExitAfterSteam() {
-        if (xServerView != null) xServerView.forceCleanup();
         if (midiHandler != null)
             midiHandler.stop();
 
@@ -1035,6 +1035,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
                     break;
                 }
             }
+            if (xServerView != null) xServerView.forceCleanup();
             if (shortcut != null && GameSaveManager.shouldAutoBackup(this, shortcut)) {
                 GameSaveManager.BackupResult saveResult = GameSaveManager.backup(shortcut, true);
                 if (saveResult.ok) {
@@ -1069,6 +1070,10 @@ public class XServerDisplayActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID);
+        if (vulkanPacerStateFile != null) {
+            vulkanPacerStateFile.delete();
+            vulkanPacerStateFile = null;
+        }
         runtimeStatusProbeStopped = true;
         if (runtimeStatusProbeThread != null) runtimeStatusProbeThread.interrupt();
         if (winlatorLogcatLogger != null) {
@@ -1301,11 +1306,18 @@ public class XServerDisplayActivity extends AppCompatActivity {
                         xServer,
                         UnixSocketConfig.createSocket(rootPath, UnixSocketConfig.SYSVSHM_SERVER_PATH)));
         if (isNativeX11Enabled()) {
-            ((com.winlator.cmod.widget.NativeX11View) xServerView).setDiagnosticsEnabled(
+            com.winlator.cmod.widget.NativeX11View nativeView = (com.winlator.cmod.widget.NativeX11View) xServerView;
+            nativeView.setDiagnosticsEnabled(
                     "1".equals(envVars.get("WINLATOR_X11")),
                     !"0".equals(envVars.get("WINLATOR_X11_CMD_CACHE")));
-            environment.addComponent(new com.winlator.cmod.xenvironment.components.NativeX11Component(
-                    (com.winlator.cmod.widget.NativeX11View) xServerView));
+            int initialFpsLimit = com.winlator.cmod.widget.FpsLimitSettings.read(container, shortcut);
+            vulkanPacerStateFile = com.winlator.cmod.core.VulkanPacer.configure(
+                    this, imageFs, container, shortcut, nativeView, initialFpsLimit, envVars);
+            if (vulkanPacerStateFile != null) {
+                runOnUiThread(() -> com.winlator.cmod.widget.UnbufferedInput.install(
+                        this, nativeView, touchpadView, inputControlsView));
+            }
+            environment.addComponent(new com.winlator.cmod.xenvironment.components.NativeX11Component(nativeView));
             envVars.put("WINLATOR_NATIVE_X11", "1");
         } else {
             environment.addComponent(new XServerComponent(xServer,
@@ -1801,12 +1813,8 @@ public class XServerDisplayActivity extends AppCompatActivity {
         if (btItemTaskManager != null) {
             btItemTaskManager.setOnClickListener(v -> {
                 openSidebarPanel(R.id.BTItemTaskManager, R.id.LLSubTaskManager);
-                View taskPanel = findViewById(R.id.LLSubTaskManager);
-                if (taskPanel != null) {
-                    if (taskManagerSidebar == null)
-                        taskManagerSidebar = new TaskManagerSidebar(this, taskPanel);
-                    taskManagerSidebar.start();
-                }
+                TaskManagerSidebar sidebar = getOrCreateTaskManagerSidebar();
+                if (sidebar != null) sidebar.start();
             });
         }
 
@@ -1825,6 +1833,14 @@ public class XServerDisplayActivity extends AppCompatActivity {
                 exit();
             });
         }
+    }
+
+    public TaskManagerSidebar getOrCreateTaskManagerSidebar() {
+        if (taskManagerSidebar == null) {
+            View taskPanel = findViewById(R.id.LLSubTaskManager);
+            taskManagerSidebar = new TaskManagerSidebar(this, taskPanel);
+        }
+        return taskManagerSidebar;
     }
 
     // Read-only diagnostics adapted from squalle0nhart's Ludashi Plus.
@@ -2997,10 +3013,17 @@ public class XServerDisplayActivity extends AppCompatActivity {
         if (btInputControlsSettings != null) {
             btInputControlsSettings.setOnClickListener(v -> {
                 int position = spInputControlsProfile.getSelectedItemPosition();
+                if (position > 0 && inputControlsView != null) {
+                    ArrayList<ControlsProfile> profiles = inputControlsManager.getProfiles();
+                    if (position - 1 < profiles.size()) {
+                        ControlsProfile activeProfile = profiles.get(position - 1);
+                        openInGameControlsEditor(activeProfile, applySidebarInputControls);
+                        return;
+                    }
+                }
                 Intent intent = new Intent(this, MainActivity.class);
                 intent.putExtra("edit_input_controls", true);
-                intent.putExtra("selected_profile_id",
-                        position > 0 ? inputControlsManager.getProfiles().get(position - 1).id : 0);
+                intent.putExtra("selected_profile_id", 0);
                 editInputControlsCallback = () -> {
                     hideInputControls();
                     inputControlsManager.loadProfiles(true);
@@ -3009,6 +3032,52 @@ public class XServerDisplayActivity extends AppCompatActivity {
                 };
                 controlsEditorActivityResultLauncher.launch(intent);
             });
+        }
+    }
+
+    private View inGameControlsEditorOverlay;
+
+    private void openInGameControlsEditor(ControlsProfile profile, Runnable onFinished) {
+        if (profile == null || inputControlsView == null) return;
+        closeInGameControlsEditor();
+        drawerLayout.closeDrawers();
+        showInputControls(profile);
+        inputControlsView.setEditMode(true);
+        inputControlsView.setShowTouchscreenControls(true);
+        inputControlsView.setVisibility(View.VISIBLE);
+        inputControlsView.invalidate();
+
+        FrameLayout container = findViewById(R.id.FLXServerDisplay);
+        if (container == null) return;
+
+        com.winlator.cmod.ui.inputcontrols.ControlsEditorComposeHost.Callbacks editorCallbacks =
+                (element, overrideId) -> Toast.makeText(this, R.string.input_controls, Toast.LENGTH_SHORT).show();
+
+        View overlay = com.winlator.cmod.ui.inputcontrols.ControlsEditorComposeHost.createOverlay(
+                this,
+                profile,
+                inputControlsView,
+                editorCallbacks,
+                () -> {
+                    profile.save();
+                    closeInGameControlsEditor();
+                    if (onFinished != null) onFinished.run();
+                }
+        );
+        inGameControlsEditorOverlay = overlay;
+        container.addView(overlay, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+    }
+
+    private void closeInGameControlsEditor() {
+        if (inGameControlsEditorOverlay != null) {
+            ViewGroup parent = (ViewGroup) inGameControlsEditorOverlay.getParent();
+            if (parent != null) parent.removeView(inGameControlsEditorOverlay);
+            inGameControlsEditorOverlay = null;
+        }
+        if (inputControlsView != null) {
+            inputControlsView.setEditMode(false);
+            inputControlsView.invalidate();
         }
     }
 
@@ -3794,6 +3863,8 @@ public class XServerDisplayActivity extends AppCompatActivity {
             WineUtils.setJoystickRegistryKeys(container, dinputEnabled, exclusiveXInput);
             changeWineAudioDriver();
             applyGameRefreshRateUnlock();
+            com.winlator.cmod.core.WineWindowsVersion.applyForLaunch(
+                    new File(imageFs.getRootDir(), ImageFs.WINEPREFIX), container, shortcut);
             return;
         }
         if (changeAudio) {

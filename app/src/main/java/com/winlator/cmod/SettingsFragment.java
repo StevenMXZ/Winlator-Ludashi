@@ -594,6 +594,11 @@ public class SettingsFragment extends Fragment {
                 editor.apply();
                 if ("enable_file_provider".equals(key)) {
                     AppUtils.showToast(requireContext(), R.string.take_effect_next_startup);
+                } else if (com.winlator.cmod.ui.theme.MenuImmersivePrefs.PREF_KEY.equals(key)) {
+                    com.winlator.cmod.ui.theme.MenuImmersivePrefs.setEnabled(requireContext(), value);
+                    if (getActivity() instanceof MainActivity) {
+                        ((MainActivity) getActivity()).applyImmersiveMode();
+                    }
                 }
                 refreshCompose();
             }

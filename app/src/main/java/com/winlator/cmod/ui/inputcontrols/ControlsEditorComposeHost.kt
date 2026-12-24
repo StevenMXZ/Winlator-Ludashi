@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DragIndicator
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Settings
@@ -101,7 +102,27 @@ object ControlsEditorComposeHost {
         return ComposeView(context).apply {
             tag = revision
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent { WinZTheme { Editor(profile, canvas, callbacks, revision.intValue) } }
+            setContent { WinZTheme { Editor(profile, canvas, callbacks, revision.intValue, embedCanvas = true, onDone = null) } }
+        }
+    }
+
+    @JvmStatic
+    fun createOverlay(
+        context: Context,
+        profile: ControlsProfile,
+        canvas: InputControlsView,
+        callbacks: Callbacks,
+        onDone: Runnable
+    ): ComposeView {
+        val revision = mutableIntStateOf(0)
+        return ComposeView(context).apply {
+            tag = revision
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                com.winlator.cmod.ui.theme.WinZOverlayTheme {
+                    Editor(profile, canvas, callbacks, revision.intValue, embedCanvas = false, onDone = { onDone.run() })
+                }
+            }
         }
     }
 
@@ -123,7 +144,14 @@ private val palette = intArrayOf(
 )
 
 @Composable
-private fun Editor(profile: ControlsProfile, canvas: InputControlsView, callbacks: ControlsEditorComposeHost.Callbacks, revision: Int) {
+private fun Editor(
+    profile: ControlsProfile,
+    canvas: InputControlsView,
+    callbacks: ControlsEditorComposeHost.Callbacks,
+    revision: Int,
+    embedCanvas: Boolean = true,
+    onDone: (() -> Unit)? = null
+) {
     var selected by remember { mutableStateOf<ControlElement?>(null) }
     var colors by remember { mutableStateOf(false) }
     var localRevision by remember { mutableIntStateOf(0) }
@@ -134,13 +162,22 @@ private fun Editor(profile: ControlsProfile, canvas: InputControlsView, callback
         canvas.invalidate()
         localRevision++
     }
+    androidx.compose.runtime.DisposableEffect(canvas, history) {
+        canvas.setOnEditBackgroundTapListener { colors = false; selected = null }
+        canvas.setOnEditStartListener { history.begin() }
+        canvas.setOnEditEndListener { history.commit(); localRevision++ }
+        canvas.setOnEditSelectionChangedListener { if (selected != null) selected = canvas.selectedElement; localRevision++ }
+        onDispose {
+            canvas.setOnEditBackgroundTapListener(null)
+            canvas.setOnEditStartListener(null)
+            canvas.setOnEditEndListener(null)
+            canvas.setOnEditSelectionChangedListener(null)
+        }
+    }
     Box(Modifier.fillMaxSize()) {
-        AndroidView(factory = { canvas.apply {
-            setOnEditBackgroundTapListener { colors = false; selected = null }
-            setOnEditStartListener { history.begin() }
-            setOnEditEndListener { history.commit(); localRevision++ }
-            setOnEditSelectionChangedListener { if (selected != null) selected = selectedElement; localRevision++ }
-        } }, modifier = Modifier.fillMaxSize())
+        if (embedCanvas) {
+            AndroidView(factory = { canvas }, modifier = Modifier.fillMaxSize())
+        }
         val config = LocalConfiguration.current
         val density = LocalDensity.current
         var dragX by remember { mutableStateOf(0f) }
@@ -148,6 +185,7 @@ private fun Editor(profile: ControlsProfile, canvas: InputControlsView, callback
         var toolbarWidth by remember { mutableStateOf(0) }
         val screenWidth = with(density) { config.screenWidthDp.dp.toPx() }
         val screenHeight = with(density) { config.screenHeightDp.dp.toPx() }
+
         LaunchedEffect(screenWidth, screenHeight, toolbarWidth) {
             val maxX = ((screenWidth - toolbarWidth) / 2).coerceAtLeast(0f)
             dragX = dragX.coerceIn(-maxX, maxX)
@@ -160,7 +198,7 @@ private fun Editor(profile: ControlsProfile, canvas: InputControlsView, callback
             color = MaterialTheme.colorScheme.surface,
             shadowElevation = 8.dp
         ) {
-            Row(Modifier.width((LocalConfiguration.current.screenWidthDp - 16).coerceAtMost(460).dp).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.width((LocalConfiguration.current.screenWidthDp - 16).coerceAtMost(if (onDone != null) 510 else 460).dp).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.DragIndicator, uiStr(R.string.ui_move_toolbar), Modifier.size(28.dp).pointerInput(screenWidth, screenHeight, toolbarWidth) {
                     detectDragGestures { change, delta ->
                         change.consume()
@@ -179,6 +217,11 @@ private fun Editor(profile: ControlsProfile, canvas: InputControlsView, callback
                 IconButton(onClick = { history.undo(); selected = null; localRevision++ }, enabled = history.canUndo) { Icon(Icons.AutoMirrored.Outlined.Undo, uiStr(R.string.ui_undo)) }
                 IconButton(onClick = { history.begin(); selected = canvas.selectedElement }) { Icon(Icons.Outlined.Settings, stringResource(R.string.settings)) }
                 IconButton(onClick = { history.begin(); colors = true }) { Icon(Icons.Outlined.Palette, uiStr(R.string.ui_text_630932a2805e)) }
+                if (onDone != null) {
+                    IconButton(onClick = { profile.save(); onDone() }) {
+                        Icon(Icons.Outlined.Check, uiStr(R.string.save), tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
             }
         }
         if (colors) {
@@ -337,6 +380,12 @@ private fun ElementFields(
     Text(uiStr(R.string.ui_theme_color), style = MaterialTheme.typography.labelMedium)
     ColorGrid(element.customColor) { element.customColor = it; save() }
     HexColorField(element.customColor) { element.customColor = it; save() }
+    if (type == ControlElement.Type.BUTTON || type == ControlElement.Type.D_PAD) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(uiStr(R.string.ui_swipeable), modifier = Modifier.weight(1f))
+            Switch(checked = element.isSwipeable, onCheckedChange = { element.isSwipeable = it; save() })
+        }
+    }
     if (type == ControlElement.Type.BUTTON) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.toggle_switch), modifier = Modifier.weight(1f))

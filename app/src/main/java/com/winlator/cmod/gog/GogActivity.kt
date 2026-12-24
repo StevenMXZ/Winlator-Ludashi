@@ -109,10 +109,13 @@ class GogActivity : ImmersiveSteamActivity() {
                     items(visible, key = { it.id }) { game ->
                         LaunchedEffect(game.id) { GogLibrary.requestArt(applicationContext, "gog://${game.id}") }
                         val cachedArt = remember(game.id, state.revision) { File(cacheDir, "gog-art/${game.id}.jpg").takeIf { it.isFile } }
-                        fun openGame() { com.winlator.cmod.stores.StoreDetailActivity.open(this@GogActivity, "gog", game.id) }
+                        fun openGame() {
+                            if (game.id in state.installed) com.winlator.cmod.stores.StoreDetailActivity.open(this@GogActivity, "gog", game.id)
+                            else com.winlator.cmod.stores.StoreSheets.game(this@GogActivity, "gog", game.id)
+                        }
                         OutlinedCard(onClick = ::openGame, shape = RoundedCornerShape(16.dp)) {
                             AndroidView(factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.CENTER_CROP } },
-                                update = { Glide.with(it).load(cachedArt ?: game.image).error(R.drawable.ic_gog).into(it) },
+                                update = { Glide.with(it).load(cachedArt ?: game.image).into(it) },
                                 onRelease = { Glide.with(it.context.applicationContext).clear(it) }, modifier = Modifier.fillMaxWidth().padding(6.dp).aspectRatio(460f / 215f).clip(RoundedCornerShape(12.dp)))
                             Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {

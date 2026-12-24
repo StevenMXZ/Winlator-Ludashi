@@ -149,7 +149,7 @@ class DisplayX {
         bool isPerformanceHintAPIAvailable();
         
         void createRootWindowControl();
-        void createWindowControlLocked(Window* window);
+        void createWindowControlLocked(Window* window, ASurfaceTransaction* transaction);
         void createRootCursorControl();
         void resizeRootWindow();
         void destroyRootWindowControl();

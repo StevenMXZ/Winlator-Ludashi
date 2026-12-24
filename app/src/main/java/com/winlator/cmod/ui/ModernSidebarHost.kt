@@ -9,6 +9,7 @@ import android.widget.TextView
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
@@ -51,6 +52,7 @@ class ModernSidebarController internal constructor(internal val activity: XServe
     internal val panelRoots = listOf(R.id.LLSubGraphics, R.id.LLSubScreen, R.id.LLSubInput, R.id.LLSubFPS, R.id.LLSubTaskManager)
         .associateWith { activity.findViewById<View>(it) }
     private val panelFields = mutableStateMapOf<Int, List<SidebarFieldState>>()
+    internal val taskManagerState = TaskManagerPanelState()
     internal var runtimeRows by mutableStateOf<List<List<String>>>(emptyList())
         private set
     internal var displayMode by mutableIntStateOf(0)
@@ -107,6 +109,9 @@ class ModernSidebarController internal constructor(internal val activity: XServe
             activity.cancelSidebarRuntimeStatus()
             return
         }
+        if (panel == R.id.LLSubTaskManager) {
+            activity.getOrCreateTaskManagerSidebar()?.setComposeState(taskManagerState)
+        }
         val button = when (panel) {
             R.id.LLSubGraphics -> R.id.BTItemGraphics
             R.id.LLSubScreen -> R.id.BTItemScreen
@@ -117,7 +122,10 @@ class ModernSidebarController internal constructor(internal val activity: XServe
         activity.findViewById<View>(button)?.performClick()
         if (opened && panel == R.id.LLSubGraphics) activity.requestSidebarRuntimeStatus()
         else activity.cancelSidebarRuntimeStatus()
-        if (opened) snapshotSelected()
+        if (opened && panel != R.id.LLSubTaskManager) {
+            if (panelFields[panel].isNullOrEmpty()) snapshotSelected()
+            else refresh()
+        }
     }
     fun onRuntimeStatusChanged() { refresh() }
     fun onLocaleChanged() { refresh() }
@@ -188,14 +196,19 @@ private fun Sidebar(state: ModernSidebarController) {
             }
             }
             VerticalDivider(color = dividerColor())
-            // Compose only the selected panel. Previously all five panels were
-            // laid out simultaneously behind transparent graphics layers, even
-            // though the legacy sidebar rendered just one visible ViewGroup.
             Box(Modifier.weight(1f).fillMaxHeight()) {
-                val panel = state.selected
                 val savedPanels = rememberSaveableStateHolder()
-                savedPanels.SaveableStateProvider(panel) {
-                    SidebarPanel(state, panel)
+                androidx.compose.animation.AnimatedContent(
+                    targetState = state.selected,
+                    transitionSpec = {
+                        androidx.compose.animation.fadeIn(tween(110)) togetherWith
+                            androidx.compose.animation.fadeOut(tween(70))
+                    },
+                    label = "sidebarPanel"
+                ) { panel ->
+                    savedPanels.SaveableStateProvider(panel) {
+                        SidebarPanel(state, panel)
+                    }
                 }
             }
         }
@@ -205,21 +218,24 @@ private fun Sidebar(state: ModernSidebarController) {
 @Composable
 private fun SidebarPanel(state: ModernSidebarController, panel: Int) {
     val section = sections.firstOrNull { it.id == panel } ?: sections[3]
-    val source = state.panelRoots[panel]
-    // Animate only the incoming panel. Native controls never have two owners.
-    val appear = remember { Animatable(if (state.opened) .88f else 1f) }
-    LaunchedEffect(Unit) { appear.animateTo(1f, tween(110)) }
+    if (panel == R.id.LLSubTaskManager) {
+        val taskCallbacks = remember(state.activity) {
+            state.activity.getOrCreateTaskManagerSidebar().also {
+                it.setComposeState(state.taskManagerState)
+            }.createComposeCallbacks()
+        }
+        ComposeTaskManagerPanel(state.taskManagerState, taskCallbacks)
+        return
+    }
     Column(
-        Modifier.fillMaxSize().graphicsLayer { alpha = appear.value }
-            .then(if (panel == R.id.LLSubTaskManager || panel == -310) Modifier
+        Modifier.fillMaxSize()
+            .then(if (panel == -310) Modifier
                 else Modifier.verticalScroll(rememberScrollState()))
             .padding(if (panel == R.id.LLSubFPS) 10.dp else 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (panel == -310) {
             if (state.opened) com.winlator.cmod.steam.SteamFriendsScreen()
-        } else if (panel == R.id.LLSubTaskManager && source != null) {
-            TaskManagerPanel(source, state.opened)
         } else {
             Text(stringResource(section.label), style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold)
@@ -241,11 +257,6 @@ private fun RailButton(selected: Boolean, click: () -> Unit, cellSize: androidx.
         contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface) {
         Box(contentAlignment = Alignment.Center) { icon() }
     }
-}
-
-@Composable
-internal fun TaskManagerPanel(view: View, active: Boolean) {
-    NativeBlock(view, active, Modifier.fillMaxSize())
 }
 
 // Keep the real view inside a disposable host. Restoring the original parent on

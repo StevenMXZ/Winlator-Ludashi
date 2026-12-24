@@ -34,27 +34,68 @@ public class TaskManagerSidebar implements OnGetProcessInfoListener {
     private final LayoutInflater inflater;
     private final Object lock = new Object();
     private Timer timer;
+    private com.winlator.cmod.ui.TaskManagerPanelState composeState;
+    private final java.util.ArrayList<com.winlator.cmod.ui.ProcessRowData> pendingRows = new java.util.ArrayList<>();
+    private String lastCpuLabel = "0%";
+    private String lastMemoryLabel = "—";
 
     public TaskManagerSidebar(XServerDisplayActivity activity, View rootView) {
         this.activity = activity;
         this.rootView = rootView;
         this.inflater = LayoutInflater.from(activity);
 
-        styleMetricCard(R.id.TVCPUInfoCompact, 18f);
-        styleMetricCard(R.id.TVMemoryInfo, 11f);
-        adjustMetricCardWidths();
+        if (rootView != null) {
+            styleMetricCard(R.id.TVCPUInfoCompact, 18f);
+            styleMetricCard(R.id.TVMemoryInfo, 11f);
+            adjustMetricCardWidths();
 
-        TextView empty = rootView.findViewById(R.id.TVEmptyText);
-        if (empty != null) empty.setTextColor(sidebarSecondary());
+            TextView empty = rootView.findViewById(R.id.TVEmptyText);
+            if (empty != null) empty.setTextColor(sidebarSecondary());
 
-        View newTask = rootView.findViewById(R.id.BTTaskNewTask);
-        if (newTask != null) {
-            newTask.setVisibility(View.VISIBLE);
-            if (newTask instanceof ViewGroup) tintTextChildren((ViewGroup) newTask, sidebarPrimary());
-            newTask.setOnClickListener(v ->
-                ContentDialog.prompt(activity, R.string.new_task, "taskmgr.exe",
-                    (command) -> activity.getWinHandler().exec(command)));
+            View newTask = rootView.findViewById(R.id.BTTaskNewTask);
+            if (newTask != null) {
+                newTask.setVisibility(View.VISIBLE);
+                if (newTask instanceof ViewGroup) tintTextChildren((ViewGroup) newTask, sidebarPrimary());
+                newTask.setOnClickListener(v -> promptNewTask());
+            }
         }
+    }
+
+    public void setComposeState(com.winlator.cmod.ui.TaskManagerPanelState state) {
+        this.composeState = state;
+        if (state != null) {
+            state.updateMetrics(lastCpuLabel, lastMemoryLabel);
+        }
+    }
+
+    public com.winlator.cmod.ui.TaskManagerCallbacks createComposeCallbacks() {
+        return new com.winlator.cmod.ui.TaskManagerCallbacks() {
+            @Override
+            public void onNewTask() {
+                promptNewTask();
+            }
+
+            @Override
+            public void onProcessorAffinity(int pid, String rawName, int affinityMask) {
+                showProcessorAffinityDialog(new ProcessInfo(pid, rawName, 0, affinityMask, false));
+            }
+
+            @Override
+            public void onBringToFront(int pid, String rawName) {
+                activity.getWinHandler().bringToFront(rawName);
+            }
+
+            @Override
+            public void onEndProcess(int pid, String rawName) {
+                ContentDialog.confirm(activity, R.string.do_you_want_to_end_this_process,
+                        () -> activity.getWinHandler().killProcess(rawName));
+            }
+        };
+    }
+
+    public void promptNewTask() {
+        ContentDialog.prompt(activity, R.string.new_task, "taskmgr.exe",
+                (command) -> activity.getWinHandler().exec(command));
     }
 
     private int sidebarPrimary() {
@@ -146,6 +187,40 @@ public class TaskManagerSidebar implements OnGetProcessInfoListener {
     public void onGetProcessInfo(int index, int numProcesses, ProcessInfo processInfo) {
         activity.runOnUiThread(() -> {
             synchronized (lock) {
+                com.winlator.cmod.ui.TaskManagerPanelState targetState = composeState;
+                if (targetState != null) {
+                    if (numProcesses == 0) {
+                        pendingRows.clear();
+                        targetState.updateProcesses(java.util.Collections.emptyList());
+                        return;
+                    }
+                    if (index == 0) pendingRows.clear();
+
+                    Bitmap icon = null;
+                    XServer xServer = activity.getXServer();
+                    if (xServer != null) {
+                        Window window;
+                        try (XLock xlock = xServer.lock(XServer.Lockable.WINDOW_MANAGER)) {
+                            window = xServer.windowManager.findWindowByProcessName(processInfo.name);
+                        }
+                        if (window != null) icon = xServer.pixmapManager.getWindowIcon(window);
+                    }
+                    pendingRows.add(new com.winlator.cmod.ui.ProcessRowData(
+                            processInfo.pid,
+                            processInfo.name,
+                            processInfo.name + (processInfo.wow64Process ? " *32" : ""),
+                            "PID " + processInfo.pid,
+                            processInfo.getFormattedMemoryUsage(),
+                            processInfo.affinityMask,
+                            icon
+                    ));
+                    if (index >= numProcesses - 1) {
+                        targetState.updateProcesses(new java.util.ArrayList<>(pendingRows));
+                    }
+                    return;
+                }
+
+                if (rootView == null) return;
                 LinearLayout container = rootView.findViewById(R.id.LLProcessList);
                 if (container == null) return;
 
@@ -253,8 +328,14 @@ public class TaskManagerSidebar implements OnGetProcessInfoListener {
         byte cpuUsagePercent = maxClockSpeed == 0 ? 0 :
                 (byte) (((float) avgClockSpeed / maxClockSpeed) * 100.0f);
 
+        lastCpuLabel = cpuUsagePercent + "%";
+        if (composeState != null) {
+            composeState.updateMetrics(lastCpuLabel, lastMemoryLabel);
+            return;
+        }
+        if (rootView == null) return;
         TextView compact = rootView.findViewById(R.id.TVCPUInfoCompact);
-        if (compact != null) compact.setText(cpuUsagePercent + "%");
+        if (compact != null) compact.setText(lastCpuLabel);
     }
 
     private String formatMemoryPair(long usedBytes, long totalBytes) {
@@ -274,7 +355,13 @@ public class TaskManagerSidebar implements OnGetProcessInfoListener {
         activityManager.getMemoryInfo(memoryInfo);
         long usedMem = memoryInfo.totalMem - memoryInfo.availMem;
 
+        lastMemoryLabel = formatMemoryPair(usedMem, memoryInfo.totalMem);
+        if (composeState != null) {
+            composeState.updateMetrics(lastCpuLabel, lastMemoryLabel);
+            return;
+        }
+        if (rootView == null) return;
         TextView info = rootView.findViewById(R.id.TVMemoryInfo);
-        if (info != null) info.setText(formatMemoryPair(usedMem, memoryInfo.totalMem));
+        if (info != null) info.setText(lastMemoryLabel);
     }
 }

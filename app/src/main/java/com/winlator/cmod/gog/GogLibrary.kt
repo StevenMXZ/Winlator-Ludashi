@@ -156,9 +156,12 @@ object GogLibrary {
     }
     fun id(path: String): String? = path.removePrefix("gog://").takeIf { path.startsWith("gog://") && it.toLongOrNull()?.let { n -> n > 0 } == true }
     fun openGame(context: Context, path: String) { id(path)?.let { gameId ->
-        com.winlator.cmod.stores.StoreDetailActivity.open(context, "gog", gameId)
+        if (File(records(context), "$gameId.json").isFile) {
+            com.winlator.cmod.stores.StoreDetailActivity.open(context, "gog", gameId)
+        } else {
+            com.winlator.cmod.stores.StoreSheets.game(context, "gog", gameId)
+        }
     } }
-    private var icon: android.graphics.Bitmap? = null
     internal fun added(context: Context, id: String) = context.getSharedPreferences("gog-settings", 0).getBoolean("library-added-$id", false)
     internal fun setAdded(context: Context, id: String, value: Boolean) {
         require(id.toLongOrNull()?.let { it > 0 } == true)
@@ -171,12 +174,6 @@ object GogLibrary {
     }
     internal fun items(context: Context, snapshot: GogState, mainLibraryOnly: Boolean = false): List<LibraryItem> {
         if (!GogSettings.enabled(context)) return emptyList()
-        if (icon == null) {
-            val drawable = context.getDrawable(com.winlator.cmod.R.drawable.ic_gog)
-            icon = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888).also {
-                drawable?.setBounds(0, 0, 64, 64); drawable?.draw(android.graphics.Canvas(it))
-            }
-        }
         val games = libraryGames(context, snapshot, mainLibraryOnly)
         val prefs = context.getSharedPreferences("gog-settings", 0)
         val artNames = File(context.cacheDir, "gog-art").list()?.toSet().orEmpty()
@@ -187,7 +184,7 @@ object GogLibrary {
                 .takeIf { "${game.id}-cover-v2.jpg" in artNames }
             LibraryItem("gog-${game.id}", "gog://${game.id}", game.title,
                 "GOG · " + if (record != null) "Installed" else "Not installed",
-                cover?.path, art?.path, null, icon,
+                cover?.path, art?.path, null, null,
                 prefs.getBoolean("favorite-${game.id}", false), prefs.getLong("last-run-${game.id}", 0))
         }
     }

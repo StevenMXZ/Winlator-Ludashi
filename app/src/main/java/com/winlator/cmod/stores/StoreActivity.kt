@@ -119,7 +119,10 @@ class StoreActivity : ImmersiveSteamActivity() {
                         items(visible, key = { it.id }) { game ->
                             LaunchedEffect(game.id) { StoreSessions.requestArt(applicationContext, game.uri) }
                             val art = remember(game.key, state.revision) { File(cacheDir, "${store.id}-art/${game.key}.jpg").takeIf { it.isFile } }
-                            fun open() { StoreDetailActivity.open(this@StoreActivity, store.id, game.id) }
+                            fun open() {
+                                if (game.key in state.installed) StoreDetailActivity.open(this@StoreActivity, store.id, game.id)
+                                else StoreSheets.game(this@StoreActivity, store.id, game.id)
+                            }
                             OutlinedCard(onClick = ::open, shape = RoundedCornerShape(16.dp)) {
                                 AndroidView(factory = { android.widget.ImageView(it).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP } },
                                     update = { Glide.with(it).load(art ?: game.image).error(store.icon).into(it) }, onRelease = { Glide.with(it.context.applicationContext).clear(it) },

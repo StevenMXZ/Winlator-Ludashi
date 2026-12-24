@@ -124,6 +124,7 @@ internal fun ContainerRuntimePane(
     var installing by remember { mutableStateOf<Set<String>>(emptySet()) }
     val scope = rememberCoroutineScope()
     val catalog by produceState<SettingsCatalog?>(null, arm64, revision) {
+        value = loadSettingsCatalog(context, arm64, dxvkVersion, vkd3dVersion, fexVersion, boxVersion, driverVersion, refreshRemote = false)
         value = loadSettingsCatalog(context, arm64, dxvkVersion, vkd3dVersion, fexVersion, boxVersion, driverVersion)
     }
 

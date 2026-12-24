@@ -18,6 +18,19 @@ object SteamSettings {
         }
         revision.intValue++
     }
+    val ALL_LANGUAGES: List<String> = listOf(
+        "english", "arabic", "bulgarian", "schinese", "tchinese", "czech", "danish", "dutch",
+        "finnish", "french", "german", "greek", "hungarian", "indonesian", "italian", "japanese",
+        "koreana", "norwegian", "polish", "portuguese", "brazilian", "romanian", "russian",
+        "spanish", "latam", "swedish", "thai", "turkish", "ukrainian", "vietnamese"
+    )
+    fun defaultLanguage(context: Context): String =
+        context.getSharedPreferences("steam-settings", 0).getString("default-language", "english")
+            ?.lowercase()?.takeIf { it.isNotBlank() } ?: "english"
+    fun setDefaultLanguage(context: Context, language: String) {
+        val normalized = language.trim().lowercase().ifBlank { "english" }
+        context.getSharedPreferences("steam-settings", 0).edit().putString("default-language", normalized).apply()
+    }
     fun mode(context: Context, id: Int): String = context.getSharedPreferences("steam-settings", 0).getString("mode-$id", "RealSteam") ?: "RealSteam"
     fun setMode(context: Context, id: Int, mode: String) {
         require(mode in listOf("RealSteam", "Goldberg", "Raw"))
