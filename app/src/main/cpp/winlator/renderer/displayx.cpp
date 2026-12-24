@@ -351,6 +351,7 @@ void DisplayX::networkThreadLoop() {
 void DisplayX::windowThreadLoop() {
     bool restoreState = false;
     int64_t hintTarget = 0;
+    int64_t hintPrevReport = 0;
     while (true) {
         auto lock = windowLock.lock();
         windowLock.wait(lock, [&] {
@@ -359,7 +360,6 @@ void DisplayX::windowThreadLoop() {
                  (!windowQueue.empty() || (presentRR && !presentRequests.hasFifo() ? requestUpdate && !presentRequests.empty() : !presentRequests.empty())));
         });
         if (stopped) break;
-        const int64_t workStart = getCurrentTimeNanos();
         auto currState = state;
         state = State::NONE;
         if (currState == State::PAUSE) paused = true;
@@ -388,7 +388,7 @@ void DisplayX::windowThreadLoop() {
         }
         if (perfMode && isPerformanceHintAPIAvailable()) {
             const double hz = std::isfinite(xServer->refreshRate) ? std::clamp(double(xServer->refreshRate), 24., 1000.) : 60.;
-            const int64_t target = int64_t(1000000000. / hz);
+            const int64_t target = int64_t(1000000000. / (hz * 100.));
             if (!performanceHintSession) {
                 performanceHintManager = pfnAPerformanceHintGetManager();
                 const int32_t tid = gettid();
@@ -444,9 +444,14 @@ void DisplayX::windowThreadLoop() {
             pfnASurfaceTransactionSetOnComplete(windowTransaction, nullptr, DisplayX::onEmptyCompleteCallback);
         }
         pfnASurfaceTransactionApply(windowTransaction);
-        const int64_t work = getCurrentTimeNanos() - workStart;
         lock.unlock();
-        if (performanceHintSession) pfnAPerformanceHintReportActualWorkDuration(performanceHintSession, std::max<int64_t>(1, work));
+        if (performanceHintSession) {
+            // Report the frame-to-frame interval against a deliberately tiny target (same behaviour as upstream
+            // DisplayX) so the governor treats the window thread as always late and keeps the clocks up.
+            const int64_t now = getCurrentTimeNanos();
+            if (hintPrevReport) pfnAPerformanceHintReportActualWorkDuration(performanceHintSession, std::max<int64_t>(1, now - hintPrevReport));
+            hintPrevReport = now;
+        } else hintPrevReport = 0;
     }
     if (performanceHintSession) pfnAPerformanceHintCloseSession(performanceHintSession);
     performanceHintSession = nullptr; performanceHintManager = nullptr;

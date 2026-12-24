@@ -398,6 +398,10 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         nativeHudEnabled(handle, mode != 0);
         if (mode != 0) post(hudCheck);
     }
+    public synchronized long getHudFrameCount() {
+        if (hudMode != 0) return hudFrames;
+        return (handle != 0 && !destroyed) ? nativePresentedFrames(handle) : -1L;
+    }
     private void applyVisualOptions() {
         if (handle == 0 || destroyed) return;
         visualRevision = nativeVisualOptions(handle, filterMode, postFXMode, stretchMode, sharpness,
@@ -494,6 +498,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     private static native long[] nativeVisualState(long handle);
     private static native boolean nativeStartupContent(long handle);
     private static native void nativeHudEnabled(long handle, boolean enabled);
+    private static native long nativePresentedFrames(long handle);
     private static native String[] nativeHudSnapshot(long handle);
     private static native long nativeCreate(int width, int height, boolean validationEnabled,
             String driverPath, String libraryName, String nativeLibDir, int presentMode, boolean swapRB, int backend, int displayXFlags, String cacheDir);

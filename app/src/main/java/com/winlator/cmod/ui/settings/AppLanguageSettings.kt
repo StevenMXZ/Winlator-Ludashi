@@ -55,13 +55,25 @@ fun AppLanguagePreference() {
     var expanded by remember { mutableStateOf(false) }
     Box {
         Row(
-            modifier = Modifier.fillMaxWidth().clickable { expanded = true }.padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth().clickable { expanded = true }.padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(11.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Outlined.Language, null, modifier = Modifier.size(22.dp))
+            androidx.compose.material3.Surface(
+                modifier = Modifier.size(36.dp),
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Language, null, modifier = Modifier.size(21.dp))
+                }
+            }
             Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.app_language), style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    stringResource(R.string.app_language),
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
+                )
                 Text(
                     labels[AppLanguageSettings.supportedTags.indexOf(selected).coerceAtLeast(0)],
                     style = MaterialTheme.typography.bodySmall,

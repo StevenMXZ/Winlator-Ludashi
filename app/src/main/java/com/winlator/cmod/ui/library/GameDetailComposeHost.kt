@@ -229,14 +229,45 @@ private fun GameDetailScreen(title: String, subtitle: String, artworkPath: Strin
 }
 
 @Composable
-private fun Artwork(artwork: Bitmap?, modifier: Modifier) {
+private fun Artwork(artwork: Bitmap?, modifier: Modifier, landscape: Boolean = false) {
     Box(modifier.clipToBounds().background(MaterialTheme.colorScheme.background)) {
         if (artwork != null) {
             val imageBitmap = remember(artwork) { artwork.asImageBitmap() }
             Image(imageBitmap, null, Modifier.fillMaxSize().kenBurns(), contentScale = ContentScale.Crop)
         }
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(.22f), Color.Transparent, Color.Black.copy(.88f)))))
+        if (landscape) {
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.horizontalGradient(
+                        0.0f to Color.Black.copy(0.88f),
+                        0.38f to Color.Black.copy(0.68f),
+                        0.62f to Color.Black.copy(0.24f),
+                        1.0f to Color.Transparent
+                    )
+                )
+            )
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        0.0f to Color.Black.copy(0.32f),
+                        0.28f to Color.Transparent,
+                        0.68f to Color.Transparent,
+                        1.0f to Color.Black.copy(0.82f)
+                    )
+                )
+            )
+        } else {
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(.22f), Color.Transparent, Color.Black.copy(.88f)))))
+        }
     }
+}
+
+private fun cleanHeroTitle(raw: String): String {
+    val cleaned = raw
+        .replace(Regex("[\\s_-]+Win(64|32)[\\s_-]+Shipping$", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("[\\s_-]+Shipping$", RegexOption.IGNORE_CASE), "")
+        .trim()
+    return cleaned.ifEmpty { raw }
 }
 
 private tailrec fun Context.findComponentActivity(): androidx.activity.ComponentActivity? = when (this) {
@@ -260,52 +291,194 @@ private fun ArtControls(favorite: Boolean, toggle: () -> Unit) {
 
 @Composable
 private fun ArtButton(onClick: () -> Unit, content: @Composable () -> Unit) {
-    Surface(onClick, Modifier.size(44.dp), shape = WinZShapes.Medium, color = Color.Black.copy(.55f), contentColor = Color.White,
-        border = BorderStroke(1.dp, Color.White.copy(.18f))) { Box(contentAlignment = Alignment.Center) { content() } }
+    Surface(onClick, Modifier.size(44.dp), shape = WinZShapes.Medium, color = Color.Black.copy(.48f), contentColor = Color.White,
+        border = BorderStroke(1.dp, Color.White.copy(.16f))) { Box(contentAlignment = Alignment.Center) { content() } }
 }
 
 @Composable
 private fun LandscapeDetail(title: String, subtitle: String, artwork: Bitmap?, favorite: Boolean, stats: GameStats, callbacks: GameDetailCallbacks, toggle: () -> Unit) {
+    val displayTitle = remember(title) { cleanHeroTitle(title) }
+    val subtitleTags = remember(subtitle) {
+        subtitle.split("·").map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
     Box(Modifier.fillMaxSize()) {
-        Artwork(artwork, Modifier.fillMaxSize())
-        BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))) {
+        Artwork(artwork, Modifier.fillMaxSize(), landscape = true)
+        BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+        ) {
             ArtControls(favorite, toggle)
-            Column(Modifier.align(Alignment.TopStart).padding(start = 76.dp, end = 76.dp, top = 18.dp)) {
-                Text(title, color = Color.White, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(subtitle, color = Color.White.copy(.75f), style = MaterialTheme.typography.bodyMedium, maxLines = 2)
-            }
-            val compact = maxWidth < 700.dp || maxHeight < 360.dp
-            val available = (maxWidth - 54.dp).coerceAtLeast(200.dp)
-            val panelWidth = minOf(available * .55f, if (compact) 340.dp else 420.dp)
-            val statsWidth = (available - panelWidth).coerceAtLeast(100.dp)
-            Surface(Modifier.align(Alignment.BottomEnd).padding(18.dp).width(panelWidth).heightIn(max = (maxHeight - 116.dp).coerceAtLeast(100.dp)),
-                shape = WinZShapes.ExtraLarge, color = Color.Black.copy(.48f), border = BorderStroke(1.dp, Color.White.copy(.18f))) {
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (LocalStoreInstalled.current) {
-                        PlayButton(callbacks::onPlay, { mode -> (callbacks as? SteamDetailCallbacks)?.onSteamMode(mode) }, { if (callbacks is StoreDetailCallbacks) callbacks.onStoreExecutable() else (callbacks as? SteamDetailCallbacks)?.onSteamExecutable() })
-                    Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LandscapeAction(Icons.Outlined.Settings, stringResource(R.string.ui_configure), Modifier.weight(1f), callbacks::onConfigure)
-                        LandscapeAction(Icons.Outlined.Dns, stringResource(R.string.ui_container), Modifier.weight(1f), callbacks::onArguments)
-                        LandscapeAction(Icons.Outlined.Backup, savesLabel(), Modifier.weight(1f), callbacks::onSaves)
-                        LandscapeAction(Icons.Outlined.Home, stringResource(R.string.ui_home), Modifier.weight(1f), callbacks::onHome)
-                        LandscapeAction(Icons.Outlined.DeleteOutline, if (LocalSteamDetail.current || LocalStoreDetail.current) stringResource(R.string.steam_ui_uninstall) else stringResource(R.string.remove), Modifier.weight(1f), callbacks::onRemove, true)
+
+            val heroWidth = (maxWidth * 0.45f).coerceIn(300.dp, 390.dp)
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 28.dp, end = 20.dp, top = 28.dp, bottom = 46.dp)
+                    .width(heroWidth)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = displayTitle,
+                    color = Color.White,
+                    style = MaterialTheme.typography.headlineLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                if (subtitleTags.isNotEmpty()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        subtitleTags.forEach { tag ->
+                            Surface(
+                                shape = WinZShapes.Small,
+                                color = Color.White.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                            ) {
+                                Text(
+                                    text = tag,
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
-                    } else LocalStoreInstallOptions.current()
+                }
+
+                Spacer(Modifier.height(2.dp))
+
+                if (LocalStoreInstalled.current) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(Modifier.weight(1f)) {
+                                PlayButton(
+                                    callbacks::onPlay,
+                                    { mode -> (callbacks as? SteamDetailCallbacks)?.onSteamMode(mode) },
+                                    {
+                                        if (callbacks is StoreDetailCallbacks) callbacks.onStoreExecutable()
+                                        else (callbacks as? SteamDetailCallbacks)?.onSteamExecutable()
+                                    }
+                                )
+                            }
+                            Surface(
+                                onClick = callbacks::onConfigure,
+                                modifier = Modifier.size(50.dp),
+                                shape = WinZShapes.Medium,
+                                color = Color.White.copy(alpha = 0.14f),
+                                contentColor = Color.White,
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Outlined.Settings, stringResource(R.string.ui_configure), Modifier.size(22.dp))
+                                }
+                            }
+                        }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = WinZShapes.Medium,
+                            color = Color.Black.copy(alpha = 0.42f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(40.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CompactBarAction(Icons.Outlined.Dns, stringResource(R.string.ui_container), Modifier.weight(1f), callbacks::onArguments)
+                                Box(Modifier.width(1.dp).height(20.dp).background(Color.White.copy(alpha = 0.14f)))
+                                CompactBarAction(Icons.Outlined.Backup, savesLabel(), Modifier.weight(1f), callbacks::onSaves)
+                                Box(Modifier.width(1.dp).height(20.dp).background(Color.White.copy(alpha = 0.14f)))
+                                CompactBarAction(Icons.Outlined.Home, stringResource(R.string.ui_home), Modifier.weight(1f), callbacks::onHome)
+                                Box(Modifier.width(1.dp).height(20.dp).background(Color.White.copy(alpha = 0.14f)))
+                                CompactBarAction(
+                                    Icons.Outlined.DeleteOutline,
+                                    if (LocalSteamDetail.current || LocalStoreDetail.current) stringResource(R.string.steam_ui_uninstall)
+                                    else stringResource(R.string.remove),
+                                    Modifier.weight(1f),
+                                    callbacks::onRemove,
+                                    destructive = true
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    LocalStoreInstallOptions.current()
                 }
             }
+
             if (stats.hasAny || LocalSteamDetail.current || LocalStoreDetail.current) {
-                Column(
-                    Modifier.align(Alignment.BottomStart).padding(18.dp)
-                        .width(minOf(statsWidth, 440.dp))
-                        .heightIn(max = (maxHeight - 128.dp).coerceAtLeast(80.dp))
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = 28.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(24.dp)
                 ) {
-                    if (stats.hasAny) StatsGrid(stats, Modifier.fillMaxWidth(), onArtwork = true)
+                    if (stats.hasAny) LandscapeStatsStrip(stats)
                     LocalStoreInformation.current()
                     LocalSteamInfoId.current?.let {
                         com.winlator.cmod.steam.SteamGameInfoPanel(it, landscape = true, onArtwork = true)
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LandscapeStatsStrip(stats: GameStats) {
+    val entries = buildList {
+        if (stats.playtimeMillis > 0) add(Stat(Icons.Outlined.Schedule, stringResource(R.string.ui_stat_playtime), formatPlaytime(stats.playtimeMillis)))
+        if (stats.playCount > 0) add(Stat(Icons.Outlined.SportsEsports, stringResource(R.string.ui_stat_plays), stats.playCount.toString()))
+        if (stats.lastPlayedMillis > 0) add(Stat(Icons.Outlined.History, stringResource(R.string.ui_stat_last_played), formatLastPlayed(stats.lastPlayedMillis)))
+        stats.sizeText?.let { add(Stat(Icons.Outlined.Storage, stringResource(R.string.ui_stat_size), it)) }
+    }
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(28.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        entries.forEach { entry ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = entry.icon,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.72f),
+                    modifier = Modifier.size(20.dp)
+                )
+                Column {
+                    Text(
+                        text = entry.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.62f),
+                        maxLines = 1
+                    )
+                    Text(
+                        text = entry.value,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1
+                    )
                 }
             }
         }
@@ -409,11 +582,21 @@ private fun PlayButton(click: () -> Unit, chooseMode: (String) -> Unit, chooseEx
 }
 
 @Composable
-private fun LandscapeAction(icon: ImageVector, label: String, modifier: Modifier, click: () -> Unit, destructive: Boolean = false) {
-    Surface(click, modifier.fillMaxHeight(), shape = WinZShapes.Medium, color = Color.White.copy(.10f), contentColor = if (destructive) MaterialTheme.colorScheme.error else Color.White,
-        border = BorderStroke(1.dp, Color.White.copy(.16f))) {
-        Column(Modifier.padding(horizontal = 3.dp, vertical = if (LocalSteamDetail.current) 6.dp else 10.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Icon(icon, null, Modifier.size(if (LocalSteamDetail.current) 20.dp else 23.dp)); Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+private fun CompactBarAction(icon: ImageVector, label: String, modifier: Modifier, click: () -> Unit, destructive: Boolean = false) {
+    Surface(
+        onClick = click,
+        modifier = modifier.fillMaxHeight(),
+        color = Color.Transparent,
+        contentColor = if (destructive) MaterialTheme.colorScheme.error else Color.White
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, null, Modifier.size(15.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

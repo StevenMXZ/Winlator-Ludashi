@@ -226,8 +226,44 @@ internal fun AppearancePreview(colors: androidx.compose.material3.ColorScheme, m
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+fun WinlatorThemePreferenceRow(modifier: Modifier = Modifier) {
+    val current = WinlatorThemeManager.currentTheme()
+    var expanded by remember { mutableStateOf(false) }
+
+    Surface(
+        onClick = { expanded = true },
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = androidx.compose.ui.graphics.Color.Transparent
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Outlined.Palette, contentDescription = null, modifier = Modifier.size(21.dp))
+            }
+            Spacer(Modifier.width(11.dp))
+            Column(Modifier.weight(1f)) {
+                Text(uiStr(R.string.theme), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(current.displayName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+
+    if (expanded) {
+        WinlatorThemePickerSheet(onDismiss = { expanded = false })
+    }
+}
+
+@Composable
 fun WinlatorThemePreferenceCard(modifier: Modifier = Modifier) {
-    val context = LocalContext.current
     val current = WinlatorThemeManager.currentTheme()
     var expanded by remember { mutableStateOf(false) }
 
@@ -261,9 +297,18 @@ fun WinlatorThemePreferenceCard(modifier: Modifier = Modifier) {
     }
 
     if (expanded) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { expanded = false },
+        WinlatorThemePickerSheet(onDismiss = { expanded = false })
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WinlatorThemePickerSheet(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val current = WinlatorThemeManager.currentTheme()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.background,
             tonalElevation = 0.dp
@@ -290,7 +335,6 @@ fun WinlatorThemePreferenceCard(modifier: Modifier = Modifier) {
                 )
             }
         }
-    }
 }
 
 internal data class ThemePreviewColors(

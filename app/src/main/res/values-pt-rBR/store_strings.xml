@@ -50,4 +50,22 @@
     <string name="store_get_game">Obter jogo na itch.io</string>
     <string name="store_itch_search_login">Entre com sua chave de API da itch.io para buscar jogos.</string>
     <string name="store_remove_library">Remover da biblioteca</string>
+    <string name="store_manage_integrations">Gerenciar integrações</string>
+    <string name="store_enable_and_connect">Ativar e entrar</string>
+    <string name="store_enable">Ativar %1$s</string>
+    <string name="store_disabled_banner">Integração %1$s desativada</string>
+    <string name="store_disabled_desc">Ative esta loja para navegar na biblioteca, baixar jogos e iniciá-los diretamente no Ludashi.</string>
+    <string name="store_filters">Filtros</string>
+    <string name="store_featured">Destaque</string>
+    <string name="store_big_picture_mode">Big Picture</string>
+    <string name="store_grid_mode">Grade</string>
+    <string name="store_hint_open">Abrir</string>
+    <string name="store_hint_back">Voltar</string>
+    <string name="store_hint_search">Buscar</string>
+    <string name="store_hint_switch_store">Trocar loja</string>
+    <string name="store_hint_tab">Aba</string>
+    <string name="store_hint_menu">Opções</string>
+    <string name="controller_connected_title">Controle conectado</string>
+    <string name="controller_connected_hint">D-Pad / Analógico · A Selecionar · B Voltar</string>
+    <string name="controller_disconnected_title">Controle desconectado</string>
 </resources>

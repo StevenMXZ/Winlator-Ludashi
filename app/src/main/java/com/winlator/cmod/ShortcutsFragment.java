@@ -188,6 +188,9 @@ public class ShortcutsFragment extends Fragment {
             MainActivity activity = (MainActivity) getActivity();
             activity.setDetailMode(false);
             activity.setMainToolbarVisible(true);
+            if (activity.getSupportActionBar() != null) {
+                activity.getSupportActionBar().setTitle(R.string.library);
+            }
         }
         requireActivity().invalidateOptionsMenu();
         if (libraryController != null && getView() != null) getView().postDelayed(() -> {

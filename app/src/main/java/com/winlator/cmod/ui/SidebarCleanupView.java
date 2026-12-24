@@ -146,6 +146,15 @@ public class SidebarCleanupView extends View implements SharedPreferences.OnShar
             addHudOptionRow(metrics,
                     "Battery Temp", WinlatorHUD.SHOW_BATTERY_TEMP,
                     "Charge State", WinlatorHUD.SHOW_CHARGE_STATE);
+            LinearLayout batteryLevelRow = new LinearLayout(getContext());
+            batteryLevelRow.setOrientation(LinearLayout.HORIZONTAL);
+            batteryLevelRow.setGravity(Gravity.CENTER_VERTICAL);
+            batteryLevelRow.addView(
+                    createHudMetricCheckBox("Battery %", WinlatorHUD.SHOW_BATTERY_LEVEL),
+                    weightedHudOptionParams());
+            batteryLevelRow.addView(new View(getContext()), weightedHudOptionParams());
+            metrics.addView(batteryLevelRow, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
 
             SharedPreferences hudPrefs = getContext().getSharedPreferences(
                     WinlatorHUD.PREFS, Context.MODE_PRIVATE);

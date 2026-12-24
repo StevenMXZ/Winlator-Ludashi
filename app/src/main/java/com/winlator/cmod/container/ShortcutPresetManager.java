@@ -25,7 +25,7 @@ public final class ShortcutPresetManager {
         {"graphicsDriver","graphicsDriverConfig","renderer","rendererNative","rendererDriver",
          "rendererPresentMode","rendererFilterMode","surfaceFormat","useDisplayX","trueDisplayX",
          "displayXPerformanceMode","displayXPresentAtRefreshRate","displayXPresentMode","displayXDynamicRange",
-         "displayXPrecisePresentation","nativeFpsLimit","nativeFpsLimiterEnabled","displayServer","blacklistedExtensions"},
+         "displayXPrecisePresentation","performanceBoost","nativeFpsLimit","nativeFpsLimiterEnabled","displayServer","blacklistedExtensions"},
         {"dxwrapper","dxwrapperConfig","wincomponents"},
         {"emulator","box64Version","box64Preset","fexcoreVersion","fexcorePreset","forceSsbs"},
         {"envVars","lc_all","autoMesaGlVersionOverride"},

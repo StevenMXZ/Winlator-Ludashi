@@ -92,8 +92,8 @@ fun LandscapeStatusCluster(
             .height(36.dp)
             .semantics(mergeDescendants = true) { contentDescription = description },
         shape = RoundedCornerShape(12.dp),
-        color = if (onArtwork) Color.Black.copy(alpha = 0.34f) else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, if (onArtwork) Color.White.copy(alpha = 0.16f) else hairlineColor())
+        color = if (onArtwork) Color.Black.copy(alpha = 0.54f) else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, if (onArtwork) Color.White.copy(alpha = 0.18f) else hairlineColor())
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp),

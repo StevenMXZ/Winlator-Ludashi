@@ -138,6 +138,8 @@
   <string name="ui_formats">"Formatos"</string>
   <string name="ui_frame_rate_limit">"Limite de FPS"</string>
   <string name="ui_fullscreen_stretched">"Tela cheia esticada"</string>
+  <string name="ui_aspect_fullscreen">"Tela cheia"</string>
+  <string name="ui_aspect_manual">"Manual"</string>
   <string name="ui_gpu_tests">"Testes de GPU"</string>
   <string name="ui_gpu_vulkan_features_extensions_limits_and_formats">"GPU, recursos do Vulkan, extensões, limites e formatos"</string>
   <string name="ui_graphics_drivers">"GRÁFICOS E DRIVERS"</string>
@@ -192,6 +194,7 @@
   <string name="ui_presets">"PREDEFINIÇÕES"</string>
   <string name="ui_path">"Caminho"</string>
   <string name="ui_performance_mode">"Aumentar CPU ao apresentar"</string>
+  <string name="ui_game_performance_mode">"Modo de desempenho"</string>
   <string name="ui_pick_the_look_you_prefer_you_can_change_it_later_in_settings">"Escolha o visual que preferir. Você pode alterá-lo depois nas configurações."</string>
   <string name="ui_precise_presentation">"Apresentação precisa"</string>
   <string name="ui_preparing_winlator_core_in_the_background">"Preparando o núcleo do Winlator em segundo plano"</string>

@@ -207,6 +207,7 @@ public class Shortcut {
             {"surfaceFormat", getSurfaceFormat()},
             {"trueDisplayX", flag(getTrueDisplayX())},
             {"displayXPerformanceMode", flag(getDisplayXPerformanceMode())},
+            {"performanceBoost", flag(getPerformanceBoost())},
             {"displayXPresentAtRefreshRate", flag(getDisplayXPresentAtRefreshRate())},
             {"displayXPresentMode", getDisplayXPresentMode()},
             {"displayXDynamicRange", getDisplayXDynamicRange()},
@@ -495,6 +496,14 @@ public class Shortcut {
     }
     public void setDisplayXPerformanceMode(boolean v) {
         putExtra("displayXPerformanceMode", v ? "1" : "0");
+    }
+
+    public boolean getPerformanceBoost() {
+        String v = getExtra(com.winlator.cmod.core.GamePerformanceBooster.EXTRA_ENABLED, null);
+        return v != null ? v.equals("1") : container.getPerformanceBoost();
+    }
+    public void setPerformanceBoost(boolean v) {
+        putExtra(com.winlator.cmod.core.GamePerformanceBooster.EXTRA_ENABLED, v ? "1" : "0");
     }
 
     public boolean getDisplayXPresentAtRefreshRate() {

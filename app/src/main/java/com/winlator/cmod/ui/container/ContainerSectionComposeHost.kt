@@ -253,6 +253,7 @@ private fun ContainerSectionScreen(
     var surfaceFormat by remember { mutableStateOf(settingsContainer.getSurfaceFormat()) }
     var displayXBypass by remember { mutableStateOf(settingsContainer.getTrueDisplayX()) }
     var displayXPerformance by remember { mutableStateOf(settingsContainer.getDisplayXPerformanceMode()) }
+    var performanceBoost by remember { mutableStateOf(settingsContainer.getPerformanceBoost()) }
     var displayXRefresh by remember { mutableStateOf(settingsContainer.getDisplayXPresentAtRefreshRate()) }
     var displayXMode by remember { mutableStateOf(settingsContainer.getDisplayXPresentMode()) }
     var displayXRange by remember { mutableStateOf(settingsContainer.getDisplayXDynamicRange()) }
@@ -321,6 +322,7 @@ private fun ContainerSectionScreen(
                             settingsContainer.setSurfaceFormat(surfaceFormat)
                             settingsContainer.setTrueDisplayX(displayXBypass)
                             settingsContainer.setDisplayXPerformanceMode(displayXPerformance)
+                            settingsContainer.setPerformanceBoost(performanceBoost)
                             settingsContainer.setDisplayXPresentAtRefreshRate(displayXRefresh)
                             settingsContainer.setDisplayXPresentMode(displayXMode)
                             settingsContainer.setDisplayXDynamicRange(displayXRange)
@@ -439,6 +441,12 @@ private fun ContainerSectionScreen(
                             ChoiceSetting(Icons.Outlined.Tune, uiStr(R.string.ui_surface_format),
                                 if (surfaceFormat == "bgra8") "BGRA" else "RGBA", arrayOf("RGBA", "BGRA")) {
                                 surfaceFormat = if (it == "BGRA") "bgra8" else "rgba8"
+                            }
+                            if (renderer != "DisplayX") {
+                                GroupDivider()
+                                ToggleSetting(uiStr(R.string.ui_game_performance_mode), performanceBoost) {
+                                    performanceBoost = it
+                                }
                             }
                             GroupDivider()
                             ActionSetting(

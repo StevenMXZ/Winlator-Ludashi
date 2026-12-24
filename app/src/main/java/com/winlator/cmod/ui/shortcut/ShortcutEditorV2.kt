@@ -38,8 +38,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Extension
@@ -198,6 +200,7 @@ private class ShortcutEditorStateV2(val shortcut: Shortcut) {
     var surfaceFormat by mutableStateOf(shortcut.getSurfaceFormat())
     var trueDisplayX by mutableStateOf(shortcut.getTrueDisplayX())
     var displayXPerformanceMode by mutableStateOf(shortcut.getDisplayXPerformanceMode())
+    var performanceBoost by mutableStateOf(shortcut.getPerformanceBoost())
     var displayXPresentAtRefreshRate by mutableStateOf(shortcut.getDisplayXPresentAtRefreshRate())
     var displayXDynamicRange by mutableStateOf(shortcut.getDisplayXDynamicRange())
     var displayXPresentMode by mutableStateOf(shortcut.getDisplayXPresentMode())
@@ -422,6 +425,7 @@ private class ShortcutEditorStateV2(val shortcut: Shortcut) {
         shortcut.setSurfaceFormat(surfaceFormat)
         shortcut.setTrueDisplayX(trueDisplayX)
         shortcut.setDisplayXPerformanceMode(displayXPerformanceMode)
+        shortcut.setPerformanceBoost(performanceBoost)
         shortcut.setDisplayXPresentAtRefreshRate(displayXPresentAtRefreshRate)
         shortcut.setDisplayXDynamicRange(displayXDynamicRange)
         shortcut.setDisplayXPresentMode(displayXPresentMode)
@@ -689,15 +693,9 @@ private fun ShortcutEditorContent(fragment: Fragment, shortcut: Shortcut, data: 
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
                     Column(
-                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(10.dp),
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Text(
-                            uiStr(R.string.ui_shortcut_settings),
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(8.dp)
-                        )
                         EditorCategoryStrip(categories.map { EditorCategory(it.label, uiOptionLabel(it.label), it.icon) }, category, vertical = true, onSelect = { selectCategory(it) })
                     }
                 }
@@ -1018,10 +1016,9 @@ private fun LazyListScope.ShortcutCategoryV2(
     when (category) {
         "General" -> {
             item(key = "general-0") {
-                SettingsCard { SettingText(uiStr(R.string.name), s.name) { s.name = it } }
-            }
-            item(key = "general-1") {
                 SettingsCard {
+                    SettingText(uiStr(R.string.name), s.name) { s.name = it }
+                    SettingsDivider()
                     val currentLabel = environmentLabel(s.container)
                     if (containers.size > 1) {
                         val labels = containers.associate { it.id to environmentLabel(it) }
@@ -1030,21 +1027,57 @@ private fun LazyListScope.ShortcutCategoryV2(
                         }
                     } else {
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(uiStr(R.string.ui_environment), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(currentLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                uiStr(R.string.ui_environment),
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                currentLabel,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = createContainer, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Outlined.Add, uiStr(R.string.ui_create_container), Modifier.size(20.dp))
                             }
-                            IconButton(onClick = createContainer) { Icon(Icons.Outlined.Add, uiStr(R.string.ui_create_container)) }
                         }
                     }
                     SettingsDivider()
-                    Button(onClick = enterContainer, modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-                        Icon(Icons.Outlined.PlayArrow, null)
-                        Spacer(Modifier.size(7.dp))
-                        Text(uiStr(R.string.ui_enter_container))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = enterContainer)
+                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.PlayArrow,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            uiStr(R.string.ui_enter_container),
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
             }
@@ -1144,26 +1177,13 @@ private fun LazyListScope.ShortcutCategoryV2(
         "Video" -> {
             item(key = "video-0") {
                 SettingsCard {
-                    var customScreenSelected by rememberSaveable {
-                        mutableStateOf(screenEntries.none { normalizeResolution(it).equals(s.screen, true) })
-                    }
-                    val screenChoice = if (customScreenSelected) "Custom"
-                    else screenEntries.firstOrNull { normalizeResolution(it).equals(s.screen, true) } ?: "Custom"
-                    SettingChoice(uiStr(R.string.screen_size), screenChoice, screenEntries) {
-                        if (it.equals("Custom", true)) {
-                            customScreenSelected = true
-                        } else {
-                            customScreenSelected = false
-                            s.screen = normalizeResolution(it)
-                            s.extra("screenSize", s.screen)
-                        }
-                    }
-                    if (screenChoice == "Custom") {
-                        SettingsDivider()
-                        SettingText(uiStr(R.string.ui_custom_resolution), s.screen) { value ->
-                            s.screen = value
-                            if (Regex("\\d{2,5}x\\d{2,5}").matches(value.trim())) s.extra("screenSize", normalizeResolution(value))
-                        }
+                    com.winlator.cmod.ui.settings.ResolutionSettingRow(
+                        label = uiStr(R.string.screen_size),
+                        currentResolution = s.screen,
+                        screenEntries = screenEntries
+                    ) { chosen ->
+                        s.screen = normalizeResolution(chosen)
+                        s.extra("screenSize", s.screen)
                     }
                     SettingsDivider()
                     SettingChoice(uiStr(R.string.ui_display_server), s.displayServer,
@@ -1219,6 +1239,13 @@ private fun LazyListScope.ShortcutCategoryV2(
                                 s.extra(com.winlator.cmod.core.VulkanPacer.EXTRA_ENABLED, if (s.fpsLimit > 0 && it) "1" else "0")
                             }
                         )
+                    }
+                    if (s.renderer != "DisplayX") {
+                        SettingsDivider()
+                        SettingToggle(uiStr(R.string.ui_game_performance_mode), s.performanceBoost) {
+                            s.performanceBoost = it
+                            s.saveRenderer()
+                        }
                     }
                     if (s.renderer == "DisplayX") {
                         SettingsDivider()

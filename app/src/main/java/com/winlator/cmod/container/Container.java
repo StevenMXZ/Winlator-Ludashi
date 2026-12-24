@@ -187,6 +187,13 @@ public class Container {
         putExtra("displayXPerformanceMode", v ? "1" : "0");
     }
 
+    public boolean getPerformanceBoost() {
+        return "1".equals(getExtra(com.winlator.cmod.core.GamePerformanceBooster.EXTRA_ENABLED, "1"));
+    }
+    public void setPerformanceBoost(boolean v) {
+        putExtra(com.winlator.cmod.core.GamePerformanceBooster.EXTRA_ENABLED, v ? "1" : "0");
+    }
+
     public boolean getDisplayXPresentAtRefreshRate() {
         String value = getExtra("displayXPresentAtRefreshRate", null);
         if (value == null) value = legacyDisplayXValue(getExtra("displayxConfig", null), "presentRR");

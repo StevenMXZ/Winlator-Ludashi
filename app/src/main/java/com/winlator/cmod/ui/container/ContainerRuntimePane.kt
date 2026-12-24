@@ -86,6 +86,7 @@ internal fun ContainerRuntimePane(
     var surfaceFormat by remember { mutableStateOf(container.getSurfaceFormat()) }
     var displayXBypass by remember { mutableStateOf(container.getTrueDisplayX()) }
     var displayXPerformance by remember { mutableStateOf(container.getDisplayXPerformanceMode()) }
+    var performanceBoost by remember { mutableStateOf(container.getPerformanceBoost()) }
     var displayXRefresh by remember { mutableStateOf(container.getDisplayXPresentAtRefreshRate()) }
     var displayXMode by remember { mutableStateOf(container.getDisplayXPresentMode()) }
     var displayXRange by remember { mutableStateOf(container.getDisplayXDynamicRange()) }
@@ -192,6 +193,14 @@ internal fun ContainerRuntimePane(
                 SettingChoice(uiStr(R.string.ui_surface_format), if (surfaceFormat == "bgra8") "BGRA" else "RGBA", listOf("RGBA", "BGRA")) {
                     surfaceFormat = if (it == "BGRA") "bgra8" else "rgba8"
                     container.setSurfaceFormat(surfaceFormat); container.saveData()
+                }
+                if (renderer != "DisplayX") {
+                    SettingsDivider()
+                    SettingToggle(uiStr(R.string.ui_game_performance_mode), performanceBoost) {
+                        performanceBoost = it
+                        container.setPerformanceBoost(it)
+                        container.saveData()
+                    }
                 }
                 if (renderer == "DisplayX") {
                     SettingsDivider()

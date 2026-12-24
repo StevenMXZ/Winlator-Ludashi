@@ -427,6 +427,7 @@ void NativeScreen::StartupDrawableUpdated(NativeDrawable* drawable) {
     visit(visit, server.Windows().GetRootWindow());
 }
 void NativeScreen::HudFrame(u32 id) {
+    presentedFrames.fetch_add(1, std::memory_order_relaxed);
     StartupWindowUpdated(id);
     if (!hudEnabled) return;
     auto* resource = server.GetResource(id);

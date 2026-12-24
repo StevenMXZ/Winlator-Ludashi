@@ -456,45 +456,72 @@ private fun LibraryLandscapeHeader(
     onAddGames: () -> Unit,
     onCycleLayout: () -> Unit
 ) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            uiStr(R.string.library),
-            color = if (onArtwork) Color.White else MaterialTheme.colorScheme.onBackground,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Medium
-        )
-        Spacer(Modifier.weight(1f))
+    Box(Modifier.fillMaxWidth().height(48.dp)) {
+        Row(
+            modifier = Modifier.align(Alignment.CenterStart),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                uiStr(R.string.library),
+                color = if (onArtwork) Color.White else MaterialTheme.colorScheme.onBackground,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Medium
+            )
+            Spacer(Modifier.width(6.dp))
+            LibraryTopIcon(
+                when (layoutMode) {
+                    0 -> Icons.Outlined.ViewList
+                    1 -> Icons.Outlined.GridView
+                    else -> Icons.Outlined.Photo
+                },
+                uiStr(if (layoutMode == 2) R.string.ui_list_view else R.string.ui_grid_view),
+                onCycleLayout,
+                onArtwork
+            )
+            LibraryTopIcon(Icons.Outlined.Add, uiStr(R.string.ui_add_games), onAddGames, onArtwork)
+        }
+        Surface(
+            modifier = Modifier.align(Alignment.Center),
+            shape = RoundedCornerShape(14.dp),
+            color = if (onArtwork) Color.Black.copy(alpha = 0.48f) else MaterialTheme.colorScheme.surface,
+            border = BorderStroke(
+                1.dp,
+                if (onArtwork) Color.White.copy(alpha = 0.16f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+            )
+        ) {
+            Box(Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) {
+                MainNavigationGroup(activity, R.id.main_menu_shortcuts, onArtwork)
+            }
+        }
         com.winlator.cmod.ui.LandscapeStatusCluster(
-            modifier = Modifier.padding(end = 8.dp),
+            modifier = Modifier.align(Alignment.CenterEnd),
             onArtwork = onArtwork
         )
-        LibraryTopIcon(
-            when (layoutMode) {
-                0 -> Icons.Outlined.ViewList
-                1 -> Icons.Outlined.GridView
-                else -> Icons.Outlined.Photo
-            },
-            uiStr(if (layoutMode == 2) R.string.ui_list_view else R.string.ui_grid_view),
-            onCycleLayout
-        )
-        LibraryTopIcon(Icons.Outlined.Add, uiStr(R.string.ui_add_games), onAddGames)
-        MainNavigationGroup(activity, R.id.main_menu_shortcuts, onArtwork)
     }
 }
 
 @Composable
-private fun LibraryTopIcon(icon: ImageVector, label: String, click: () -> Unit) {
+private fun LibraryTopIcon(icon: ImageVector, label: String, click: () -> Unit, onArtwork: Boolean = true) {
     val whiteTheme = MaterialTheme.colorScheme.background.luminance() > .65f
-    val background = if (whiteTheme) Color.Black.copy(.78f)
-    else Color.Transparent
-    val content = if (whiteTheme) Color.White else Color.White.copy(.68f)
+    val background = when {
+        onArtwork -> Color.Black.copy(alpha = 0.42f)
+        whiteTheme -> Color.Black.copy(.78f)
+        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    }
+    val content = when {
+        onArtwork -> Color.White.copy(alpha = 0.9f)
+        whiteTheme -> Color.White
+        else -> MaterialTheme.colorScheme.onSurface
+    }
     Surface(
         onClick = click,
-        modifier = Modifier.padding(horizontal = 3.dp),
-        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.padding(horizontal = 2.dp),
+        shape = RoundedCornerShape(11.dp),
         color = background,
-        contentColor = content
-    ) { Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { Icon(icon, label, modifier = Modifier.size(23.dp)) } }
+        contentColor = content,
+        border = if (onArtwork) BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)) else null
+    ) { Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) { Icon(icon, label, modifier = Modifier.size(20.dp)) } }
 }
 
 @Composable

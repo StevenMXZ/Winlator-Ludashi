@@ -44,7 +44,23 @@ import androidx.compose.foundation.verticalScroll
     com.winlator.cmod.ui.UiStrings.install(androidx.compose.ui.platform.LocalContext.current)
     val theme = WinlatorThemeManager.currentTheme()
     val colors = rememberThemeColors(theme, LocalContext.current, LocalConfiguration.current.uiMode)
-    MaterialTheme(colorScheme = colors, typography = WinlatorTypography, shapes = activeThemeShapes(theme), content = content)
+    val view = androidx.compose.ui.platform.LocalView.current
+    val context = LocalContext.current
+    DisposableEffect(view) {
+        val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+        val activity = (context as? android.app.Activity) ?: com.winlator.cmod.ui.toast.ForegroundActivityTracker.current
+        if (window != null && activity != null) {
+            com.winlator.cmod.ui.input.UiControllerWindowHook.attachWindow(activity, window)
+        }
+        onDispose { }
+    }
+    MaterialTheme(colorScheme = colors, typography = WinlatorTypography, shapes = activeThemeShapes(theme)) {
+        CompositionLocalProvider(
+            androidx.compose.foundation.LocalIndication provides com.winlator.cmod.ui.input.SteamFocusIndication
+        ) {
+            content()
+        }
+    }
 }
 object WinZShapes {
     val ExtraSmall = androidx.compose.foundation.shape.RoundedCornerShape(4.dp)
@@ -61,6 +77,16 @@ val DialogScrimColor = Color.Black.copy(alpha = 0.5f)
 @Composable fun ThemedDialogSurface(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     var entered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { entered = true }
+    val view = androidx.compose.ui.platform.LocalView.current
+    val context = LocalContext.current
+    DisposableEffect(view) {
+        val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+        val activity = (context as? android.app.Activity) ?: com.winlator.cmod.ui.toast.ForegroundActivityTracker.current
+        if (window != null && activity != null) {
+            com.winlator.cmod.ui.input.UiControllerWindowHook.attachWindow(activity, window)
+        }
+        onDispose { }
+    }
     val alpha by animateFloatAsState(if (entered) 1f else 0f, WinZMotion.enter(160), label = "dialogAlpha")
     val scale by animateFloatAsState(if (entered) 1f else .96f, WinZMotion.enter(160), label = "dialogScale")
     val opacity = if (WinlatorThemeManager.currentTheme() == WinlatorThemeType.CUSTOM)

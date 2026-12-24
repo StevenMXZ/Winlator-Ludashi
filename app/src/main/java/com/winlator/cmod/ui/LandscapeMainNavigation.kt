@@ -58,6 +58,7 @@ import androidx.core.view.GravityCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.winlator.cmod.ui.input.gamepadFocusRing
 import androidx.drawerlayout.widget.DrawerLayout
 import com.winlator.cmod.MainActivity
 import com.winlator.cmod.R
@@ -150,25 +151,34 @@ fun LandscapeMainNavigation(
     onAction: (() -> Unit)? = null
 ) {
     KeepLandscapeChromeHidden(activity)
-    Row(
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .height(54.dp)
-            .padding(start = 20.dp, end = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(start = 20.dp, end = 16.dp)
     ) {
-        Text(
-            title,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onBackground
-        )
-        Spacer(Modifier.weight(1f))
-        LandscapeStatusCluster(modifier = Modifier.padding(end = 10.dp), onArtwork = false)
-        if (actionIcon != null && onAction != null) {
-            Destination(actionIcon, actionDescription, false, onAction)
+        Row(
+            modifier = Modifier.align(Alignment.CenterStart),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            if (actionIcon != null && onAction != null) {
+                Destination(actionIcon, actionDescription, false, onAction)
+            }
         }
-        MainNavigationGroup(activity, selected)
+        Box(modifier = Modifier.align(Alignment.Center)) {
+            MainNavigationGroup(activity, selected)
+        }
+        LandscapeStatusCluster(
+            modifier = Modifier.align(Alignment.CenterEnd),
+            onArtwork = false
+        )
     }
 }
 
@@ -190,7 +200,7 @@ private fun Destination(
 
     Surface(
         onClick = onClick,
-        modifier = Modifier.padding(horizontal = 3.dp),
+        modifier = Modifier.padding(horizontal = 3.dp).gamepadFocusRing(12.dp),
         shape = RoundedCornerShape(12.dp),
         color = background,
         contentColor = iconColor
@@ -229,7 +239,7 @@ internal fun MainNavigationGroup(activity: MainActivity?, selected: Int, onArtwo
                 val pressed by interaction.collectIsPressedAsState()
                 val scale by animateFloatAsState(if (pressed) .94f else 1f, tween(100), label = "navPress")
                 Box(Modifier.size(42.dp).semantics { this.selected = selected == id }
-                    .clip(RoundedCornerShape(12.dp)).clickable(interactionSource = interaction,
+                    .clip(RoundedCornerShape(12.dp)).gamepadFocusRing(12.dp).clickable(interactionSource = interaction,
                         indication = null, role = Role.Tab, onClick = { activity?.navigateToMainDestination(id) }),
                     contentAlignment = Alignment.Center) {
                     Icon(icons[i], labels[i], Modifier.size(23.dp).graphicsLayer { scaleX = scale; scaleY = scale },

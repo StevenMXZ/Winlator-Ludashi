@@ -306,11 +306,15 @@ fun WinlatorTheme(content: @Composable () -> Unit) {
     HideSystemBars(colors)
     ApplyLegacyChrome(colors)
     MaterialTheme(colorScheme = colors, typography = WinlatorTypography, shapes = activeThemeShapes(theme)) {
-        Surface(
-            color = MaterialTheme.colorScheme.background,
-            contentColor = MaterialTheme.colorScheme.onBackground
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.foundation.LocalIndication provides com.winlator.cmod.ui.input.SteamFocusIndication
         ) {
-            key(LocalConfiguration.current.locales.toLanguageTags()) { content() }
+            Surface(
+                color = MaterialTheme.colorScheme.background,
+                contentColor = MaterialTheme.colorScheme.onBackground
+            ) {
+                key(LocalConfiguration.current.locales.toLanguageTags()) { content() }
+            }
         }
     }
 }

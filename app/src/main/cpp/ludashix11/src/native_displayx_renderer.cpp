@@ -130,6 +130,7 @@ class DisplayXNativeRenderer final : public NativeRenderer {
     ANativeWindow *window{};
     ASurfaceControl *root{};
     APerformanceHintSession *hint{};
+    std::chrono::steady_clock::time_point hintPrev{};
     std::unordered_map<u64, Layer> layers;
     sp<Queue> queue = std::make_shared<Queue>();
     bool fullscreen{}, cursorVisible{true};
@@ -375,7 +376,7 @@ class DisplayXNativeRenderer final : public NativeRenderer {
                 api->closeHint) {
                 const int32_t tid = syscall(SYS_gettid);
                 if (auto *manager = api->hintManager())
-                    hint = api->createHint(manager, &tid, 1, int64_t(1'000'000'000. / refresh));
+                    hint = api->createHint(manager, &tid, 1, int64_t(1'000'000'000. / (refresh * 100.)));
             }
             root = api->root(window, "X++ DisplayX");
             if (!root)
@@ -390,7 +391,6 @@ class DisplayXNativeRenderer final : public NativeRenderer {
         if (!root)
             return false;
         using Clock = std::chrono::steady_clock;
-        const auto workStart = hint ? Clock::now() : Clock::time_point{};
         if (latch)
             latch(frame);
         const int outerW = ANativeWindow_getWidth(window), outerH = ANativeWindow_getHeight(window);
@@ -487,7 +487,7 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             const auto now = std::chrono::steady_clock::now();
             target = std::max(target, now);
             if (config.precisePresentation && target == now) {
-                const int64_t period = int64_t(1'000'000'000. / refresh);
+                const int64_t period = int64_t(1'000'000'000. / (refresh * 100.));
                 const auto ns =
                     std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
                 target = std::chrono::steady_clock::time_point(
@@ -496,7 +496,7 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             const auto ns =
                 std::chrono::duration_cast<std::chrono::nanoseconds>(target.time_since_epoch()).count();
             api->presentTime(transaction, ns);
-            target += std::chrono::nanoseconds(int64_t(1'000'000'000. / refresh));
+            target += std::chrono::nanoseconds(int64_t(1'000'000'000. / (refresh * 100.)));
         }
         auto callback = std::make_unique<Callback>(Callback{queue, submission});
         api->complete(transaction, callback.get(), OnComplete);
@@ -509,10 +509,13 @@ class DisplayXNativeRenderer final : public NativeRenderer {
         reusableTransaction = transaction;
         guard.value = nullptr;
         published = true;
-        if (hint)
-            api->hintWork(hint, std::max<int64_t>(1, std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                                         std::chrono::steady_clock::now() - workStart)
-                                                         .count()));
+        if (hint) {
+            // Interval between frames vs. a tiny target (same as upstream DisplayX) keeps the governor boosting.
+            const auto now = std::chrono::steady_clock::now();
+            if (hintPrev.time_since_epoch().count())
+                api->hintWork(hint, std::max<int64_t>(1, std::chrono::duration_cast<std::chrono::nanoseconds>(now - hintPrev).count()));
+            hintPrev = now;
+        }
         return true;
     }
     bool ReadyToDraw() const override {
@@ -547,7 +550,7 @@ class DisplayXNativeRenderer final : public NativeRenderer {
         cursorVisible = visible;
         refresh = std::isfinite(hz) ? std::clamp(hz, 24.f, 1000.f) : 60.f;
         if (hint && api->hintTarget)
-            api->hintTarget(hint, int64_t(1'000'000'000. / refresh));
+            api->hintTarget(hint, int64_t(1'000'000'000. / (refresh * 100.)));
         if (zoom != value)
             pan.Reset();
         zoom = value;

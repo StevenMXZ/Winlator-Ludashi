@@ -226,6 +226,9 @@ public class XServerDisplayActivity extends AppCompatActivity {
     private String lc_all = "";
     private String vkbasaltConfig = "";
     private File vulkanPacerStateFile = null;
+    private com.winlator.cmod.core.GamePerformanceBooster performanceBooster = null;
+    private final java.util.concurrent.atomic.AtomicLong javaFrameCounter = new java.util.concurrent.atomic.AtomicLong(0L);
+    private volatile int activeGameWindowPid = -1;
     PreloaderDialog preloaderDialog = null;
     private Runnable configChangedCallback = null;
     private android.os.LocaleList sidebarLocales;
@@ -893,6 +896,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
             }
             if (xServerView != null) xServerView.onResume();
         }
+        if (performanceBooster != null) performanceBooster.resume();
         startTime = System.currentTimeMillis();
         handler.removeCallbacks(savePlaytimeRunnable);
         handler.postDelayed(savePlaytimeRunnable, SAVE_INTERVAL_MS);
@@ -901,6 +905,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
     @Override
     public void onPause() {
         if (taskManagerSidebar != null) taskManagerSidebar.stop();
+        if (performanceBooster != null) performanceBooster.pause();
         super.onPause();
 
         if (!isInPictureInPictureMode()) {
@@ -1095,6 +1100,10 @@ public class XServerDisplayActivity extends AppCompatActivity {
         if (vulkanPacerStateFile != null) {
             vulkanPacerStateFile.delete();
             vulkanPacerStateFile = null;
+        }
+        if (performanceBooster != null) {
+            performanceBooster.stop();
+            performanceBooster = null;
         }
         runtimeStatusProbeStopped = true;
         if (runtimeStatusProbeThread != null) runtimeStatusProbeThread.interrupt();
@@ -1415,6 +1424,58 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
         if (wineRequestHandler != null)
             wineRequestHandler.start();
+
+        boolean userPerfBoost = shortcut != null
+                ? shortcut.getPerformanceBoost()
+                : (container == null || container.getPerformanceBoost());
+        boolean enablePerfBoost = !isDisplayXEnabled() && userPerfBoost;
+        final int dxvkFpsLimit;
+        {
+            int parsed = 0;
+            try {
+                String raw = envVars.get("DXVK_FRAME_RATE");
+                if (raw != null && !raw.trim().isEmpty()) {
+                    parsed = Math.max(0, Math.min(1000, Integer.parseInt(raw.trim())));
+                }
+            } catch (NumberFormatException ignored) {}
+            dxvkFpsLimit = parsed;
+        }
+        if (enablePerfBoost) {
+            if (performanceBooster != null) performanceBooster.stop();
+            Log.i("GamePerfBooster", "Enabling Performance mode (x11=" + (isNativeX11Enabled() ? "X++" : "Java")
+                    + ", refresh=" + Math.round(refreshRate) + "Hz, dxvkCap=" + dxvkFpsLimit + ")");
+            performanceBooster = new com.winlator.cmod.core.GamePerformanceBooster(
+                    this,
+                    new com.winlator.cmod.core.GamePerformanceBooster.TelemetrySource() {
+                        @Override
+                        public long getFrameCount() {
+                            if (xServerView instanceof com.winlator.cmod.widget.NativeX11View) {
+                                return ((com.winlator.cmod.widget.NativeX11View) xServerView).getHudFrameCount();
+                            }
+                            return javaFrameCounter.get();
+                        }
+
+                        @Override
+                        public float getRefreshRateHz() {
+                            return refreshRate;
+                        }
+
+                        @Override
+                        public int getFpsLimit() {
+                            int limit = com.winlator.cmod.widget.FpsLimitSettings.read(container, shortcut);
+                            return limit > 0 ? limit : dxvkFpsLimit;
+                        }
+
+                        @Override
+                        public int getActiveWindowPid() {
+                            return activeGameWindowPid;
+                        }
+                    });
+            performanceBooster.start();
+        } else {
+            Log.i("GamePerfBooster", "Not starting global Performance mode ("
+                    + (isDisplayXEnabled() ? "DisplayX active - using DisplayX perf mode" : "disabled in settings") + ")");
+        }
 
         dxwrapperConfig = null;
 
@@ -4141,6 +4202,9 @@ public class XServerDisplayActivity extends AppCompatActivity {
         }
         lastHudFrameNs = now;
         if (present) lastHudPresentNs = now;
+        javaFrameCounter.incrementAndGet();
+        int anchorPid = anchor.getProcessId();
+        if (anchorPid > 0) activeGameWindowPid = anchorPid;
         if (classicHud != null) classicHud.update();
         if (modernHud != null && modernHud.isUserEnabled()) modernHud.onFrame();
     }
@@ -4171,6 +4235,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
     }
 
     public void assignNativeTaskAffinity(int processId, String className, boolean wow64) {
+        if (processId > 0) activeGameWindowPid = processId;
         if (taskAffinityMask == 0 || taskAffinityMaskWoW64 == 0)
             return;
         int processAffinity = wow64 ? taskAffinityMaskWoW64 : taskAffinityMask;

@@ -376,6 +376,10 @@ extern "C" JNIEXPORT void JNICALL JNI_NAME(nativeHudEnabled)(JNIEnv*, jclass, jl
     auto lock = server->Lock();
     server->GetScreen().SetHudEnabled(enabled);
 }
+extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativePresentedFrames)(JNIEnv*, jclass, jlong handle) {
+    auto server = session(handle); if (!server) return -1;
+    return static_cast<jlong>(server->GetScreen().PresentedFrames());
+}
 extern "C" JNIEXPORT jobjectArray JNICALL JNI_NAME(nativeHudSnapshot)(JNIEnv* env, jclass, jlong handle) {
     auto server = session(handle); if (!server) return nullptr;
     std::string values[4];

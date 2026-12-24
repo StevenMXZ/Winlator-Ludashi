@@ -222,6 +222,7 @@ private class ContainerEditorStateV2(
     var surfaceFormat by mutableStateOf(editing?.getSurfaceFormat() ?: if (renderer == "DisplayX") "rgba8" else "bgra8")
     var trueDisplayX by mutableStateOf(editing?.getTrueDisplayX() ?: false)
     var displayXPerformanceMode by mutableStateOf(editing?.getDisplayXPerformanceMode() ?: true)
+    var performanceBoost by mutableStateOf(editing?.getPerformanceBoost() ?: true)
     var displayXPresentAtRefreshRate by mutableStateOf(editing?.getDisplayXPresentAtRefreshRate() ?: false)
     var displayXDynamicRange by mutableStateOf(editing?.getDisplayXDynamicRange() ?: "sdr")
     var displayXPresentMode by mutableStateOf(editing?.getDisplayXPresentMode() ?: "auto")
@@ -364,7 +365,7 @@ private class ContainerEditorStateV2(
         name, screen, audio, audioOptions.toSortedMap(), builtinDecoder, softwareDecoding, hudMode, locale, soundFont,
         fullscreen, desktopTheme, cursorInside, cursorOutline, desktopColor, desktopBackground, wallpaperStamp, mouseWarp, windowsVersion, drives,
         displayServer, renderer, rendererPresentMode, rendererDriver, filterMode, surfaceFormat, trueDisplayX,
-        displayXPerformanceMode, displayXPresentAtRefreshRate, displayXPresentMode, displayXDynamicRange,
+        displayXPerformanceMode, performanceBoost, displayXPresentAtRefreshRate, displayXPresentMode, displayXDynamicRange,
         displayXPrecisePresentation, fpsLimit, framePacing, frameGenEngine, frameGenEnabled, frameGenMultiplier,
         frameGenTargetRate, frameGenFlowScale, graphicsDriver, freedrenoVersion, gladioVersion, graphicsConfig,
         wrapper, wrapperConfig, emulator, fexVersion, boxVersion, fexPreset, boxPreset, exclusive, xinput, dinput,
@@ -577,6 +578,7 @@ private fun ContainerEditorContent(data: ContainerEditorLoad, onBack: () -> Unit
         container.setSurfaceFormat(state.surfaceFormat)
         container.setTrueDisplayX(state.trueDisplayX)
         container.setDisplayXPerformanceMode(state.displayXPerformanceMode)
+        container.setPerformanceBoost(state.performanceBoost)
         container.setDisplayXPresentAtRefreshRate(state.displayXPresentAtRefreshRate)
         container.setDisplayXDynamicRange(state.displayXDynamicRange)
         container.setDisplayXPresentMode(state.displayXPresentMode)
@@ -717,6 +719,7 @@ private fun ContainerEditorContent(data: ContainerEditorLoad, onBack: () -> Unit
                     .put("surfaceFormat", state.surfaceFormat)
                     .put("trueDisplayX", if (state.trueDisplayX) "1" else "0")
                     .put("displayXPerformanceMode", if (state.displayXPerformanceMode) "1" else "0")
+                    .put(com.winlator.cmod.core.GamePerformanceBooster.EXTRA_ENABLED, if (state.performanceBoost) "1" else "0")
                     .put("displayXPresentAtRefreshRate", if (state.displayXPresentAtRefreshRate) "1" else "0")
                     .put("displayXDynamicRange", state.displayXDynamicRange)
                     .put("displayXPresentMode", state.displayXPresentMode)
@@ -1000,22 +1003,12 @@ private fun LazyListScope.ContainerCategoryV2(
         "Video" -> {
             item(key = "video-0") {
                 SettingsCard {
-                    var customScreenSelected by rememberSaveable {
-                        mutableStateOf(screenEntries.none { normalizeResolution(it).equals(s.screen, true) })
-                    }
-                    val shownScreen = if (customScreenSelected) "Custom"
-                    else screenEntries.firstOrNull { normalizeResolution(it).equals(s.screen, true) } ?: "Custom"
-                    SettingChoice(uiStr(R.string.screen_size), shownScreen, screenEntries) {
-                        if (it.equals("Custom", true)) {
-                            customScreenSelected = true
-                        } else {
-                            customScreenSelected = false
-                            s.screen = normalizeResolution(it)
-                        }
-                    }
-                    if (shownScreen == "Custom") {
-                        SettingsDivider()
-                        SettingText(uiStr(R.string.ui_custom_resolution), s.screen) { s.screen = it }
+                    com.winlator.cmod.ui.settings.ResolutionSettingRow(
+                        label = uiStr(R.string.screen_size),
+                        currentResolution = s.screen,
+                        screenEntries = screenEntries
+                    ) { chosen ->
+                        s.screen = normalizeResolution(chosen)
                     }
                     SettingsDivider()
                     SettingChoice(uiStr(R.string.ui_display_server), s.displayServer,
@@ -1053,6 +1046,12 @@ private fun LazyListScope.ContainerCategoryV2(
                             framePacing = s.framePacing,
                             onFramePacing = { s.framePacing = it }
                         )
+                    }
+                    if (s.renderer != "DisplayX") {
+                        SettingsDivider()
+                        SettingToggle(uiStr(R.string.ui_game_performance_mode), s.performanceBoost) {
+                            s.performanceBoost = it
+                        }
                     }
                     if (s.renderer == "DisplayX") {
                         SettingsDivider()

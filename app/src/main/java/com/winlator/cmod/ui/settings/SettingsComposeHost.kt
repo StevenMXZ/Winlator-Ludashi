@@ -36,12 +36,14 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Storage
@@ -313,16 +315,18 @@ private fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             item("appearance-title") { SectionTitle(uiStr(R.string.ui_appearance)) }
-            item("theme") { WinlatorThemePreferenceCard() }
-            item("language") {
+            item("appearance-group") {
                 GroupCard {
+                    com.winlator.cmod.ui.theme.WinlatorThemePreferenceRow()
+                    GroupDivider()
                     AppLanguagePreference()
                     GroupDivider()
                     ScreenOrientationPreference(activity)
                     GroupDivider()
                     ToggleRow(
                         title = uiStr(R.string.ui_immersive_menus),
-                        checked = com.winlator.cmod.ui.theme.MenuImmersivePrefs.rememberEnabled()
+                        checked = com.winlator.cmod.ui.theme.MenuImmersivePrefs.rememberEnabled(),
+                        icon = Icons.Outlined.Fullscreen
                     ) { enabled ->
                         com.winlator.cmod.ui.theme.MenuImmersivePrefs.setEnabled(context, enabled)
                         callbacks.onBooleanChanged(com.winlator.cmod.ui.theme.MenuImmersivePrefs.PREF_KEY, enabled)
@@ -538,14 +542,19 @@ private fun ToggleRow(
     title: String,
     checked: Boolean,
     subtitle: String? = null,
+    icon: ImageVector? = null,
     onChecked: (Boolean) -> Unit
 ) {
     Row(
-        Modifier.fillMaxWidth().padding(start = 15.dp, end = 11.dp, top = 8.dp, bottom = 8.dp),
+        Modifier.fillMaxWidth().padding(start = if (icon != null) 14.dp else 15.dp, end = 11.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (icon != null) {
+            SmallIcon(icon)
+            Spacer(Modifier.width(11.dp))
+        }
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = if (icon != null) FontWeight.Medium else FontWeight.Normal)
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     subtitle,
@@ -591,24 +600,27 @@ private fun PresetChoiceRow(
 
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Surface(
-                onClick = { expanded = !expanded },
-                modifier = Modifier.weight(1f),
-                color = androidx.compose.ui.graphics.Color.Transparent
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { expanded = !expanded }
+                    .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 14.dp, top = 11.dp, bottom = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    SmallIcon(icon)
-                    Spacer(Modifier.width(11.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(title, fontWeight = FontWeight.Medium)
-                        Text(selected?.name.orEmpty(), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Icon(Icons.Outlined.KeyboardArrowDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                SmallIcon(icon)
+                Spacer(Modifier.width(11.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(selected?.name.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                Icon(Icons.Outlined.KeyboardArrowDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            Box(
+                Modifier
+                    .width(1.dp)
+                    .heightIn(min = 24.dp)
+                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f))
+            )
             Box {
                 IconButton(onClick = { actionsOpen = true }) {
                     Icon(Icons.Outlined.MoreVert, uiStr(R.string.ui_preset_actions))
@@ -851,13 +863,16 @@ private fun ScreenOrientationPreference(activity: MainActivity?) {
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { expanded = true }
-                .padding(horizontal = 15.dp, vertical = 13.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            SmallIcon(Icons.Outlined.ScreenRotation)
+            Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     uiStr(R.string.orientation),
                     style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(

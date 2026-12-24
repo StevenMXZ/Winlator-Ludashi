@@ -796,10 +796,8 @@ internal fun CpuSelectorRow(
     selected: List<Boolean>,
     onToggle: (Int, Boolean) -> Unit
 ) {
-    val primary = MaterialTheme.colorScheme.primary
-    val primaryChroma = maxOf(primary.red, primary.green, primary.blue) - minOf(primary.red, primary.green, primary.blue)
     val isLightBg = MaterialTheme.colorScheme.background.luminance() > 0.5f
-    val activeAccent = if (primaryChroma > 0.08f) primary else if (isLightBg) Color(0xFF059669) else Color(0xFF34D399)
+    val activeAccent = MaterialTheme.colorScheme.primary
     val activeCount = selected.count { it }
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp)) {
         Row(

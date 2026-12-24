@@ -21,16 +21,21 @@ object ForegroundActivityTracker {
     fun install(app: Application) {
         if (installed) return
         installed = true
+        com.winlator.cmod.ui.input.ControllerConnectionMonitor.install(app)
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {
                 currentRef = WeakReference(activity)
+                com.winlator.cmod.ui.input.UiControllerWindowHook.attach(activity)
             }
 
             override fun onActivityPaused(activity: Activity) {
                 if (currentRef?.get() === activity) currentRef = null
+                com.winlator.cmod.ui.input.UiControllerWindowHook.onPaused(activity)
             }
 
-            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                com.winlator.cmod.ui.input.UiControllerWindowHook.attach(activity)
+            }
             override fun onActivityStarted(activity: Activity) {}
             override fun onActivityStopped(activity: Activity) {}
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}

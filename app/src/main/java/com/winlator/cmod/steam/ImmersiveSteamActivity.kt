@@ -11,6 +11,8 @@ open class ImmersiveSteamActivity : AppCompatActivity() {
     private val restoreBars = Runnable { applySteamFullscreen() }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.winlator.cmod.ui.toast.ForegroundActivityTracker.install(application)
+        com.winlator.cmod.ui.input.UiControllerWindowHook.attach(this)
         supportActionBar?.hide()
         applySteamFullscreen()
     }
@@ -46,8 +48,13 @@ private fun applyDialogImmersive(window: android.view.Window) {
 @androidx.compose.runtime.Composable
 internal fun SteamDialogFullscreen() {
     val view = androidx.compose.ui.platform.LocalView.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     androidx.compose.runtime.DisposableEffect(view) {
         val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+        val activity = (context as? android.app.Activity) ?: com.winlator.cmod.ui.toast.ForegroundActivityTracker.current
+        if (window != null && activity != null) {
+            com.winlator.cmod.ui.input.UiControllerWindowHook.attachWindow(activity, window)
+        }
         val restore = Runnable { window?.let(::applyDialogImmersive) }
         view.post(restore)
         onDispose { view.removeCallbacks(restore) }

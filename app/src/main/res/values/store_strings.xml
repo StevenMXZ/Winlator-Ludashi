@@ -50,4 +50,22 @@
     <string name="store_get_game">Get game on itch.io</string>
     <string name="store_itch_search_login">Sign in with your itch.io API key to search games.</string>
     <string name="store_remove_library">Remove from library</string>
+    <string name="store_manage_integrations">Manage integrations</string>
+    <string name="store_enable_and_connect">Enable &amp; sign in</string>
+    <string name="store_enable">Enable %1$s</string>
+    <string name="store_disabled_banner">%1$s integration is disabled</string>
+    <string name="store_disabled_desc">Enable this store to browse your library, download games and launch them directly in Ludashi.</string>
+    <string name="store_filters">Filters</string>
+    <string name="store_featured">Featured</string>
+    <string name="store_big_picture_mode">Big Picture</string>
+    <string name="store_grid_mode">Grid</string>
+    <string name="store_hint_open">Open</string>
+    <string name="store_hint_back">Back</string>
+    <string name="store_hint_search">Search</string>
+    <string name="store_hint_switch_store">Switch store</string>
+    <string name="store_hint_tab">Tab</string>
+    <string name="store_hint_menu">Menu</string>
+    <string name="controller_connected_title">Controller connected</string>
+    <string name="controller_connected_hint">D-Pad / Stick · A Select · B Back</string>
+    <string name="controller_disconnected_title">Controller disconnected</string>
 </resources>

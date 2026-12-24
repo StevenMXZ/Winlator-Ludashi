@@ -215,6 +215,7 @@ public:
     void StartupDrawableUpdated(NativeDrawable* drawable);
     u32 HudWindow() const { return hudWindow; }
     u64 HudFrames() const { return hudFrames; }
+    u64 PresentedFrames() const { return presentedFrames.load(std::memory_order_relaxed); }
     bool HasStartupContent() const { return startupContent.load(std::memory_order_relaxed); }
 private:
     std::array<int32_t, 2> cursorColors{-1, -1};
@@ -224,6 +225,7 @@ public:
 private:
     void MutateDrawable(NativeDrawable*, const void*, void (*)(const void*));
     std::atomic<int64_t> displayXFrameTimeline{-1};
+    std::atomic<u64> presentedFrames{0};
     bool hudEnabled{};
     u32 hudWindow{};
     u64 hudFrames{};

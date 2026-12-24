@@ -67,10 +67,14 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.focus.onFocusChanged
 import com.winlator.cmod.MainActivity
 import com.winlator.cmod.R
 import com.winlator.cmod.stores.LudashiStore
 import com.winlator.cmod.ui.KeepLandscapeChromeHidden
+import com.winlator.cmod.ui.input.UiGamepadAction
+import com.winlator.cmod.ui.input.UiGamepadHandler
+import com.winlator.cmod.ui.input.gamepadFocusRing
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -127,11 +131,42 @@ internal fun LandscapePagerCore(
         }
     }
 
+    var railHasFocus by remember { mutableStateOf(false) }
+    val railScope = rememberCoroutineScope()
+    UiGamepadHandler { action ->
+        val current = items.getOrNull(pager.settledPage.coerceIn(items.indices))
+        when (action) {
+            UiGamepadAction.DpadLeft -> {
+                if (railHasFocus && pager.currentPage > 0) {
+                    railScope.launch { pager.animateScrollToPage(pager.currentPage - 1, animationSpec = tween(180, easing = FastOutSlowInEasing)) }
+                    true
+                } else false
+            }
+            UiGamepadAction.DpadRight -> {
+                if (railHasFocus && pager.currentPage < items.lastIndex) {
+                    railScope.launch { pager.animateScrollToPage(pager.currentPage + 1, animationSpec = tween(180, easing = FastOutSlowInEasing)) }
+                    true
+                } else false
+            }
+            UiGamepadAction.ActionX -> {
+                if (current != null) { callbacks.onRun(current.shortcutPath); true } else false
+            }
+            else -> false
+        }
+    }
+
     val motion = rememberIdleArtworkClock(pager)
     Box(Modifier.fillMaxSize().clipToBounds().background(MaterialTheme.colorScheme.background)) {
         LibraryBackdropLayer(items, pager, motion, callbacks)
         val horizontalShade = remember { Brush.horizontalGradient(listOf(Color.Black.copy(.84f), Color.Black.copy(.48f), Color.Black.copy(.20f))) }
-        val verticalShade = remember { Brush.verticalGradient(listOf(Color.Black.copy(.18f), Color.Transparent, Color.Black.copy(.72f))) }
+        val verticalShade = remember {
+            Brush.verticalGradient(
+                0.0f to Color.Black.copy(.52f),
+                0.24f to Color.Transparent,
+                0.65f to Color.Transparent,
+                1.0f to Color.Black.copy(.74f)
+            )
+        }
         Box(Modifier.fillMaxSize().background(horizontalShade))
         Box(Modifier.fillMaxSize().background(verticalShade))
         Column(Modifier.fillMaxSize().padding(horizontal = 26.dp, vertical = 6.dp)) {
@@ -139,7 +174,7 @@ internal fun LandscapePagerCore(
             header()
             Spacer(Modifier.size(9.dp))
             Row(Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                LibraryCoverRail(items, pager, motion, callbacks, Modifier.weight(1.16f).fillMaxHeight())
+                LibraryCoverRail(items, pager, motion, callbacks, Modifier.weight(1.16f).fillMaxHeight().onFocusChanged { railHasFocus = it.hasFocus })
                 Spacer(Modifier.width(26.dp))
                 LibraryFocusedActions(items, pager, callbacks, footerActions, Modifier.weight(.9f))
             }
@@ -338,7 +373,7 @@ private fun LibraryCoverRail(
                             }
                         }
                     },
-                    modifier = Modifier.size(coverWidth, coverHeight).graphicsLayer {
+                    modifier = Modifier.size(coverWidth, coverHeight).gamepadFocusRing(16.dp).graphicsLayer {
                         val signed = distanceFromFocus(pager, index).coerceIn(-1f, 1f)
                         val distance = signed.absoluteValue
                         val scale = 1f - .30f * distance
@@ -424,6 +459,7 @@ private fun LibraryFocusedActions(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Surface(
                 onClick = { callbacks.onOpen(item.shortcutPath) },
+                modifier = Modifier.gamepadFocusRing(11.dp),
                 shape = RoundedCornerShape(11.dp),
                 color = Color.White.copy(.20f),
                 contentColor = Color.White,
@@ -431,7 +467,7 @@ private fun LibraryFocusedActions(
             ) { Text(uiStr(R.string.ui_view_details), Modifier.padding(horizontal = 21.dp, vertical = 11.dp)) }
             Surface(
                 onClick = { callbacks.onRun(item.shortcutPath) },
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.size(44.dp).gamepadFocusRing(22.dp),
                 shape = CircleShape,
                 color = Color.Black.copy(.62f),
                 contentColor = Color.White
