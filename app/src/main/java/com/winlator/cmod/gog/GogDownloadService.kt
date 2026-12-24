@@ -103,7 +103,8 @@ class GogDownloadService : Service() {
                             total = completed + actualSize.coerceAtLeast(done) + (i + 1 until parts.length()).sumOf { index -> parts.getJSONObject(index).optLong("size").coerceAtLeast(0) }) }
                         lastUpdate = now
                     }
-                    com.winlator.cmod.stores.DownloadNotifications.update(this, 311, "gog-downloads", "GOG", game.title, completed + done, GogLibrary.mutable.value.total, getString(R.string.gog_downloading), speed = speed)
+                    val gogCover = com.winlator.cmod.stores.DownloadNotifications.resolveGogCover(this, id)
+                    com.winlator.cmod.stores.DownloadNotifications.update(this, 311, "gog-downloads", "GOG", game.title, completed + done, GogLibrary.mutable.value.total, getString(R.string.gog_downloading), speed = speed, coverPath = gogCover, storageDir = downloads)
                     if (now - lastSaved >= 1000) {
                         val current = GogLibrary.mutable.value
                         GogTransfers.save(this, game, "downloading", current.done, current.total, containerId, installer.toString())
@@ -126,7 +127,8 @@ class GogDownloadService : Service() {
             check(!destination.exists()) { "A GOG installation already exists at this location" }
             if (staging.exists()) staging.deleteRecursively()
             GogLibrary.mutable.update { it.copy(stage = getString(R.string.gog_extracting), speed = 0, cancellable = false) }
-            com.winlator.cmod.stores.DownloadNotifications.update(this, 311, "gog-downloads", "GOG", game.title, 0, 0, getString(R.string.gog_extracting), force = true)
+            val gogCover = com.winlator.cmod.stores.DownloadNotifications.resolveGogCover(this, id)
+            com.winlator.cmod.stores.DownloadNotifications.update(this, 311, "gog-downloads", "GOG", game.title, 0, 0, getString(R.string.gog_extracting), force = true, coverPath = gogCover, storageDir = root)
             GogTransfers.save(this, game, "installing", completed, completed, containerId, installer.toString())
             val result = Innoextract.extract(this, setup, staging, {}, {}, { com.winlator.cmod.stores.StoreSessions.trackProcess("gog", it) })
             check(result.exitCode == 0) { "The GOG installer could not be extracted (code ${result.exitCode}). Its files were kept for retry." }
@@ -157,7 +159,7 @@ class GogDownloadService : Service() {
             com.winlator.cmod.stores.StoreSessions.discard(downloads)
             GogLibrary.updateInstalled(this)
             GogTransfers.save(this, game, "completed", completed, completed, containerId, installer.toString())
-            com.winlator.cmod.stores.DownloadNotifications.completed(this, 311, "gog-downloads", "GOG", game.title)
+            com.winlator.cmod.stores.DownloadNotifications.completed(this, com.winlator.cmod.stores.DownloadNotifications.gameNotificationId("GOG", id), "gog-downloads", "GOG", game.title, coverPath = gogCover, storageDir = root)
         } finally {
             if (moved && !committed) {
                 staging.mkdirs()

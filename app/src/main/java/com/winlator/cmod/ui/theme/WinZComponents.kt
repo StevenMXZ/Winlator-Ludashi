@@ -54,13 +54,7 @@ import androidx.compose.foundation.verticalScroll
         }
         onDispose { }
     }
-    MaterialTheme(colorScheme = colors, typography = WinlatorTypography, shapes = activeThemeShapes(theme)) {
-        CompositionLocalProvider(
-            androidx.compose.foundation.LocalIndication provides com.winlator.cmod.ui.input.SteamFocusIndication
-        ) {
-            content()
-        }
-    }
+    MaterialTheme(colorScheme = colors, typography = WinlatorTypography, shapes = activeThemeShapes(theme), content = content)
 }
 object WinZShapes {
     val ExtraSmall = androidx.compose.foundation.shape.RoundedCornerShape(4.dp)

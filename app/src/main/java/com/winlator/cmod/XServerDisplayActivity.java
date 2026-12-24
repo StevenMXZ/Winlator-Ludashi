@@ -1406,6 +1406,9 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
         if (exiting.get()) return;
         com.winlator.cmod.steam.SteamLaunch.apply(this, shortcut, envVars);
+        if (shortcut != null && "epic".equalsIgnoreCase(shortcut.getExtra("ludashiStore"))) {
+            envVars.put("WINE_OPEN_WITH_ANDROID_BROWSER", "1");
+        }
         guestProgramLauncherComponent.setEnvVars(envVars);
         guestProgramLauncherComponent.setTerminationCallback((status) -> runOnUiThread(this::exit));
 
@@ -1747,6 +1750,27 @@ public class XServerDisplayActivity extends AppCompatActivity {
                 if (editInputControlsCallback != null) {
                     editInputControlsCallback.run();
                     editInputControlsCallback = null;
+                }
+            });
+
+    private com.winlator.cmod.inputcontrols.ControlElement pendingInGameIconElement;
+    private int pendingInGameIconOverrideId = -1;
+    private ControlsProfile pendingInGameIconProfile;
+
+    private final ActivityResultLauncher<Intent> inGameIconPickerLauncher = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(),
+            result -> {
+                com.winlator.cmod.inputcontrols.ControlElement element = pendingInGameIconElement;
+                int overrideId = pendingInGameIconOverrideId;
+                ControlsProfile activeProfile = pendingInGameIconProfile;
+                pendingInGameIconElement = null;
+                pendingInGameIconOverrideId = -1;
+                pendingInGameIconProfile = null;
+                if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
+                    if (ControlsEditorActivity.applyPickedIcon(
+                            this, result.getData().getData(), element, overrideId, activeProfile, inputControlsView)) {
+                        com.winlator.cmod.ui.inputcontrols.ControlsEditorComposeHost.refresh(this.inGameControlsEditorOverlay);
+                    }
                 }
             });
 
@@ -3094,11 +3118,14 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
             int position = spInputControlsProfile.getSelectedItemPosition();
             ArrayList<ControlsProfile> profiles = inputControlsManager.getProfiles();
+            ControlsProfile selectedProfile = null;
             if (position > 0 && position - 1 < profiles.size()) {
-                showInputControls(profiles.get(position - 1));
+                selectedProfile = profiles.get(position - 1);
+                showInputControls(selectedProfile);
             } else {
                 hideInputControls();
             }
+            persistControlsProfileToShortcut(selectedProfile);
 
             if (isTimeoutEnabled && inputControlsView.getVisibility() == View.VISIBLE) {
                 startTouchscreenTimeout();
@@ -3107,9 +3134,14 @@ public class XServerDisplayActivity extends AppCompatActivity {
             }
         };
 
+        final boolean[] sidebarProfileSpinnerReady = {false};
         spInputControlsProfile.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (!sidebarProfileSpinnerReady[0]) {
+                    sidebarProfileSpinnerReady[0] = true;
+                    return;
+                }
                 applySidebarInputControls.run();
             }
 
@@ -3150,6 +3182,16 @@ public class XServerDisplayActivity extends AppCompatActivity {
         }
     }
 
+    private void persistControlsProfileToShortcut(ControlsProfile profile) {
+        if (shortcut == null) return;
+        String newValue = profile != null ? String.valueOf(profile.id) : "";
+        String currentValue = shortcut.getExtra("controlsProfile", "");
+        if (!newValue.equals(currentValue)) {
+            shortcut.putExtra("controlsProfile", newValue.isEmpty() ? null : newValue);
+            shortcut.saveData();
+        }
+    }
+
     private View inGameControlsEditorOverlay;
 
     private void openInGameControlsEditor(ControlsProfile profile, Runnable onFinished) {
@@ -3157,6 +3199,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
         closeInGameControlsEditor();
         drawerLayout.closeDrawers();
         showInputControls(profile);
+        inputControlsView.setTranslucentEditBackground(true);
         inputControlsView.setEditMode(true);
         inputControlsView.setShowTouchscreenControls(true);
         inputControlsView.setVisibility(View.VISIBLE);
@@ -3166,7 +3209,15 @@ public class XServerDisplayActivity extends AppCompatActivity {
         if (container == null) return;
 
         com.winlator.cmod.ui.inputcontrols.ControlsEditorComposeHost.Callbacks editorCallbacks =
-                (element, overrideId) -> Toast.makeText(this, R.string.input_controls, Toast.LENGTH_SHORT).show();
+                (element, overrideId) -> {
+                    pendingInGameIconElement = element;
+                    pendingInGameIconOverrideId = overrideId;
+                    pendingInGameIconProfile = profile;
+                    Intent pickIntent = new Intent(Intent.ACTION_GET_CONTENT);
+                    pickIntent.setType("image/*");
+                    pickIntent.addCategory(Intent.CATEGORY_OPENABLE);
+                    inGameIconPickerLauncher.launch(pickIntent);
+                };
 
         View overlay = com.winlator.cmod.ui.inputcontrols.ControlsEditorComposeHost.createOverlay(
                 this,
@@ -3192,6 +3243,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
         }
         if (inputControlsView != null) {
             inputControlsView.setEditMode(false);
+            inputControlsView.setTranslucentEditBackground(false);
             inputControlsView.invalidate();
         }
     }
@@ -3248,10 +3300,17 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
         dialog.findViewById(R.id.BTSettings).setOnClickListener((v) -> {
             int position = sProfile.getSelectedItemPosition();
+            ArrayList<ControlsProfile> profiles = inputControlsManager.getProfiles();
+            if (position > 0 && position - 1 < profiles.size() && inputControlsView != null) {
+                ControlsProfile activeProfile = profiles.get(position - 1);
+                persistControlsProfileToShortcut(activeProfile);
+                dialog.dismiss();
+                openInGameControlsEditor(activeProfile, updateProfile);
+                return;
+            }
             Intent intent = new Intent(this, MainActivity.class);
             intent.putExtra("edit_input_controls", true);
-            intent.putExtra("selected_profile_id",
-                    position > 0 ? inputControlsManager.getProfiles().get(position - 1).id : 0);
+            intent.putExtra("selected_profile_id", 0);
             editInputControlsCallback = () -> {
                 hideInputControls();
                 inputControlsManager.loadProfiles(true);
@@ -3276,11 +3335,15 @@ public class XServerDisplayActivity extends AppCompatActivity {
                 touchpadView.setOnTouchListener(null);
             }
             int position = sProfile.getSelectedItemPosition();
-            if (position > 0) {
-                showInputControls(inputControlsManager.getProfiles().get(position - 1));
-            } else
+            ArrayList<ControlsProfile> profiles = inputControlsManager.getProfiles();
+            ControlsProfile selectedProfile = (position > 0 && position - 1 < profiles.size())
+                    ? profiles.get(position - 1) : null;
+            if (selectedProfile != null) {
+                showInputControls(selectedProfile);
+            } else {
                 hideInputControls();
-            updateProfile.run();
+            }
+            persistControlsProfileToShortcut(selectedProfile);
         });
 
         dialog.setOnCancelCallback(updateProfile::run);
@@ -3470,7 +3533,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
         // Refresh existing containers that may have received the CI-repacked
         // Gamescope wrapper instead of the repository's common wrapper asset.
         File graphicsRuntimeMarker = new File(rootDir,
-                "usr/lib/.winlator-graphics-runtime-c7474f7e-25b50a11-v6-displayx-09585d59");
+                "usr/lib/.winlator-graphics-runtime-ed4fc082-25b50a11-v8-displayx-09585d59");
         if (firstTimeBoot || !graphicsRuntimeMarker.isFile()) {
             Log.d("XServerDisplayActivity", "Installing paired Pipetto wrapper and common graphics runtime");
             TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, "graphics_driver/wrapper" + ".tzst",
@@ -3479,7 +3542,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
             TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, "graphics_driver/extra_libs" + ".tzst",
                     rootDir);
             FileUtils.writeString(graphicsRuntimeMarker,
-                    "wrapper=c7474f7e;extra_libs=25b50a11;layers=9d57736d;opengl=split-v1;displayx=09585d59a463d2cea86837a95551fd02ee3c6e3ed3c64d9f7cae1d7bee57c75a");
+                    "wrapper=ed4fc082;extra_libs=25b50a11;layers=9d57736d;opengl=split-v1;displayx=09585d59a463d2cea86837a95551fd02ee3c6e3ed3c64d9f7cae1d7bee57c75a");
         }
 
         extractOpenGLDriver(rootDir);
@@ -3832,6 +3895,10 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
         if (shortcut != null) {
             String execArgs = com.winlator.cmod.steam.SteamLaunch.launcherArguments(shortcut);
+            String epicArgs = com.winlator.cmod.stores.EgsLaunch.launcherArguments(this, shortcut);
+            if (!epicArgs.isEmpty()) {
+                execArgs = execArgs.isEmpty() ? epicArgs : execArgs + " " + epicArgs;
+            }
             execArgs = !execArgs.isEmpty() ? " " + execArgs : "";
 
             if (shortcut.path.endsWith(".lnk")) {

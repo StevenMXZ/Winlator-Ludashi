@@ -354,7 +354,7 @@ private fun ElementFields(
     }
     Percent(stringResource(R.string.scale), element.scale, 5, { element.scale = it; canvas.invalidate() }, save, 0.5f..2f)
     if (type == ControlElement.Type.STICK || type == ControlElement.Type.DYNAMIC_STICK) {
-        var deadZone by remember(element) { mutableStateOf(element.deadZone) }
+        var deadZone by remember(element, revision) { mutableStateOf(element.deadZone) }
         Column {
             Text(uiStr(R.string.ui_dead_zone_1_s, (deadZone * 100).roundToInt()))
             Slider(
@@ -391,7 +391,7 @@ private fun ElementFields(
             Text(stringResource(R.string.toggle_switch), modifier = Modifier.weight(1f))
             Switch(checked = element.isToggleSwitch, onCheckedChange = { element.isToggleSwitch = it; save() })
         }
-        var customText by remember(element) { mutableStateOf(element.text.orEmpty()) }
+        var customText by remember(element, revision) { mutableStateOf(element.text.orEmpty()) }
         OutlinedTextField(
             value = customText,
             onValueChange = { customText = it; element.text = it.trim(); save() },
@@ -401,6 +401,34 @@ private fun ElementFields(
         )
         Text(stringResource(R.string.icon), style = MaterialTheme.typography.labelMedium)
         IconGallery(element, canvas, callbacks, revision, save)
+    }
+    if (type == ControlElement.Type.STICK || type == ControlElement.Type.DYNAMIC_STICK) {
+        Text("Base Skin", style = MaterialTheme.typography.labelMedium)
+        SkinGallery(
+            currentPath = element.customIconPath,
+            onBrowse = { callbacks.onBrowseIcon(element, -1) },
+            onSelect = { path -> element.customIconPath = path; canvas.invalidateIconCache(); save() },
+            onClear = { element.customIconPath = null; canvas.invalidateIconCache(); save() },
+            revision = revision
+        )
+        Text("Thumbstick Skin", style = MaterialTheme.typography.labelMedium)
+        SkinGallery(
+            currentPath = element.customThumbPath,
+            onBrowse = { callbacks.onBrowseIcon(element, -2) },
+            onSelect = { path -> element.customThumbPath = path; canvas.invalidateIconCache(); save() },
+            onClear = { element.customThumbPath = null; canvas.invalidateIconCache(); save() },
+            revision = revision
+        )
+    }
+    if (type == ControlElement.Type.D_PAD || type == ControlElement.Type.TRACKPAD) {
+        Text("Custom Skin", style = MaterialTheme.typography.labelMedium)
+        SkinGallery(
+            currentPath = element.customIconPath,
+            onBrowse = { callbacks.onBrowseIcon(element, -1) },
+            onSelect = { path -> element.customIconPath = path; canvas.invalidateIconCache(); save() },
+            onClear = { element.customIconPath = null; canvas.invalidateIconCache(); save() },
+            revision = revision
+        )
     }
     if (type == ControlElement.Type.RANGE_BUTTON) {
         Choice(stringResource(R.string.range), element.range, ControlElement.Range.values().toList(), { it.name.replace('_', ' ') }) {
@@ -451,7 +479,7 @@ private fun RatioSlider(
 @Composable
 private fun BindingField(label: String, element: ControlElement, index: Int, save: () -> Unit) {
     val current = element.getBindingAt(index)
-    var family by remember(element, index) {
+    var family by remember(element, index, current) {
         mutableIntStateOf(if (current.isMouse) 1 else if (current.isGamepad) 2 else 0)
     }
     val options = when (family) {
@@ -559,6 +587,47 @@ private fun IconGallery(
     }
 }
 
+
+@Composable
+private fun SkinGallery(
+    currentPath: String?,
+    onBrowse: () -> Unit,
+    onSelect: (String) -> Unit,
+    onClear: () -> Unit,
+    revision: Int
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val customSkins = remember(context, revision) {
+        loadIcons(context).filter { it.path != null }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = onBrowse) { Text(uiStr(R.string.ui_browse)) }
+        if (!currentPath.isNullOrEmpty()) {
+            OutlinedButton(onClick = onClear) { Text(uiStr(R.string.remove)) }
+        }
+    }
+    if (customSkins.isNotEmpty()) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(customSkins) { option ->
+                val path = option.path ?: return@items
+                val selected = path == currentPath
+                Surface(
+                    onClick = { onSelect(path) },
+                    modifier = Modifier.size(48.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null
+                ) {
+                    Image(
+                        bitmap = option.bitmap,
+                        contentDescription = uiStr(R.string.ui_icon_1_s, path),
+                        modifier = Modifier.padding(4.dp)
+                    )
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun HexColorField(color: Int, onChange: (Int) -> Unit) {

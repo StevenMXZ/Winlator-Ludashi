@@ -93,9 +93,67 @@ object SteamSocial {
         }
         return true
     }
+    @Volatile var activeGameAppId: Int = 0
+        private set
+
+    fun selfSteamId(context: Context): Long =
+        SteamCredentials.load(context)?.optLong("id", 0L)?.takeIf { it > 76561197960265728L } ?: 0L
+
+    fun selfFriendCode(context: Context): String? {
+        val sid = selfSteamId(context)
+        return if (sid > 76561197960265728L) (sid - 76561197960265728L).toString() else null
+    }
+
+    fun selfProfileLink(context: Context): String? {
+        val sid = selfSteamId(context)
+        return if (sid > 0L) "https://steamcommunity.com/profiles/$sid" else null
+    }
+
+    fun buildInviteLink(appId: Int, lobbyOrLink: String = "", selfSteamId: Long = 0L): String {
+        val raw = lobbyOrLink.trim()
+        if (raw.startsWith("steam://", ignoreCase = true) ||
+            raw.startsWith("http://", ignoreCase = true) ||
+            raw.startsWith("https://", ignoreCase = true)
+        ) {
+            return raw
+        }
+        if (raw.isNotEmpty() && appId > 0) {
+            return if (selfSteamId > 0L) "steam://joinlobby/$appId/$raw/$selfSteamId"
+            else "steam://joinlobby/$appId/$raw"
+        }
+        return if (appId > 0) "steam://run/$appId"
+        else if (selfSteamId > 0L) "https://steamcommunity.com/profiles/$selfSteamId"
+        else "https://steamcommunity.com/"
+    }
+
+    fun sendGameInvite(context: Context, friendId: Long, appId: Int, gameName: String, lobbyOrLink: String = ""): Boolean {
+        if (!enabled(context) || friendId <= 0L) return false
+        val link = buildInviteLink(appId, lobbyOrLink, selfSteamId(context))
+        val label = gameName.ifBlank { if (appId > 0) "App $appId" else "Steam" }
+        val message = "🎮 $label — $link"
+        if (SteamSession.gameActive && appId > 0) {
+            socket?.let { peer ->
+                io.execute {
+                    runCatching {
+                        command(
+                            peer,
+                            JSONObject()
+                                .put("cmd", "invite_friend")
+                                .put("sid", friendId.toString())
+                                .put("app", appId)
+                                .put("connect", lobbyOrLink.trim())
+                        )
+                    }
+                }
+            }
+        }
+        return send(context, friendId, message)
+    }
+
     @Synchronized private fun command(peer: Socket, o: JSONObject) { val out = peer.getOutputStream(); out.write((o.toString()+"\n").toByteArray()); out.flush() }
     fun beginGuest(context: Context, env: EnvVars, appId: Int) {
         closeGuest()
+        activeGameAppId = appId
         val nonce = UUID.randomUUID().toString()
         val listener = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).apply { soTimeout = 120000 }
         server = listener
@@ -131,5 +189,5 @@ object SteamSocial {
         }
     }
     fun reset() { closeGuest(); _friends.value = emptyList(); _messages.value = emptyMap(); requestedPersonas = null; status.value = "" }
-    @JvmStatic fun closeGuest() { val old = server; server = null; runCatching { socket?.close(); old?.close() }; socket = null; pending.clear() }
+    @JvmStatic fun closeGuest() { val old = server; server = null; activeGameAppId = 0; runCatching { socket?.close(); old?.close() }; socket = null; pending.clear() }
 }

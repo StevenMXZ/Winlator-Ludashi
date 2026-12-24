@@ -29,6 +29,7 @@ import com.winlator.cmod.gog.GogLibrary
 import com.winlator.cmod.steam.SteamDialogFullscreen
 import com.winlator.cmod.ui.library.LibraryImageCache
 import com.winlator.cmod.ui.library.rememberLibraryArtwork
+import com.winlator.cmod.ui.bindOverlayOwners
 import com.winlator.cmod.ui.theme.WinZOverlayTheme
 import com.winlator.cmod.ui.uiStr
 import kotlinx.coroutines.flow.update
@@ -40,7 +41,7 @@ object StoreSheets {
     fun game(context: Context, storeId: String, gameId: String) {
         val activity = context as? AppCompatActivity ?: return
         val root = activity.findViewById<ViewGroup>(android.R.id.content) ?: return
-        val view = ComposeView(activity)
+        val view = ComposeView(activity).apply { bindOverlayOwners(activity) }
         val dismiss = { root.removeView(view); Unit }
         view.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         root.addView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))

@@ -27,7 +27,10 @@ import java.io.File;
 
 public class GameDetailFragment extends Fragment {
     private static final String ARG_SHORTCUT_PATH = "shortcut_path";
+    private static final String ARG_SHORTCUT_PATHS = "shortcut_paths";
     private Shortcut shortcut;
+    private java.util.ArrayList<String> shortcutPaths = new java.util.ArrayList<>();
+    private FrameLayout hostContainer;
     private Runnable closeEditor;
 
     public void setEditorCloseAction(@Nullable Runnable action) { closeEditor = action; }
@@ -47,30 +50,67 @@ public class GameDetailFragment extends Fragment {
     }
 
     public static GameDetailFragment forShortcut(Shortcut shortcut) {
+        return forShortcut(shortcut, null);
+    }
+
+    public static GameDetailFragment forShortcut(Shortcut shortcut, @Nullable java.util.ArrayList<String> paths) {
         GameDetailFragment fragment = new GameDetailFragment(shortcut.file.getPath());
         fragment.shortcut = shortcut;
+        if (paths != null && fragment.getArguments() != null) {
+            fragment.getArguments().putStringArrayList(ARG_SHORTCUT_PATHS, new java.util.ArrayList<>(paths));
+        }
         return fragment;
+    }
+
+    @Nullable
+    private Shortcut loadShortcutFromPath(String path) {
+        File requestedShortcut = new File(path);
+        if (!requestedShortcut.isFile()) return null;
+        ContainerManager manager = new ContainerManager(requireContext());
+        for (com.winlator.cmod.container.Container container : manager.getContainers()) {
+            if (container.getDesktopDir().equals(requestedShortcut.getParentFile())) {
+                return new Shortcut(container, requestedShortcut);
+            }
+        }
+        return null;
+    }
+
+    private boolean navigateToAdjacent(int delta) {
+        if (shortcut == null || shortcutPaths.size() < 2 || closeEditor != null) return false;
+        int idx = shortcutPaths.indexOf(shortcut.file.getPath());
+        if (idx < 0) return false;
+        int nextIdx = (idx + delta + shortcutPaths.size()) % shortcutPaths.size();
+        if (nextIdx == idx) return false;
+        Shortcut next = loadShortcutFromPath(shortcutPaths.get(nextIdx));
+        if (next == null) return false;
+        shortcut = next;
+        if (getArguments() != null) {
+            getArguments().putString(ARG_SHORTCUT_PATH, next.file.getPath());
+        }
+        if (hostContainer != null) {
+            hostContainer.removeAllViews();
+            hostContainer.addView(buildDetailView());
+        }
+        return true;
     }
 
     @Nullable
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup parent,
                              @Nullable Bundle savedInstanceState) {
-        String path = getArguments() == null ? "" : getArguments().getString(ARG_SHORTCUT_PATH, "");
+        Bundle args = getArguments();
+        String path = args == null ? "" : args.getString(ARG_SHORTCUT_PATH, "");
+        java.util.ArrayList<String> argPaths = args == null ? null : args.getStringArrayList(ARG_SHORTCUT_PATHS);
+        shortcutPaths = argPaths != null ? new java.util.ArrayList<>(argPaths) : new java.util.ArrayList<>();
+
         File requestedShortcut = new File(path);
         if (shortcut != null && (!requestedShortcut.isFile() || !shortcut.file.equals(requestedShortcut))) {
             shortcut = null;
         }
         // Normal entry already has the authoritative loaded shortcut. Restore from disk only
         // for process recreation or callers that supplied just a path.
-        if (shortcut == null && requestedShortcut.isFile()) {
-            ContainerManager manager = new ContainerManager(requireContext());
-            for (com.winlator.cmod.container.Container container : manager.getContainers()) {
-                if (container.getDesktopDir().equals(requestedShortcut.getParentFile())) {
-                    shortcut = new Shortcut(container, requestedShortcut);
-                    break;
-                }
-            }
+        if (shortcut == null) {
+            shortcut = loadShortcutFromPath(path);
         }
 
         if (shortcut == null) {
@@ -79,9 +119,14 @@ public class GameDetailFragment extends Fragment {
         }
 
         applyDetailChrome();
-        Bitmap fallback = shortcut.icon;
+        hostContainer = new FrameLayout(requireContext());
+        hostContainer.addView(buildDetailView());
+        return hostContainer;
+    }
 
-        View content = GameDetailComposeHost.create(
+    private View buildDetailView() {
+        Bitmap fallback = shortcut.icon;
+        return GameDetailComposeHost.create(
                 requireContext(),
                 shortcut.name,
                 buildEnvironmentSubtitle(),
@@ -89,7 +134,12 @@ public class GameDetailFragment extends Fragment {
                 "1".equals(shortcut.getExtra("favorite", "0")),
                 shortcut,
                 this,
-                new GameDetailCallbacks() {
+                new com.winlator.cmod.ui.library.NavigableGameDetailCallbacks() {
+                    @Override
+                    public boolean onNavigateGame(int delta) {
+                        return navigateToAdjacent(delta);
+                    }
+
                     @Override
                     public void onPlay() {
                         runShortcut();
@@ -129,7 +179,6 @@ public class GameDetailFragment extends Fragment {
                     }
                 }
         );
-        return content;
     }
 
     private String buildEnvironmentSubtitle() {

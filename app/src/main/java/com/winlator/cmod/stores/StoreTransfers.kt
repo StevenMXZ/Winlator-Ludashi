@@ -37,6 +37,10 @@ internal object StoreTransfers {
 
     fun removePartial(root: File, game: StoreGame, upload: JSONObject) {
         val folder = partialFolder(root, game, upload)
+        if (game.store == LudashiStore.EPIC) {
+            EgsDownloader.clearPartial(folder)
+            return
+        }
         val archive = partialArchive(folder, upload)
         java.nio.file.Files.deleteIfExists(archive.toPath())
         java.nio.file.Files.deleteIfExists(File(folder, ".validator").toPath())

@@ -244,6 +244,7 @@ public class ControlsProfile implements Comparable<ControlsProfile> {
                 if (elementJSONObject.has("mouseMoveMode")) element.setMouseMoveMode(elementJSONObject.getBoolean("mouseMoveMode"));
                 if (elementJSONObject.has("swipeable")) element.setSwipeable(elementJSONObject.getBoolean("swipeable"));
                 if (elementJSONObject.has("customIconPath")) element.setCustomIconPath(elementJSONObject.getString("customIconPath"));
+                if (elementJSONObject.has("customThumbPath")) element.setCustomThumbPath(elementJSONObject.getString("customThumbPath"));
 
                 boolean hasGamepadBinding = true;
                 JSONArray bindingsJSONArray = elementJSONObject.getJSONArray("bindings");

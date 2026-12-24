@@ -83,6 +83,7 @@ public class ShortcutsFragment extends Fragment {
     private static final int MENU_HORIZONTAL_MODE = 7;
     private static final int MENU_GROUP_LOCK = 8;
     private static final int MENU_GROUP_ORIENTATION_MODE = 9;
+    private static final int MENU_STORES = 11;
     private static final String STEAMGRID_API_KEY = "0324c52513634547a7b32d6d323635d0";
     private static final ExecutorService LIBRARY_LOADER = Executors.newSingleThreadExecutor();
     private static final ExecutorService ARTWORK_WORKERS = Executors.newFixedThreadPool(2);
@@ -253,7 +254,7 @@ public class ShortcutsFragment extends Fragment {
     public void onCreateOptionsMenu(@NonNull Menu menu, @NonNull MenuInflater inflater) {
         super.onCreateOptionsMenu(menu, inflater);
 
-        MenuItem viewItem = menu.add(0, MENU_VIEW_MODE, 2, isGridView ? com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.ui_list_view) : com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.ui_grid_view));
+        MenuItem viewItem = menu.add(0, MENU_VIEW_MODE, 3, isGridView ? com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.ui_list_view) : com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.ui_grid_view));
         viewItem.setIcon(R.drawable.ui_ic_view);
         viewItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
 
@@ -279,7 +280,11 @@ public class ShortcutsFragment extends Fragment {
         });
         searchItem.setActionView(searchView);
 
-        MenuItem addItem = menu.add(0, MENU_FILE_MANAGER, 1, com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.ui_open_file_manager));
+        MenuItem storesItem = menu.add(0, MENU_STORES, 1, com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.steam_ui_stores));
+        storesItem.setIcon(R.drawable.ui_ic_stores);
+        storesItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+
+        MenuItem addItem = menu.add(0, MENU_FILE_MANAGER, 2, com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.ui_open_file_manager));
         addItem.setIcon(R.drawable.ui_ic_add);
         addItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
     }
@@ -294,8 +299,12 @@ public class ShortcutsFragment extends Fragment {
             setGridView(!isGridView);
             return true;
         }
+        if (item.getItemId() == MENU_STORES) {
+            startActivity(new Intent(requireContext(), com.winlator.cmod.steam.StoresActivity.class));
+            return true;
+        }
         if (item.getItemId() == MENU_FILE_MANAGER) {
-            if (libraryController != null) libraryController.showAddGamesChooser();
+            ((MainActivity) requireActivity()).navigateToMainDestination(R.id.main_menu_file_manager);
             return true;
         }
         MainActivity activity = (MainActivity) requireActivity();
@@ -571,7 +580,7 @@ public class ShortcutsFragment extends Fragment {
             activity.setMainToolbarVisible(false);
         }
         requestBanner(shortcut);
-        GameDetailFragment detail = GameDetailFragment.forShortcut(shortcut);
+        GameDetailFragment detail = GameDetailFragment.forShortcut(shortcut, new ArrayList<>(shortcutsByPath.keySet()));
         getParentFragmentManager().beginTransaction()
                 .setReorderingAllowed(true)
                 .setCustomAnimations(R.anim.library_detail_enter, R.anim.winz_screen_exit,

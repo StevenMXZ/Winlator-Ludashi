@@ -111,19 +111,32 @@ enum class UiGamepadAction {
 }
 
 object UiControllerActionBus {
-    private val handlers = ArrayList<(UiGamepadAction) -> Boolean>()
+    private class Registration(
+        val windowRef: WeakReference<Window>?,
+        val handler: (UiGamepadAction) -> Boolean
+    )
 
-    fun register(handler: (UiGamepadAction) -> Boolean): () -> Unit {
-        synchronized(handlers) { handlers.add(handler) }
+    private val handlers = ArrayList<Registration>()
+
+    fun register(handler: (UiGamepadAction) -> Boolean): () -> Unit = register(null, handler)
+
+    fun register(window: Window?, handler: (UiGamepadAction) -> Boolean): () -> Unit {
+        val reg = Registration(window?.let(::WeakReference), handler)
+        synchronized(handlers) { handlers.add(reg) }
         return {
-            synchronized(handlers) { handlers.remove(handler) }
+            synchronized(handlers) { handlers.remove(reg) }
         }
     }
 
-    fun dispatch(action: UiGamepadAction): Boolean {
+    fun dispatch(action: UiGamepadAction, sourceWindow: Window? = null): Boolean {
         val snapshot = synchronized(handlers) { handlers.toList() }
         for (i in snapshot.indices.reversed()) {
-            if (snapshot[i].invoke(action)) return true
+            val reg = snapshot[i]
+            if (reg.windowRef != null) {
+                val targetWindow = reg.windowRef.get() ?: continue
+                if (sourceWindow != null && targetWindow !== sourceWindow) continue
+            }
+            if (reg.handler.invoke(action)) return true
         }
         return false
     }
@@ -132,11 +145,36 @@ object UiControllerActionBus {
 @Composable
 fun UiGamepadHandler(enabled: Boolean = true, onAction: (UiGamepadAction) -> Boolean) {
     val latest by androidx.compose.runtime.rememberUpdatedState(onAction)
-    DisposableEffect(enabled) {
-        if (!enabled) onDispose { }
-        else {
-            val unregister = UiControllerActionBus.register { action -> latest(action) }
-            onDispose { unregister() }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val view = androidx.compose.ui.platform.LocalView.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    DisposableEffect(enabled, lifecycleOwner, view) {
+        if (!enabled) {
+            onDispose { }
+        } else {
+            val targetWindow = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+                ?: (context as? Activity)?.window
+            var unregister: (() -> Unit)? = null
+            fun sync(state: androidx.lifecycle.Lifecycle.State) {
+                if (state.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                    if (unregister == null) {
+                        unregister = UiControllerActionBus.register(targetWindow) { action -> latest(action) }
+                    }
+                } else {
+                    unregister?.invoke()
+                    unregister = null
+                }
+            }
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, _ ->
+                sync(lifecycleOwner.lifecycle.currentState)
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            sync(lifecycleOwner.lifecycle.currentState)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+                unregister?.invoke()
+                unregister = null
+            }
         }
     }
 }
@@ -148,9 +186,17 @@ object ControllerConnectionMonitor {
     private var inputManager: InputManager? = null
     private val recentNotifications = HashMap<String, Long>()
     private var activePopupRef: WeakReference<PopupWindow>? = null
+    private var activePopupActivityRef: WeakReference<Activity>? = null
     private var dismissRunnable: Runnable? = null
 
     val controllerConnected = mutableStateOf(false)
+
+    @JvmStatic
+    fun onActivityPaused(activity: Activity) {
+        if (activePopupActivityRef?.get() === activity) {
+            dismissActivePopup()
+        }
+    }
 
     @JvmStatic
     fun install(app: Application) {
@@ -229,7 +275,7 @@ object ControllerConnectionMonitor {
 
     private fun showControllerPopup(deviceName: String, connected: Boolean) {
         val activity = ForegroundActivityTracker.current as? ComponentActivity ?: return
-        if (activity.isFinishing || activity.isDestroyed) return
+        if (activity.isFinishing || activity.isDestroyed || isExcludedUiControllerActivity(activity)) return
         UiStrings.install(activity)
 
         dismissActivePopup()
@@ -287,12 +333,16 @@ object ControllerConnectionMonitor {
             return
         }
         activePopupRef = WeakReference(popup)
+        activePopupActivityRef = WeakReference(activity)
 
         val dismiss = Runnable {
             visible = false
             mainHandler.postDelayed({
                 runCatching { if (popup.isShowing) popup.dismiss() }
-                if (activePopupRef?.get() === popup) activePopupRef = null
+                if (activePopupRef?.get() === popup) {
+                    activePopupRef = null
+                    activePopupActivityRef = null
+                }
             }, 200L)
         }
         dismissRunnable = dismiss
@@ -306,6 +356,7 @@ object ControllerConnectionMonitor {
             runCatching { if (popup.isShowing) popup.dismiss() }
         }
         activePopupRef = null
+        activePopupActivityRef = null
     }
 }
 
@@ -359,24 +410,25 @@ private fun ControllerToastBanner(deviceName: String, connected: Boolean) {
     }
 }
 
+private fun isExcludedUiControllerActivity(activity: Activity): Boolean =
+    activity is XServerDisplayActivity ||
+        activity is ControlsEditorActivity ||
+        activity is ExternalControllerBindingsActivity ||
+        activity is BigPictureActivity
+
 object UiControllerWindowHook {
     private val wrappedWindows = WeakHashMap<Window, ControllerWindowCallback>()
 
     @JvmStatic
     fun attach(activity: Activity) {
-        if (activity is XServerDisplayActivity ||
-            activity is ControlsEditorActivity ||
-            activity is ExternalControllerBindingsActivity ||
-            activity is BigPictureActivity
-        ) {
-            return
-        }
+        if (isExcludedUiControllerActivity(activity)) return
         val window = activity.window ?: return
         attachWindow(activity, window)
     }
 
     @JvmStatic
     fun attachWindow(activity: Activity, window: Window) {
+        if (isExcludedUiControllerActivity(activity)) return
         val current = window.callback ?: return
         if (current is ControllerWindowCallback) return
         val wrapper = ControllerWindowCallback(activity, window, current)
@@ -463,7 +515,7 @@ private class ControllerWindowCallback(
                     val trigger = bDown
                     bDown = false
                     if (trigger && !event.isCanceled) {
-                        if (!UiControllerActionBus.dispatch(UiGamepadAction.Back)) {
+                        if (!UiControllerActionBus.dispatch(UiGamepadAction.Back, window)) {
                             if (activity is ComponentActivity) activity.onBackPressedDispatcher.onBackPressed()
                             else @Suppress("DEPRECATION") activity.onBackPressed()
                         }
@@ -474,7 +526,7 @@ private class ControllerWindowCallback(
 
             KeyEvent.KEYCODE_BUTTON_A -> {
                 if (event.action == KeyEvent.ACTION_DOWN) {
-                    if (event.repeatCount == 0 && UiControllerActionBus.dispatch(UiGamepadAction.ActionA)) {
+                    if (event.repeatCount == 0 && UiControllerActionBus.dispatch(UiGamepadAction.ActionA, window)) {
                         aConsumedDown = true
                         return true
                     }
@@ -500,57 +552,57 @@ private class ControllerWindowCallback(
 
             KeyEvent.KEYCODE_BUTTON_L1 -> {
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                    if (UiControllerActionBus.dispatch(UiGamepadAction.PrevTab)) return true
-                    if (cycleMainTab(activity, -1)) return true
+                    if (UiControllerActionBus.dispatch(UiGamepadAction.PrevTab, window)) return true
+                    if (window === activity.window && cycleMainTab(activity, -1)) return true
                 }
                 if (event.action == KeyEvent.ACTION_UP) return true
             }
 
             KeyEvent.KEYCODE_BUTTON_R1 -> {
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                    if (UiControllerActionBus.dispatch(UiGamepadAction.NextTab)) return true
-                    if (cycleMainTab(activity, 1)) return true
+                    if (UiControllerActionBus.dispatch(UiGamepadAction.NextTab, window)) return true
+                    if (window === activity.window && cycleMainTab(activity, 1)) return true
                 }
                 if (event.action == KeyEvent.ACTION_UP) return true
             }
 
             KeyEvent.KEYCODE_BUTTON_X -> {
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                    if (UiControllerActionBus.dispatch(UiGamepadAction.ActionX)) return true
+                    if (UiControllerActionBus.dispatch(UiGamepadAction.ActionX, window)) return true
                 }
                 if (event.action == KeyEvent.ACTION_UP) return true
             }
 
             KeyEvent.KEYCODE_BUTTON_Y -> {
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                    if (UiControllerActionBus.dispatch(UiGamepadAction.ActionY)) return true
+                    if (UiControllerActionBus.dispatch(UiGamepadAction.ActionY, window)) return true
                 }
                 if (event.action == KeyEvent.ACTION_UP) return true
             }
 
             KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_BUTTON_SELECT -> {
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                    if (UiControllerActionBus.dispatch(UiGamepadAction.Menu)) return true
+                    if (UiControllerActionBus.dispatch(UiGamepadAction.Menu, window)) return true
                 }
             }
 
             KeyEvent.KEYCODE_DPAD_LEFT -> {
-                if (event.action == KeyEvent.ACTION_DOWN && UiControllerActionBus.dispatch(UiGamepadAction.DpadLeft)) return true
+                if (event.action == KeyEvent.ACTION_DOWN && UiControllerActionBus.dispatch(UiGamepadAction.DpadLeft, window)) return true
                 ensureWindowHasFocus()
             }
 
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                if (event.action == KeyEvent.ACTION_DOWN && UiControllerActionBus.dispatch(UiGamepadAction.DpadRight)) return true
+                if (event.action == KeyEvent.ACTION_DOWN && UiControllerActionBus.dispatch(UiGamepadAction.DpadRight, window)) return true
                 ensureWindowHasFocus()
             }
 
             KeyEvent.KEYCODE_DPAD_UP -> {
-                if (event.action == KeyEvent.ACTION_DOWN && UiControllerActionBus.dispatch(UiGamepadAction.DpadUp)) return true
+                if (event.action == KeyEvent.ACTION_DOWN && UiControllerActionBus.dispatch(UiGamepadAction.DpadUp, window)) return true
                 ensureWindowHasFocus()
             }
 
             KeyEvent.KEYCODE_DPAD_DOWN -> {
-                if (event.action == KeyEvent.ACTION_DOWN && UiControllerActionBus.dispatch(UiGamepadAction.DpadDown)) return true
+                if (event.action == KeyEvent.ACTION_DOWN && UiControllerActionBus.dispatch(UiGamepadAction.DpadDown, window)) return true
                 ensureWindowHasFocus()
             }
         }
@@ -602,8 +654,8 @@ private class ControllerWindowCallback(
     }
 
     private fun ensureWindowHasFocus() {
-        val decor = activity.window?.decorView ?: return
-        if (activity.currentFocus == null) {
+        val decor = window.decorView
+        if (window.currentFocus == null) {
             decor.requestFocus()
         }
     }
@@ -695,10 +747,16 @@ private class SteamFocusNode(
 
 fun Modifier.gamepadFocusRing(
     cornerRadius: Dp = 14.dp,
-    focusColor: Color = Color(0xFF6BB4FF),
+    focusColor: Color? = null,
     scaleOnFocus: Float = 1f
 ): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
+    val primary = MaterialTheme.colorScheme.primary
+    val resolvedColor = focusColor ?: if (primary.red * 0.299f + primary.green * 0.587f + primary.blue * 0.114f < 0.22f) {
+        Color.White.copy(alpha = 0.90f)
+    } else {
+        primary
+    }
     this
         .onFocusChanged { focused = it.isFocused }
         .graphicsLayer {
@@ -714,7 +772,7 @@ fun Modifier.gamepadFocusRing(
                 val inset = stroke / 2f
                 val r = cornerRadius.toPx()
                 drawRoundRect(
-                    color = focusColor,
+                    color = resolvedColor,
                     topLeft = Offset(inset, inset),
                     size = Size((size.width - stroke).coerceAtLeast(0f), (size.height - stroke).coerceAtLeast(0f)),
                     cornerRadius = CornerRadius(r, r),

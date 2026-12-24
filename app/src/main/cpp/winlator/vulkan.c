@@ -505,6 +505,24 @@ Java_com_winlator_cmod_core_GPUInformation_queryCapabilities(
     getPhysicalDeviceProperties(physicalDevice, &props);
     get_features(physicalDevice, &base_features);
 
+    VkPhysicalDeviceDriverProperties driver_props = {0};
+    int has_driver_props = 0;
+    PFN_vkGetPhysicalDeviceProperties2 get_props2 =
+        (PFN_vkGetPhysicalDeviceProperties2)gip(instance, "vkGetPhysicalDeviceProperties2");
+    if (!get_props2) {
+        get_props2 = (PFN_vkGetPhysicalDeviceProperties2)gip(instance, "vkGetPhysicalDeviceProperties2KHR");
+    }
+    if (get_props2 && props.apiVersion >= VK_MAKE_VERSION(1, 1, 0)) {
+        VkPhysicalDeviceProperties2 props2 = {0};
+        props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        driver_props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+        props2.pNext = &driver_props;
+        get_props2(physicalDevice, &props2);
+        if (driver_props.driverName[0] || driver_props.driverInfo[0]) {
+            has_driver_props = 1;
+        }
+    }
+
     uint32_t extension_count = 0;
     VkExtensionProperties *extensions = NULL;
     VkResult ext_status = enumerateDeviceExtensionProperties(
@@ -536,9 +554,9 @@ Java_com_winlator_cmod_core_GPUInformation_queryCapabilities(
     }
 
     // Headroom for core features, limits, formats, and optional Vulkan 1.1-1.3 features.
-    jobjectArray rows = (*env)->NewObjectArray(env, extension_count + 256, string_class, NULL);
+    jobjectArray rows = (*env)->NewObjectArray(env, extension_count + 260, string_class, NULL);
     jint n = 0;
-    char formatted[96];
+    char formatted[160];
     labs_add(env, rows, &n, "overview", "GPU", props.deviceName);
     if (extension_warning[0])
         labs_add(env, rows, &n, "warning", "Extensions", extension_warning);
@@ -547,12 +565,32 @@ Java_com_winlator_cmod_core_GPUInformation_queryCapabilities(
         VK_VERSION_MINOR(props.apiVersion),
         VK_VERSION_PATCH(props.apiVersion));
     labs_add(env, rows, &n, "overview", "Vulkan API", formatted);
+    if (has_driver_props && driver_props.driverName[0]) {
+        labs_add(env, rows, &n, "overview", "Driver Name", driver_props.driverName);
+    }
+    if (has_driver_props && driver_props.driverInfo[0]) {
+        labs_add(env, rows, &n, "overview", "Driver Info", driver_props.driverInfo);
+    }
+    if (props.vendorID == 0x10DE) {
+        // NVIDIA encoding
+        snprintf(formatted, sizeof(formatted), "%u.%u.%u.%u (0x%08x)",
+            (props.driverVersion >> 22) & 0x3ff,
+            (props.driverVersion >> 14) & 0xff,
+            (props.driverVersion >> 6) & 0xff,
+            props.driverVersion & 0x3f,
+            props.driverVersion);
+    } else {
+        snprintf(formatted, sizeof(formatted), "%u.%u.%u (0x%08x)",
+            VK_VERSION_MAJOR(props.driverVersion),
+            VK_VERSION_MINOR(props.driverVersion),
+            VK_VERSION_PATCH(props.driverVersion),
+            props.driverVersion);
+    }
+    labs_add(env, rows, &n, "overview", "Driver Version", formatted);
     snprintf(formatted, sizeof(formatted), "0x%04x", props.vendorID);
     labs_add(env, rows, &n, "overview", "Vendor ID", formatted);
     snprintf(formatted, sizeof(formatted), "0x%04x", props.deviceID);
     labs_add(env, rows, &n, "overview", "Device ID", formatted);
-    snprintf(formatted, sizeof(formatted), "0x%08x", props.driverVersion);
-    labs_add(env, rows, &n, "overview", "Driver version (raw)", formatted);
     labs_number(env, rows, &n, "overview", "Device type", props.deviceType);
 
 #define LABS_FEATURE(field) labs_add(env, rows, &n, "feature", #field, base_features.field ? "Supported" : "Unsupported")

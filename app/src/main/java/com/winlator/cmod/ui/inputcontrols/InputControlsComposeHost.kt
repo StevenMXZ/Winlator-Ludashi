@@ -254,8 +254,24 @@ private fun PortraitContent(model: InputControlsModel, selectedName: String, cal
 
 @Composable
 private fun ProfileSection(model: InputControlsModel, selectedName: String, callbacks: InputControlsCallbacks) {
+    val context = LocalContext.current
+    var previewJson by remember(model.selectedProfileId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(model.selectedProfileId) {
+        previewJson = if (model.selectedProfileId > 0) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val file = com.winlator.cmod.inputcontrols.ControlsProfile.getProfileFile(context, model.selectedProfileId)
+                    if (file.isFile) file.readText() else null
+                }.getOrNull()
+            }
+        } else null
+    }
     SettingsCard(title = uiStr(R.string.profile)) {
         ProfilePicker(model, selectedName, callbacks)
+        if (model.selectedProfileId > 0 && previewJson != null) {
+            Spacer(Modifier.height(10.dp))
+            ProfileLayoutPreviewCanvas(rawJson = previewJson, modifier = Modifier.fillMaxWidth())
+        }
         Spacer(Modifier.height(10.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
             RoundAction(Icons.Outlined.Add, uiStr(R.string.ui_add_profile), callbacks::onAddProfile)

@@ -1,6 +1,7 @@
 package com.winlator.cmod.ui.library
 
 import com.winlator.cmod.ui.MainNavigationGroup
+import com.winlator.cmod.ui.input.gamepadFocusRing
 import androidx.lifecycle.repeatOnLifecycle
 
 import com.winlator.cmod.ui.uiStr
@@ -40,11 +41,17 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.ViewCarousel
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ShoppingBag
 import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -126,23 +133,30 @@ internal fun LibraryRoot(
 ) {
     val context = LocalContext.current
     val cache = (context as? MainActivity)?.navigationCache
-    var filterName by rememberSaveable { mutableStateOf(cache?.libraryFilter ?: LibraryFilter.All.name) }
+    val storePrefs = remember(context) { context.getSharedPreferences("library_compose_state", 0) }
+    var filterName by rememberSaveable {
+        val saved = storePrefs.getString("library_filter", cache?.libraryFilter ?: LibraryFilter.All.name)
+            ?: LibraryFilter.All.name
+        val valid = LibraryFilter.entries.any { it.name == saved }
+        mutableStateOf(if (valid) saved else LibraryFilter.All.name)
+    }
     val selectedFilter = LibraryFilter.valueOf(filterName)
     val filter = if (selectedFilter == LibraryFilter.Steam) LibraryFilter.All else selectedFilter
     val selectFilter: (LibraryFilter) -> Unit = {
         filterName = it.name
         cache?.libraryFilter = it.name
+        storePrefs.edit().putString("library_filter", it.name).apply()
     }
-    val storePrefs = remember(context) { context.getSharedPreferences("library_compose_state", 0) }
-    var storeMask by rememberSaveable { mutableStateOf(storePrefs.getInt("store-mask", 15)) }
+    var storeMask by rememberSaveable { mutableStateOf(storePrefs.getInt("store-mask", 31)) }
     val changeStores: (Int) -> Unit = { mask -> storeMask = mask; storePrefs.edit().putInt("store-mask", mask).apply() }
     LaunchedEffect(Unit) {
-        if ((storeMask and 16) != 0) changeStores((storeMask and 15).takeIf { it != 0 } ?: 15)
-        if (storePrefs.getInt("store-mask-version", 0) < 2 && storeMask == 7) changeStores(15)
-        storePrefs.edit().putInt("store-mask-version", 3).apply()
+        if (storePrefs.getInt("store-mask-version", 0) < 4) {
+            if (storeMask == 7 || storeMask == 15) changeStores(31)
+            storePrefs.edit().putInt("store-mask-version", 4).apply()
+        }
         if (filterName == LibraryFilter.Steam.name) {
             selectFilter(LibraryFilter.All)
-            changeStores(if (steamFilterAvailable) 2 else 15)
+            changeStores(if (steamFilterAvailable) 2 else 31)
         }
     }
     val visible = remember(items, filter, query, storeMask) {
@@ -188,13 +202,114 @@ internal fun LibraryRoot(
         context.getSharedPreferences("library_compose_state", android.content.Context.MODE_PRIVATE)
     }
     var landscapeLayoutMode by remember {
-        mutableStateOf(layoutPrefs.getInt("landscape_layout_mode", if (grid) 2 else 0).coerceIn(0, 2))
+        mutableStateOf(layoutPrefs.getInt("landscape_layout_mode", if (grid) 2 else 0).coerceIn(0, 3))
     }
     fun cycleLandscapeLayout() {
-        val next = (landscapeLayoutMode + 1) % 3
+        val next = (landscapeLayoutMode + 1) % 4
         landscapeLayoutMode = next
         layoutPrefs.edit().putInt("landscape_layout_mode", next).apply()
         cb.onGridViewChanged(next == 2)
+    }
+
+    if (landscape && visible.isNotEmpty() && landscapeLayoutMode == 3) {
+        var menu by remember { mutableStateOf<LibraryItem?>(null) }
+        val installedLabel = uiStr(R.string.gog_installed)
+        val hubGames = remember(visible, installedLabel) {
+            visible.map { item ->
+                val isStore = item.shortcutPath.startsWith("steam://") ||
+                    item.shortcutPath.startsWith("gog://") ||
+                    com.winlator.cmod.stores.LudashiStore.fromPath(item.shortcutPath) != null
+                val installed = !isStore || item.containerName.endsWith("· Installed")
+                val fallbackIcon = when {
+                    item.shortcutPath.startsWith("steam://") -> R.drawable.ic_steam
+                    item.shortcutPath.startsWith("gog://") -> R.drawable.ic_gog
+                    item.shortcutPath.startsWith("epic://") -> R.drawable.ic_epic
+                    item.shortcutPath.startsWith("itch://") -> R.drawable.ic_itch
+                    else -> R.drawable.icon_shortcut
+                }
+                com.winlator.cmod.steam.StoreHubGame(
+                    key = item.shortcutPath,
+                    title = item.name,
+                    subtitle = item.containerName,
+                    imageModel = item.bannerPath ?: item.coverPath ?: (item.iconPath ?: item.fallbackIcon),
+                    fallbackIcon = fallbackIcon,
+                    installed = installed,
+                    badge = if (isStore && installed) installedLabel else null,
+                    positiveBadge = installed,
+                    coverModel = item.coverPath ?: item.bannerPath ?: (item.iconPath ?: item.fallbackIcon)
+                )
+            }
+        }
+        val byPath = remember(visible) { visible.associateBy { it.shortcutPath } }
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            com.winlator.cmod.steam.SteamOsBigPictureBrowser(
+                games = hubGames,
+                storeTitle = "MainLibrary",
+                storeIcon = R.drawable.icon_shortcut,
+                onOpenGame = { hub -> cb.onOpen(hub.key) },
+                onSearchToggle = {},
+                onRequestArt = { hub -> cb.onArtworkNeeded(hub.key, "banner") },
+                topInset = 56.dp,
+                topContent = { LibraryFilters(filter, selectFilter, storeMask, changeStores) },
+                inlineActions = { hub ->
+                    val item = byPath[hub.key]
+                    if (item != null) {
+                        Button(
+                            onClick = { cb.onRun(item.shortcutPath) },
+                            modifier = Modifier.height(38.dp).gamepadFocusRing(11.dp),
+                            shape = RoundedCornerShape(11.dp),
+                            colors = if (hub.installed) ButtonDefaults.buttonColors(
+                                containerColor = com.winlator.cmod.steam.SteamOsPalette.Green,
+                                contentColor = Color(0xFF061A0E)
+                            ) else ButtonDefaults.buttonColors(),
+                            contentPadding = PaddingValues(horizontal = 14.dp)
+                        ) {
+                            Icon(if (hub.installed) Icons.Outlined.PlayArrow else Icons.Outlined.Download, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                uiStr(if (hub.installed) R.string.ui_play else R.string.steam_ui_download),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        FilledTonalIconButton(
+                            onClick = { cb.onAction(item.shortcutPath, LibraryComposeHost.ACTION_FAVORITE) },
+                            modifier = Modifier.size(38.dp).gamepadFocusRing(11.dp)
+                        ) {
+                            Icon(
+                                if (item.favorite) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,
+                                contentDescription = uiStr(R.string.ui_favorite),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { cb.onOpen(item.shortcutPath) },
+                            modifier = Modifier.height(38.dp).gamepadFocusRing(11.dp),
+                            shape = RoundedCornerShape(11.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp)
+                        ) {
+                            Icon(Icons.Outlined.Info, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(uiStr(R.string.ui_view_details), style = MaterialTheme.typography.labelMedium)
+                        }
+                        IconButton(onClick = { menu = item }) {
+                            Icon(Icons.Outlined.MoreVert, uiStr(R.string.ui_more_options), tint = Color.White)
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 14.dp)) {
+                LibraryLandscapeHeader(
+                    activity = activity,
+                    layoutMode = landscapeLayoutMode,
+                    onArtwork = true,
+                    onAddGames = { activity?.navigateToMainDestination(R.id.main_menu_file_manager) },
+                    onCycleLayout = ::cycleLandscapeLayout
+                )
+            }
+        }
+        menu?.let { LibraryItemMenuCompat(it, cb) { menu = null } }
+        return
     }
 
     if (landscape && visible.isNotEmpty() && landscapeLayoutMode == 0) {
@@ -208,7 +323,7 @@ internal fun LibraryRoot(
                     activity = activity,
                     layoutMode = landscapeLayoutMode,
                     onArtwork = true,
-                    onAddGames = { showAddGames.value = true },
+                    onAddGames = { activity?.navigateToMainDestination(R.id.main_menu_file_manager) },
                     onCycleLayout = ::cycleLandscapeLayout
                 )
                 Spacer(Modifier.height(7.dp))
@@ -228,7 +343,7 @@ internal fun LibraryRoot(
                 activity = activity,
                 layoutMode = landscapeLayoutMode,
                 onArtwork = false,
-                onAddGames = { showAddGames.value = true },
+                onAddGames = { activity?.navigateToMainDestination(R.id.main_menu_file_manager) },
                 onCycleLayout = ::cycleLandscapeLayout
             )
             Spacer(Modifier.height(7.dp))
@@ -276,7 +391,26 @@ internal fun LibraryRoot(
                 modifier = Modifier.weight(1f)
             )
         } else {
-            val scroll = rememberLazyGridState(cache?.libraryIndex ?: 0, cache?.libraryOffset ?: 0)
+            val initialSelectedIdx = remember(selectedShortcutPath.value, visible.size) {
+                val target = selectedShortcutPath.value
+                if (target != null) visible.indexOfFirst { it.shortcutPath == target }.takeIf { it >= 0 } else null
+            }
+            val scroll = rememberLazyGridState(
+                initialFirstVisibleItemIndex = initialSelectedIdx ?: (cache?.libraryIndex ?: 0),
+                initialFirstVisibleItemScrollOffset = if (initialSelectedIdx != null) 0 else (cache?.libraryOffset ?: 0)
+            )
+            var restoredPath by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(visible.size, selectedShortcutPath.value) {
+                val target = selectedShortcutPath.value ?: return@LaunchedEffect
+                if (restoredPath == target) return@LaunchedEffect
+                val idx = visible.indexOfFirst { it.shortcutPath == target }
+                if (idx >= 0) {
+                    restoredPath = target
+                    if (scroll.firstVisibleItemIndex != idx) {
+                        scroll.scrollToItem(idx)
+                    }
+                }
+            }
             LaunchedEffect(scroll, cache) {
                 snapshotFlow { scroll.firstVisibleItemIndex to scroll.firstVisibleItemScrollOffset }
                     .collect { (index, offset) ->
@@ -314,8 +448,24 @@ private fun LandscapeSplitLibrary(
     cb: LibraryCallbacks,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("library_compose_state", android.content.Context.MODE_PRIVATE) }
     val selection = remember(visible, selectedShortcutPath.value) {
         visible.firstOrNull { it.shortcutPath == selectedShortcutPath.value } ?: visible.firstOrNull()
+    }
+    val selectedIndex = remember(visible, selection?.shortcutPath) {
+        selection?.let { sel -> visible.indexOfFirst { it.shortcutPath == sel.shortcutPath } }?.coerceAtLeast(0) ?: 0
+    }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex)
+    var restoredSplitPath by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(visible.size, selectedShortcutPath.value) {
+        val target = selectedShortcutPath.value ?: return@LaunchedEffect
+        if (restoredSplitPath == target) return@LaunchedEffect
+        val idx = visible.indexOfFirst { it.shortcutPath == target }
+        if (idx >= 0) {
+            restoredSplitPath = target
+            listState.scrollToItem(idx)
+        }
     }
     val accent = com.winlator.cmod.ui.theme.controlAccentColor()
     Row(
@@ -323,6 +473,7 @@ private fun LandscapeSplitLibrary(
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         androidx.compose.foundation.lazy.LazyColumn(
+            state = listState,
             modifier = Modifier.weight(0.38f).fillMaxHeight(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(bottom = 14.dp)
@@ -331,8 +482,11 @@ private fun LandscapeSplitLibrary(
                 RequestArtworkCompat(item, cb)
                 val selected = item.id == selection?.id
                 Surface(
-                    modifier = Modifier.fillMaxWidth().height(72.dp).combinedClickable(
-                        onClick = { selectedShortcutPath.value = item.shortcutPath },
+                    modifier = Modifier.fillMaxWidth().height(72.dp).gamepadFocusRing(13.dp).combinedClickable(
+                        onClick = {
+                            selectedShortcutPath.value = item.shortcutPath
+                            prefs.edit().putString("selected_shortcut_path", item.shortcutPath).apply()
+                        },
                         onLongClick = { cb.onAction(item.shortcutPath, LibraryComposeHost.ACTION_SETTINGS) }
                     ),
                     shape = RoundedCornerShape(13.dp),
@@ -460,26 +614,35 @@ private fun LibraryLandscapeHeader(
         Row(
             modifier = Modifier.align(Alignment.CenterStart),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
                 uiStr(R.string.library),
                 color = if (onArtwork) Color.White else MaterialTheme.colorScheme.onBackground,
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Medium
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(4.dp))
             LibraryTopIcon(
                 when (layoutMode) {
                     0 -> Icons.Outlined.ViewList
                     1 -> Icons.Outlined.GridView
-                    else -> Icons.Outlined.Photo
+                    2 -> Icons.Outlined.Photo
+                    else -> Icons.Outlined.ViewCarousel
                 },
                 uiStr(if (layoutMode == 2) R.string.ui_list_view else R.string.ui_grid_view),
                 onCycleLayout,
                 onArtwork
             )
             LibraryTopIcon(Icons.Outlined.Add, uiStr(R.string.ui_add_games), onAddGames, onArtwork)
+            LibraryTopIcon(
+                Icons.Outlined.ShoppingBag,
+                uiStr(R.string.steam_ui_stores),
+                { activity?.startActivity(Intent(activity, com.winlator.cmod.steam.StoresActivity::class.java)) },
+                onArtwork
+            )
         }
         Surface(
             modifier = Modifier.align(Alignment.Center),
@@ -516,19 +679,19 @@ private fun LibraryTopIcon(icon: ImageVector, label: String, click: () -> Unit, 
     }
     Surface(
         onClick = click,
-        modifier = Modifier.padding(horizontal = 2.dp),
+        modifier = Modifier.padding(horizontal = 1.dp).gamepadFocusRing(11.dp),
         shape = RoundedCornerShape(11.dp),
         color = background,
         contentColor = content,
         border = if (onArtwork) BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)) else null
-    ) { Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) { Icon(icon, label, modifier = Modifier.size(20.dp)) } }
+    ) { Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) { Icon(icon, label, modifier = Modifier.size(18.dp)) } }
 }
 
 @Composable
 private fun LibraryAddGamesChoice(label: String, icon: ImageVector, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().gamepadFocusRing(14.dp),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .35f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -574,13 +737,27 @@ private fun LibraryFilters(filter: LibraryFilter, select: (LibraryFilter) -> Uni
             LibraryFilterChip(option.name, option == filter) { select(option) }
         }
         Box {
-            OutlinedButton(onClick = { expanded = true }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
-                Icon(Icons.Outlined.SportsEsports, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp)); Text(uiStr(R.string.steam_ui_stores)); Icon(Icons.Outlined.ExpandMore, null)
+            val filtered = mask != 31
+            Surface(
+                onClick = { expanded = true },
+                modifier = Modifier.gamepadFocusRing(10.dp),
+                shape = RoundedCornerShape(10.dp),
+                color = if (filtered) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
+                border = BorderStroke(1.dp, if (filtered) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(Icons.Outlined.ShoppingBag, null, Modifier.size(16.dp))
+                    Text(uiStr(R.string.steam_ui_stores), style = MaterialTheme.typography.labelLarge)
+                    Icon(Icons.Outlined.ExpandMore, null, Modifier.size(16.dp))
+                }
             }
             DropdownMenu(expanded, { expanded = false }) {
-                DropdownMenuItem(text = { Text(uiStr(R.string.gog_all_stores)) }, leadingIcon = { Checkbox(mask == 15, null) }, onClick = { stores(if (mask == 15) 0 else 15) })
-                listOf(1 to uiStr(R.string.gog_local_games), 2 to "Steam", 4 to "GOG", 8 to "itch.io").forEach { (bit, name) ->
+                DropdownMenuItem(text = { Text(uiStr(R.string.gog_all_stores)) }, leadingIcon = { Checkbox(mask == 31, null) }, onClick = { stores(if (mask == 31) 0 else 31) })
+                listOf(1 to uiStr(R.string.gog_local_games), 2 to "Steam", 4 to "GOG", 8 to "itch.io", 16 to "Epic Games").forEach { (bit, name) ->
                     DropdownMenuItem(text = { Text(name) }, leadingIcon = { Checkbox(mask and bit != 0, null) }, onClick = { stores(mask xor bit) })
                 }
                 androidx.compose.material3.HorizontalDivider()
@@ -601,6 +778,7 @@ private fun LibraryFilters(filter: LibraryFilter, select: (LibraryFilter) -> Uni
 private fun LibraryFilterChip(label: String, selected: Boolean, click: () -> Unit) {
     Surface(
         onClick = click,
+        modifier = Modifier.gamepadFocusRing(10.dp),
         shape = RoundedCornerShape(10.dp),
         color = if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -612,7 +790,7 @@ private fun LibraryFilterChip(label: String, selected: Boolean, click: () -> Uni
 internal fun CompactArtworkCard(item: LibraryItem, cb: LibraryCallbacks) {
     RequestArtworkCompat(item, cb)
     Surface(
-        modifier = Modifier.fillMaxWidth().height(92.dp).combinedClickable(
+        modifier = Modifier.fillMaxWidth().height(92.dp).gamepadFocusRing(15.dp).combinedClickable(
             onClick = { cb.onOpen(item.shortcutPath) },
             onLongClick = { cb.onAction(item.shortcutPath, LibraryComposeHost.ACTION_SETTINGS) }
         ),
@@ -660,7 +838,7 @@ internal fun CompactArtworkCard(item: LibraryItem, cb: LibraryCallbacks) {
 internal fun CoverArtworkCard(item: LibraryItem, cb: LibraryCallbacks) {
     RequestArtworkCompat(item, cb)
     Surface(
-        modifier = Modifier.fillMaxWidth().combinedClickable(
+        modifier = Modifier.fillMaxWidth().gamepadFocusRing(16.dp).combinedClickable(
             onClick = { cb.onOpen(item.shortcutPath) },
             onLongClick = { cb.onAction(item.shortcutPath, LibraryComposeHost.ACTION_SETTINGS) }
         ),

@@ -173,9 +173,78 @@ public class InputControlsManager {
         if (file.isFile() && file.delete()) profiles.remove(profile);
     }
 
+    private static final String EMBEDDED_PREFIX = "embedded://";
+
+    private static File getCustomIconsDir() {
+        File dir = new File(Environment.getExternalStorageDirectory(), "winlator/custom_icons");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    private static String shortContentHash(byte[] bytes) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(bytes);
+            StringBuilder sb = new StringBuilder(16);
+            for (int i = 0; i < 8; i++) sb.append(String.format("%02x", digest[i] & 0xff));
+            return sb.toString();
+        } catch (Exception e) {
+            return String.valueOf(java.util.Arrays.hashCode(bytes) & 0x7fffffff);
+        }
+    }
+
+    private static void extractEmbeddedImages(JSONObject data) {
+        JSONObject embedded = data.optJSONObject("customImages");
+        if (embedded == null || embedded.length() == 0) return;
+
+        java.util.HashMap<String, String> extractedPaths = new java.util.HashMap<>();
+        File iconsDir = getCustomIconsDir();
+        java.util.Iterator<String> keys = embedded.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            String b64 = embedded.optString(key, "");
+            if (b64.isEmpty()) continue;
+            try {
+                byte[] bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+                if (bytes == null || bytes.length == 0) continue;
+                File outFile = new File(iconsDir, "imported_" + shortContentHash(bytes) + ".png");
+                if (!outFile.isFile() || outFile.length() == 0) {
+                    try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
+                        fos.write(bytes);
+                    }
+                }
+                extractedPaths.put(key, outFile.getAbsolutePath());
+            } catch (Exception ignored) {}
+        }
+
+        org.json.JSONArray elements = data.optJSONArray("elements");
+        if (elements != null) {
+            for (int i = 0; i < elements.length(); i++) {
+                JSONObject el = elements.optJSONObject(i);
+                if (el == null) continue;
+                remapEmbeddedPath(el, "customIconPath", extractedPaths);
+                remapEmbeddedPath(el, "customThumbPath", extractedPaths);
+            }
+        }
+        data.remove("customImages");
+    }
+
+    private static void remapEmbeddedPath(JSONObject el, String field, java.util.HashMap<String, String> map) {
+        String val = el.optString(field, "");
+        if (val.startsWith(EMBEDDED_PREFIX)) {
+            String key = val.substring(EMBEDDED_PREFIX.length());
+            String localPath = map.get(key);
+            try {
+                if (localPath != null) el.put(field, localPath);
+                else el.remove(field);
+            } catch (JSONException ignored) {}
+        }
+    }
+
     public ControlsProfile importProfile(JSONObject data) {
         try {
             if (!data.has("id") || !data.has("name")) return null;
+            extractEmbeddedImages(data);
             int newId = ++maxProfileId;
             File newFile = ControlsProfile.getProfileFile(context, newId);
             data.put("id", newId);
@@ -203,6 +272,29 @@ public class InputControlsManager {
         }
     }
 
+    private static void maybeEmbedPath(
+            JSONObject el,
+            String field,
+            java.util.HashMap<String, String> pathToKey,
+            JSONObject customImages
+    ) {
+        String rawPath = el.optString(field, "");
+        if (rawPath.isEmpty() || rawPath.startsWith(EMBEDDED_PREFIX)) return;
+        File file = new File(rawPath);
+        if (!file.isFile() || file.length() <= 0 || file.length() > 4 * 1024 * 1024) return;
+        try {
+            String key = pathToKey.get(rawPath);
+            if (key == null) {
+                byte[] bytes = FileUtils.read(file);
+                if (bytes == null || bytes.length == 0) return;
+                key = "img_" + pathToKey.size() + ".png";
+                pathToKey.put(rawPath, key);
+                customImages.put(key, android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP));
+            }
+            el.put(field, EMBEDDED_PREFIX + key);
+        } catch (Exception ignored) {}
+    }
+
     public File exportProfile(ControlsProfile profile) {
         File destination;
         SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(context);
@@ -214,7 +306,38 @@ public class InputControlsManager {
         else {
             destination = new File(SettingsFragment.DEFAULT_WINLATOR_PATH, "profiles/" + profile.getName() + ".icp");
         }
-        FileUtils.copy(ControlsProfile.getProfileFile(context, profile.id), destination);
+
+        File sourceFile = ControlsProfile.getProfileFile(context, profile.id);
+        boolean wroteBundled = false;
+        try {
+            String raw = FileUtils.readString(sourceFile);
+            if (raw != null && !raw.isEmpty()) {
+                JSONObject data = new JSONObject(raw);
+                org.json.JSONArray elements = data.optJSONArray("elements");
+                if (elements != null) {
+                    JSONObject customImages = new JSONObject();
+                    java.util.HashMap<String, String> pathToKey = new java.util.HashMap<>();
+                    for (int i = 0; i < elements.length(); i++) {
+                        JSONObject el = elements.optJSONObject(i);
+                        if (el == null) continue;
+                        maybeEmbedPath(el, "customIconPath", pathToKey, customImages);
+                        maybeEmbedPath(el, "customThumbPath", pathToKey, customImages);
+                    }
+                    if (customImages.length() > 0) {
+                        data.put("customImages", customImages);
+                        if (destination.getParentFile() != null && !destination.getParentFile().exists()) {
+                            destination.getParentFile().mkdirs();
+                        }
+                        FileUtils.writeString(destination, data.toString());
+                        wroteBundled = true;
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+
+        if (!wroteBundled) {
+            FileUtils.copy(sourceFile, destination);
+        }
         MediaScannerConnection.scanFile(context, new String[]{destination.getAbsolutePath()}, null, null);
         return destination.isFile() ? destination : null;
     }

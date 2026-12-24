@@ -12,6 +12,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.winlator.cmod.R
 import com.winlator.cmod.container.Shortcut
+import com.winlator.cmod.ui.bindOverlayOwners
 import com.winlator.cmod.ui.library.GameSavesComposeDialog
 import com.winlator.cmod.ui.theme.WinZTheme
 import com.winlator.cmod.ui.uiStr
@@ -158,22 +159,33 @@ object SteamCloud {
         }.onFailure { android.util.Log.w("SteamCloud", "Graceful shutdown did not complete", it) }
     }
     fun showStatus(fragment: Fragment, id: Int, shortcut: Shortcut) {
-        panel(fragment.requireActivity(), "steam-cloud-status") { close ->
+        val activity = fragment.activity as? ComponentActivity ?: return
+        panel(activity, "steam-cloud-status") { close ->
             SteamNativeCloudPanel(id, shortcut.container, close, onBackup = {
                 close()
-                GameSavesComposeDialog.show(fragment, shortcut)
+                if (fragment.isAdded) GameSavesComposeDialog.show(fragment, shortcut)
             })
         }
     }
     fun showNative(fragment: Fragment, id: Int, shortcut: Shortcut) {
-        panel(fragment.requireActivity(), "steam-native-cloud") { close -> SteamNativeCloudPanel(id, shortcut.container, close) }
+        val activity = fragment.activity as? ComponentActivity ?: return
+        panel(activity, "steam-native-cloud") { close -> SteamNativeCloudPanel(id, shortcut.container, close) }
     }
     private fun panel(activity: ComponentActivity, tag: String, content: @Composable (() -> Unit) -> Unit) {
-        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        val root = activity.findViewById<ViewGroup>(android.R.id.content) ?: return
         if (root.findViewWithTag<android.view.View>(tag) != null) return
-        val view = ComposeView(activity).apply { this.tag = tag; setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed) }
-        val close = { view.disposeComposition(); root.removeView(view) }
+        val view = ComposeView(activity).apply {
+            this.tag = tag
+            bindOverlayOwners(activity)
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        }
+        val close = {
+            if (view.parent === root) {
+                view.disposeComposition()
+                root.removeView(view)
+            }
+        }
         view.setContent { WinZTheme { content(close) } }
-        root.addView(view)
+        root.addView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 }

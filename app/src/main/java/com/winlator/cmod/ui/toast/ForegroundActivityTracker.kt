@@ -31,6 +31,7 @@ object ForegroundActivityTracker {
             override fun onActivityPaused(activity: Activity) {
                 if (currentRef?.get() === activity) currentRef = null
                 com.winlator.cmod.ui.input.UiControllerWindowHook.onPaused(activity)
+                com.winlator.cmod.ui.input.ControllerConnectionMonitor.onActivityPaused(activity)
             }
 
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {

@@ -36,6 +36,10 @@ import java.util.concurrent.TimeUnit
 
 internal object SteamStoreMetadata {
     private val cache = android.util.LruCache<Int, String>(32)
+    private val newsCache = android.util.LruCache<Int, String>(32)
+    private val titleAppIdCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val friendGamesCache = java.util.concurrent.ConcurrentHashMap<Long, Map<Int, Double>>()
+
     fun fetch(id: Int): JSONObject {
         cache.get(id)?.let { return JSONObject(it) }
         val connection = URL("https://store.steampowered.com/api/appdetails?appids=$id&cc=us&l=english").openConnection() as HttpURLConnection
@@ -50,6 +54,132 @@ internal object SteamStoreMetadata {
             data
         } finally { connection.disconnect() }
     }
+
+    fun fetchNews(id: Int): JSONArray {
+        newsCache.get(id)?.let { return JSONArray(it) }
+        val connection = URL("https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=$id&count=12&maxlength=420&format=json").openConnection() as HttpURLConnection
+        connection.connectTimeout = 10000
+        connection.readTimeout = 12000
+        connection.setRequestProperty("Accept", "application/json")
+        return try {
+            if (connection.responseCode != 200) return JSONArray()
+            val text = connection.inputStream.bufferedReader().use { it.readText().take(600000) }
+            val items = JSONObject(text).optJSONObject("appnews")?.optJSONArray("newsitems") ?: return JSONArray()
+            newsCache.put(id, items.toString())
+            items
+        } finally { connection.disconnect() }
+    }
+
+    fun findSteamAppIdByTitle(title: String): Int? {
+        val clean = title.trim()
+        if (clean.length < 2) return null
+        val key = clean.lowercase()
+        titleAppIdCache[key]?.let { return it.takeIf { id -> id > 0 } }
+        val encoded = Uri.encode(clean)
+        val connection = URL("https://store.steampowered.com/api/storesearch/?term=$encoded&l=english&cc=US").openConnection() as HttpURLConnection
+        connection.connectTimeout = 8000
+        connection.readTimeout = 10000
+        connection.setRequestProperty("Accept", "application/json")
+        return try {
+            if (connection.responseCode != 200) {
+                titleAppIdCache[key] = -1
+                return null
+            }
+            val text = connection.inputStream.bufferedReader().use { it.readText().take(250000) }
+            val items = JSONObject(text).optJSONArray("items") ?: JSONArray()
+            val normTarget = normalizeTitle(clean)
+            var matchedId = -1
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                val name = item.optString("name")
+                val id = item.optInt("id", -1)
+                if (id <= 0) continue
+                val normName = normalizeTitle(name)
+                if (normName == normTarget) {
+                    matchedId = id
+                    break
+                }
+                if (matchedId < 0 && (normName.contains(normTarget) || normTarget.contains(normName))) {
+                    matchedId = id
+                }
+            }
+            titleAppIdCache[key] = matchedId
+            matchedId.takeIf { it > 0 }
+        } catch (_: Exception) {
+            null
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun normalizeTitle(raw: String): String =
+        raw.lowercase().replace(Regex("[^a-z0-9]+"), "")
+
+    /**
+     * Checks which friends currently play or have previously played [appId].
+     * Uses each friend's public Steam games XML (cached per friend for the session) — no API key required.
+     */
+    fun fetchFriendsWhoPlayed(appId: Int, friends: List<SteamSocial.Friend>): List<Pair<SteamSocial.Friend, Double>> {
+        if (appId <= 0 || friends.isEmpty()) return emptyList()
+        val ordered = friends.sortedWith(
+            compareByDescending<SteamSocial.Friend> { it.app == appId }
+                .thenByDescending { it.app > 0 }
+                .thenByDescending { it.state > 0 }
+        ).take(24)
+
+        val result = mutableListOf<Pair<SteamSocial.Friend, Double>>()
+        for (friend in ordered) {
+            if (friend.app == appId) {
+                val hrs = friendGamesCache[friend.id]?.get(appId) ?: -1.0
+                result.add(friend to hrs)
+                continue
+            }
+            val owned = friendGamesCache[friend.id] ?: fetchFriendGamesXml(friend.id).also {
+                friendGamesCache[friend.id] = it
+            }
+            val hours = owned[appId]
+            if (hours != null) {
+                result.add(friend to hours)
+            }
+        }
+        return result
+    }
+
+    private fun fetchFriendGamesXml(steamId: Long): Map<Int, Double> {
+        val connection = URL("https://steamcommunity.com/profiles/$steamId/games?tab=all&xml=1").openConnection() as HttpURLConnection
+        connection.connectTimeout = 5000
+        connection.readTimeout = 7000
+        return try {
+            if (connection.responseCode != 200) return emptyMap()
+            val xml = connection.inputStream.bufferedReader().use { it.readText().take(900000) }
+            if (!xml.contains("<games>")) return emptyMap()
+            val map = HashMap<Int, Double>()
+            val gameBlocks = Regex("<game>(.*?)</game>", RegexOption.DOT_MATCHES_ALL).findAll(xml)
+            val idRegex = Regex("<appID>(\\d+)</appID>")
+            val hoursRegex = Regex("<hoursOnRecord>([\\d.,]+)</hoursOnRecord>")
+            for (match in gameBlocks) {
+                val block = match.groupValues[1]
+                val appId = idRegex.find(block)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+                val hrs = hoursRegex.find(block)?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull() ?: 0.0
+                map[appId] = hrs
+            }
+            map
+        } catch (_: Exception) {
+            emptyMap()
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun isPatchOrUpdate(item: JSONObject): Boolean {
+        val feed = item.optString("feedname").lowercase()
+        val label = item.optString("feedlabel").lowercase()
+        val title = item.optString("title").lowercase()
+        return feed == "steam_community_announcements" ||
+            label.contains("announcement") ||
+            Regex("\\b(patch|update|hotfix|changelog|release notes|notes|v\\d+\\.\\d+)\\b").containsMatchIn(title)
+    }
+
     fun cloudListing(id: Int): JSONObject {
         val future = CompletableFuture<JSONObject>()
         SteamSession.work {
@@ -64,9 +194,16 @@ internal object SteamStoreMetadata {
 }
 
 @Composable
-internal fun SteamStoreDetails(id: Int, installed: Boolean, state: SteamUiSnapshot) {
+internal fun SteamStoreDetails(id: Int, installed: Boolean, state: SteamUiSnapshot, inline: Boolean = false) {
     val context = LocalContext.current
     var tab by remember(id) { mutableIntStateOf(0) }
+    val allFriends by SteamSocial.friends.collectAsState()
+    val friendsWhoPlayed by produceState<List<Pair<SteamSocial.Friend, Double>>>(emptyList(), id, tab, allFriends.size) {
+        if (tab != 5) return@produceState
+        value = withContext(Dispatchers.IO) {
+            runCatching { SteamStoreMetadata.fetchFriendsWhoPlayed(id, allFriends) }.getOrDefault(emptyList())
+        }
+    }
     var branch by remember(id) { mutableStateOf(SteamInstallOptions.branch(context, id)) }
     var language by remember(id) { mutableStateOf(SteamInstallOptions.language(context, id)) }
     var branchMenu by remember { mutableStateOf(false) }
@@ -132,20 +269,30 @@ internal fun SteamStoreDetails(id: Int, installed: Boolean, state: SteamUiSnapsh
         uiStr(R.string.steam_ui_achievements),
         uiStr(R.string.steam_store_dlc),
         uiStr(R.string.steam_store_cloud),
-        uiStr(R.string.steam_store_media)
+        uiStr(R.string.steam_store_media),
+        uiStr(R.string.steam_store_news)
     )
     LaunchedEffect(tab, id, state.signedIn) {
         if (tab == 1 && state.signedIn && !state.gameActive) SteamUserData.refreshAchievements(context, id)
     }
-    Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
-        ScrollableTabRow(selectedTabIndex = tab, edgePadding = 12.dp) {
+    Column(Modifier.fillMaxWidth().padding(top = if (inline) 4.dp else 10.dp)) {
+        ScrollableTabRow(
+            selectedTabIndex = tab,
+            edgePadding = 12.dp,
+            containerColor = if (inline) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.surface
+        ) {
             tabs.forEachIndexed { index, title ->
                 Tab(selected = tab == index, onClick = { tab = index }, text = { Text(title, maxLines = 1) })
             }
         }
-        Column(
+        val bodyModifier = if (inline) {
+            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp)
+        } else {
             Modifier.fillMaxWidth().heightIn(min = 96.dp, max = 270.dp).verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 12.dp),
+                .padding(horizontal = 18.dp, vertical = 12.dp)
+        }
+        Column(
+            bodyModifier,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             when (tab) {
@@ -349,6 +496,158 @@ internal fun SteamStoreDetails(id: Int, installed: Boolean, state: SteamUiSnapsh
                                 TextButton(enabled = url.startsWith("https://"), onClick = {
                                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                                 }) { Icon(Icons.Outlined.PlayCircleOutline, null); Spacer(Modifier.width(6.dp)); Text(movie.optString("name").ifBlank { uiStr(R.string.steam_store_videos) }, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            }
+                        }
+                    }
+                }
+                5 -> {
+                    if (friendsWhoPlayed.isNotEmpty()) {
+                        val playingNow = friendsWhoPlayed.filter { it.first.app == id }
+                        val playedBefore = friendsWhoPlayed.filter { it.first.app != id }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f)
+                        ) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    uiStr(R.string.steam_friends),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                )
+                                if (playingNow.isNotEmpty()) {
+                                    Text(
+                                        "PLAYING NOW",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SteamOsPalette.Green
+                                    )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        items(playingNow, key = { it.first.id }) { (friend, _) ->
+                                            Row(
+                                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                SteamFriendAvatar(friend)
+                                                Text(friend.name, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                            }
+                                        }
+                                    }
+                                }
+                                if (playedBefore.isNotEmpty()) {
+                                    Text(
+                                        "PLAYED PREVIOUSLY (${playedBefore.size})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        items(playedBefore, key = { it.first.id }) { (friend, hours) ->
+                                            Surface(
+                                                shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+                                            ) {
+                                                Row(
+                                                    Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    SteamFriendAvatar(friend)
+                                                    Column {
+                                                        Text(friend.name, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                        if (hours > 0.0) {
+                                                            Text(
+                                                                "%.1f h".format(hours),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val news by produceState<JSONArray?>(null, id) {
+                        value = withContext(Dispatchers.IO) {
+                            runCatching { SteamStoreMetadata.fetchNews(id) }.getOrDefault(JSONArray())
+                        }
+                    }
+                    val list = news
+                    if (list == null) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    } else if (list.length() == 0) {
+                        Text(uiStr(R.string.steam_store_no_news), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        for (i in 0 until list.length()) {
+                            val item = list.optJSONObject(i) ?: continue
+                            val headline = item.optString("title").trim()
+                            val author = item.optString("author").ifBlank { item.optString("feedlabel") }.trim()
+                            val ts = item.optLong("date", 0L)
+                            val isPatch = SteamStoreMetadata.isPatchOrUpdate(item)
+                            val body = item.optString("contents")
+                                .replace(Regex("<[^>]+>"), " ")
+                                .replace(Regex("\\[[^\\]]+\\]"), " ")
+                                .replace(Regex("\\s+"), " ")
+                                .trim()
+                            val url = item.optString("url")
+                            Surface(
+                                onClick = {
+                                    if (url.startsWith("http")) {
+                                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            ) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Row(
+                                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (isPatch) {
+                                            Surface(
+                                                shape = androidx.compose.foundation.shape.RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                                            ) {
+                                                Text(
+                                                    "Patch / Update",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        if (ts > 0L) {
+                                            Text(
+                                                DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(ts * 1000L)),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        if (author.isNotBlank()) {
+                                            Text(
+                                                "· $author",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        headline.ifBlank { uiStr(R.string.steam_store_news) },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (body.isNotBlank()) {
+                                        Text(body, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
                             }
                         }
                     }

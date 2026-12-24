@@ -885,4 +885,22 @@ E.g. <b>META</b> for <i>META key</i>, \n
     <string name="ui_frame_pacing">Frame Pacing</string>
     <string name="ui_frame_pacing_summary">Vulkan pacer with 1-frame queue limit and unbuffered input (requires FPS limit)</string>
     <string name="ui_swipeable">Swipeable</string>
+    <string name="egs_login_help">Sign in to your Epic Games account. If the embedded browser asks for a verification challenge, you can also open the login page in your browser and paste the authorization code.</string>
+    <string name="egs_open_browser">Open in browser</string>
+    <string name="egs_paste_code">Authorization code</string>
+    <string name="egs_manual_code_toggle">Paste code manually</string>
+    <string name="egs_use_webview">Use in-app browser</string>
+    <string name="egs_achievements_title">Achievements</string>
+    <string name="egs_achievements_progress">%1$d / %2$d unlocked</string>
+    <string name="egs_achievements_empty">No Epic achievements found for this title.</string>
+    <string name="egs_cloud_saves_title">Cloud Saves</string>
+    <string name="egs_cloud_download">Download saves</string>
+    <string name="egs_cloud_upload">Upload saves</string>
+    <string name="egs_cloud_syncing">Syncing cloud saves…</string>
+    <string name="egs_cloud_downloaded">Downloaded %1$d save file(s).</string>
+    <string name="egs_cloud_uploaded">Uploaded %1$d save file(s).</string>
+    <string name="egs_cloud_none">No cloud saves found.</string>
+    <string name="egs_cloud_no_local">No local save files found in container.</string>
+    <string name="egs_verifying">Verifying files…</string>
+    <string name="egs_assembling">Assembling game files…</string>
 </resources>

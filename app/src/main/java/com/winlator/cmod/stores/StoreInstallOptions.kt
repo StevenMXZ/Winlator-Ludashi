@@ -62,9 +62,12 @@ internal fun preferredStoreUpload(uploads: List<StoreUpload>, locale: Locale): I
         loading = true; error = ""
         val result = withContext(Dispatchers.IO) { runCatching {
             val list = ContainerManager(context).containers
-            val ready = if (extra != null && signedIn && canDownload) ItchApi.resolve(context, game!!) else game
-            val files = if (!signedIn || !canDownload) emptyList() else if (extra == null) GogApi.installers(GogApi.get(context, "https://api.gog.com/products/$gameId?expand=downloads"))
-                else ItchConnector.uploads(context, ready!!).map { JSONObject().put("id", it.id).put("name", it.name).put("size", it.size).put("metadata", it.metadata) }
+            val ready = if (extra == LudashiStore.ITCH && signedIn && canDownload) ItchApi.resolve(context, game!!) else game
+            val files = if (!signedIn || !canDownload) emptyList() else when (extra) {
+                null -> GogApi.installers(GogApi.get(context, "https://api.gog.com/products/$gameId?expand=downloads"))
+                LudashiStore.ITCH -> ItchConnector.uploads(context, ready!!).map { JSONObject().put("id", it.id).put("name", it.name).put("size", it.size).put("metadata", it.metadata) }
+                LudashiStore.EPIC -> EgsCatalog.fetchDownloadOptions(context, ready!!).map { JSONObject().put("id", it.id).put("name", it.name).put("size", it.size).put("metadata", it.metadata) }
+            }
             Triple(list, files, ready)
         } }
         result.onSuccess { (list, files, ready) ->
@@ -92,8 +95,10 @@ internal fun preferredStoreUpload(uploads: List<StoreUpload>, locale: Locale): I
                     withContext(Dispatchers.IO) { runCatching { StoreSessions.keepGame(context, resolved ?: game!!) } }.onFailure { error = it.message.orEmpty() }
                 }
             }, modifier = Modifier.fillMaxWidth()) { Text(uiStr(R.string.store_add_library)) }
-            OutlinedButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(gameId))) }, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Outlined.OpenInNew, null); Spacer(Modifier.width(8.dp)); Text(uiStr(if (canDownload) R.string.store_view_on_itch else R.string.store_get_game))
+            if (extra == LudashiStore.ITCH) {
+                OutlinedButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(gameId))) }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Outlined.OpenInNew, null); Spacer(Modifier.width(8.dp)); Text(uiStr(if (canDownload) R.string.store_view_on_itch else R.string.store_get_game))
+                }
             }
         }
         if (!canDownload) return@Column

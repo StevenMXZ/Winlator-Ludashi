@@ -81,7 +81,7 @@ public class ControlsEditorActivity extends AppCompatActivity {
         }, 500);
     }
 
-    private Bitmap loadAndScaleBitmap(String path) {
+    private static Bitmap loadAndScaleBitmap(String path) {
         final int MAX_DIM = 256;
         Bitmap bmp = null;
         try {
@@ -106,74 +106,81 @@ public class ControlsEditorActivity extends AppCompatActivity {
                     return null;
                 }
                 float scale = Math.min((float) MAX_DIM / sampled.getWidth(), (float) MAX_DIM / sampled.getHeight());
-                bmp = Bitmap.createScaledBitmap(sampled, (int)(sampled.getWidth() * scale), (int)(sampled.getHeight() * scale), true);
+                bmp = Bitmap.createScaledBitmap(sampled, Math.max(1, (int)(sampled.getWidth() * scale)), Math.max(1, (int)(sampled.getHeight() * scale)), true);
                 if (!sampled.isRecycled()) sampled.recycle();
-                Log.i("Icons", "Auto-scaled " + new File(path).getName() +
-                    " from " + opts.outWidth + "x" + opts.outHeight + " to " + bmp.getWidth() + "x" + bmp.getHeight());
             }
         } catch (Exception e) {
             Log.e("Icons", "Exception loading " + path + ": " + e.getMessage());
         }
-        if (bmp == null) Log.w("Icons", "Final decode returned null for " + path);
         return bmp;
+    }
+
+    public static boolean applyPickedIcon(
+            android.content.Context context,
+            Uri uri,
+            ControlElement element,
+            int overrideId,
+            ControlsProfile profile,
+            InputControlsView view
+    ) {
+        if (context == null || uri == null) return false;
+        try {
+            File iconsDir = getCustomIconsDir();
+            if (!iconsDir.exists()) iconsDir.mkdirs();
+
+            File dest = overrideId >= 0
+                    ? getBuiltinOverridePath(overrideId)
+                    : new File(iconsDir, "icon_" + System.currentTimeMillis() + ".png");
+
+            try (InputStream in = context.getContentResolver().openInputStream(uri);
+                 java.io.FileOutputStream out = new java.io.FileOutputStream(dest)) {
+                if (in == null) return false;
+                byte[] buf = new byte[4096];
+                int len;
+                while ((len = in.read(buf)) > 0) out.write(buf, 0, len);
+            }
+
+            Bitmap loaded = loadAndScaleBitmap(dest.getAbsolutePath());
+            if (loaded == null) {
+                dest.delete();
+                AppUtils.showToast(context, R.string.unable_to_set_icon);
+                return false;
+            }
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(dest)) {
+                loaded.compress(Bitmap.CompressFormat.PNG, 100, fos);
+            }
+            loaded.recycle();
+
+            if (view != null) view.invalidateIconCache();
+
+            if (element != null && overrideId < 0) {
+                if (overrideId == -2) {
+                    element.setCustomThumbPath(dest.getAbsolutePath());
+                } else {
+                    element.setCustomIconPath(dest.getAbsolutePath());
+                    element.setIconId(0);
+                }
+                if (profile != null) profile.save();
+            }
+            if (view != null) view.invalidate();
+            return true;
+        } catch (Exception e) {
+            Log.e("Icons", "Error saving picked icon: " + e.getMessage());
+            AppUtils.showToast(context, R.string.unable_to_set_icon);
+            return false;
+        }
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == PICK_ICON_REQUEST && resultCode == Activity.RESULT_OK
-                && data != null) {
-            Uri uri = data.getData();
-            try {
-                File iconsDir = getCustomIconsDir();
-                if (!iconsDir.exists()) iconsDir.mkdirs();
-
-                File dest;
-                if (pendingBuiltinOverrideId >= 0) {
-                    dest = getBuiltinOverridePath(pendingBuiltinOverrideId);
-                    pendingBuiltinOverrideId = -1;
-                } else {
-                    dest = new File(iconsDir, "icon_" + System.currentTimeMillis() + ".png");
-                }
-
-                try (InputStream in = getContentResolver().openInputStream(uri);
-                     java.io.FileOutputStream out = new java.io.FileOutputStream(dest)) {
-                    byte[] buf = new byte[4096];
-                    int len;
-                    while ((len = in.read(buf)) > 0) out.write(buf, 0, len);
-                }
-
-                Bitmap loaded = loadAndScaleBitmap(dest.getAbsolutePath());
-                if (loaded == null) {
-                    dest.delete();
-                    Log.w("Icons", "Picked file is not a valid image or could not be decoded: " + uri);
-                    AppUtils.showToast(this, R.string.unable_to_set_icon);
-                    pendingIconElement = null;
-                    return;
-                }
-                if (loaded.getWidth() != -1) {
-                    try (java.io.FileOutputStream fos = new java.io.FileOutputStream(dest)) {
-                        loaded.compress(Bitmap.CompressFormat.PNG, 100, fos);
-                    }
-                }
-                loaded.recycle();
-
-                inputControlsView.invalidateIconCache();
-
-                if (pendingIconElement != null) {
-                    pendingIconElement.setCustomIconPath(dest.getAbsolutePath());
-                    pendingIconElement.setIconId(0);
-                    pendingIconElement = null;
-                    profile.save();
-                }
-                inputControlsView.invalidate();
-
+        if (requestCode == PICK_ICON_REQUEST && resultCode == Activity.RESULT_OK && data != null) {
+            ControlElement targetElement = pendingIconElement;
+            int targetOverride = pendingBuiltinOverrideId;
+            pendingIconElement = null;
+            pendingBuiltinOverrideId = -1;
+            if (applyPickedIcon(this, data.getData(), targetElement, targetOverride, profile, inputControlsView)) {
                 com.winlator.cmod.ui.inputcontrols.ControlsEditorComposeHost.refresh(editorView);
-            } catch (Exception e) {
-                Log.e("Icons", "Error saving picked icon: " + e.getMessage());
-                pendingIconElement = null;
-                pendingBuiltinOverrideId = -1;
-                AppUtils.showToast(this, R.string.unable_to_set_icon);
             }
         }
     }

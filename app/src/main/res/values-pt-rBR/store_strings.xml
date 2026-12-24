@@ -68,4 +68,19 @@
     <string name="controller_connected_title">Controle conectado</string>
     <string name="controller_connected_hint">D-Pad / Analógico · A Selecionar · B Voltar</string>
     <string name="controller_disconnected_title">Controle desconectado</string>
+    <string name="steam_invite_friend">Convidar para jogo</string>
+    <string name="steam_invite_link">Link de convite</string>
+    <string name="steam_invite_copy_link">Copiar link</string>
+    <string name="steam_invite_share_link">Compartilhar</string>
+    <string name="steam_invite_sent">Convite enviado para %1$s</string>
+    <string name="steam_invite_link_copied">Link de convite copiado</string>
+    <string name="steam_invite_choose_game">Escolher jogo</string>
+    <string name="steam_invite_lobby_hint">ID do lobby ou link steam:// (opcional)</string>
+    <string name="steam_invite_send">Enviar convite</string>
+    <string name="store_details_action">Detalhes</string>
+    <string name="steam_store_news">Notícias</string>
+    <string name="steam_store_no_news">Sem notícias recentes para este jogo.</string>
+    <string name="steam_friend_code">Código de amigo</string>
+    <string name="steam_friend_code_copied">Código de amigo copiado</string>
+    <string name="steam_profile_link">Link do perfil</string>
 </resources>

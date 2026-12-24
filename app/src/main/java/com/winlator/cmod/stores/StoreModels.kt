@@ -9,7 +9,8 @@ import java.io.File
 import java.security.MessageDigest
 
 enum class LudashiStore(val id: String, val title: String, val icon: Int, val bit: Int) {
-    ITCH("itch", "itch.io", R.drawable.ic_itch, 8);
+    ITCH("itch", "itch.io", R.drawable.ic_itch, 8),
+    EPIC("epic", "Epic Games", R.drawable.ic_epic, 16);
     fun enabled(context: Context): Boolean {
         revision.intValue
         return context.getSharedPreferences("ludashi-stores", 0).getBoolean("$id-enabled", false)

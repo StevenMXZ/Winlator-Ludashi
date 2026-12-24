@@ -189,27 +189,64 @@ public class InputControlsFragment extends Fragment {
             uris.add(data.getData());
         }
 
-        ControlsProfile lastImported = null;
+        ArrayList<com.winlator.cmod.ui.inputcontrols.LocalProfilePreviewEntry> entries = new ArrayList<>();
+        java.util.HashMap<String, JSONObject> parsedById = new java.util.HashMap<>();
         int failed = 0;
-        for (Uri uri : uris) {
+        for (int i = 0; i < uris.size(); i++) {
+            Uri uri = uris.get(i);
             try {
-                ControlsProfile imported = manager.importProfile(
-                        new JSONObject(FileUtils.readString(requireContext(), uri)));
-                if (imported != null) lastImported = imported;
-                else failed++;
+                String raw = FileUtils.readString(requireContext(), uri);
+                JSONObject json = new JSONObject(raw);
+                if (!json.has("id") || !json.has("name")) {
+                    failed++;
+                    continue;
+                }
+                String entryId = String.valueOf(i);
+                parsedById.put(entryId, json);
+                entries.add(new com.winlator.cmod.ui.inputcontrols.LocalProfilePreviewEntry(
+                        entryId,
+                        json.optString("name", "Profile"),
+                        raw
+                ));
             } catch (Exception e) {
                 failed++;
             }
         }
-        if (lastImported != null) {
-            currentProfile = lastImported;
-            refreshCompose();
+
+        if (entries.isEmpty()) {
+            if (failed > 0) AppUtils.showToast(requireContext(), getString(R.string.unable_to_import_profile));
+            return;
         }
-        if (failed > 0) {
-            String message = getString(R.string.unable_to_import_profile);
-            if (uris.size() > 1) message += " (" + failed + "/" + uris.size() + ")";
-            AppUtils.showToast(requireContext(), message);
-        }
+
+        final int parseFailed = failed;
+        final int totalUris = uris.size();
+        com.winlator.cmod.ui.inputcontrols.ControlsGalleryHost.showLocalImportPreview(
+                requireActivity(),
+                entries,
+                selectedIds -> {
+                    ControlsProfile lastImported = null;
+                    int importFailed = parseFailed;
+                    for (String id : selectedIds) {
+                        JSONObject json = parsedById.get(id);
+                        if (json == null) {
+                            importFailed++;
+                            continue;
+                        }
+                        ControlsProfile imported = manager.importProfile(json);
+                        if (imported != null) lastImported = imported;
+                        else importFailed++;
+                    }
+                    if (lastImported != null) {
+                        currentProfile = lastImported;
+                        refreshCompose();
+                    }
+                    if (importFailed > 0) {
+                        String message = getString(R.string.unable_to_import_profile);
+                        if (totalUris > 1) message += " (" + importFailed + "/" + totalUris + ")";
+                        AppUtils.showToast(requireContext(), message);
+                    }
+                }
+        );
     }
 
     private InputControlsCallbacks createCallbacks() {
@@ -388,14 +425,20 @@ public class InputControlsFragment extends Fragment {
     }
 
     private void showImportOptions() {
-        String[] options = {"Open local profile", "Download profiles"};
-        new AlertDialog.Builder(requireContext())
-                .setTitle(R.string.import_profile)
-                .setItems(options, (dialog, which) -> {
-                    if (which == 0) openProfileFile();
-                    else downloadProfileList();
-                })
-                .show();
+        com.winlator.cmod.ui.inputcontrols.ControlsGalleryHost.showImportSourceDialog(
+                requireActivity(),
+                new com.winlator.cmod.ui.inputcontrols.ControlsGalleryHost.ImportSourceCallback() {
+                    @Override
+                    public void onOpenLocal() {
+                        openProfileFile();
+                    }
+
+                    @Override
+                    public void onDownloadOnline() {
+                        downloadProfileList();
+                    }
+                }
+        );
     }
 
     private void openProfileFile() {
@@ -464,20 +507,37 @@ public class InputControlsFragment extends Fragment {
         );
     }
 
-    private void downloadSelectedProfiles(String[] items, ArrayList<Integer> positions) {
+    private void downloadSelectedProfiles(java.util.List<String> files, java.util.Map<String, String> prefetched) {
         MainActivity activity = (MainActivity) requireActivity();
         activity.preloaderDialog.show(R.string.downloading_file);
         currentProfile = null;
         AtomicInteger processedItemCount = new AtomicInteger();
 
-        for (int position : positions) {
-            HttpUtils.download(String.format(INPUT_CONTROLS_URL, items[position]), content -> {
+        for (String file : files) {
+            String cached = prefetched != null ? prefetched.get(file) : null;
+            if (cached != null) {
                 try {
-                    if (content != null) manager.importProfile(new JSONObject(content));
+                    ControlsProfile imported = manager.importProfile(new JSONObject(cached));
+                    if (imported != null) currentProfile = imported;
+                } catch (JSONException ignored) {}
+                if (processedItemCount.incrementAndGet() == files.size()) {
+                    activity.runOnUiThread(() -> {
+                        activity.preloaderDialog.close();
+                        refreshCompose();
+                    });
+                }
+                continue;
+            }
+            HttpUtils.download(String.format(INPUT_CONTROLS_URL, file), content -> {
+                try {
+                    if (content != null) {
+                        ControlsProfile imported = manager.importProfile(new JSONObject(content));
+                        if (imported != null) currentProfile = imported;
+                    }
                 }
                 catch (JSONException ignored) {
                 }
-                if (processedItemCount.incrementAndGet() == positions.size()) {
+                if (processedItemCount.incrementAndGet() == files.size()) {
                     activity.runOnUiThread(() -> {
                         activity.preloaderDialog.close();
                         refreshCompose();
@@ -498,17 +558,13 @@ public class InputControlsFragment extends Fragment {
                         return;
                     }
                     String[] items = content.split("\\n");
-                    ContentDialog.showMultipleChoiceList(
+                    com.winlator.cmod.ui.inputcontrols.ControlsGalleryHost.showOnlineGallery(
                             activity,
-                            R.string.import_profile,
+                            INPUT_CONTROLS_URL,
                             items,
-                            positions -> {
-                                if (!positions.isEmpty()) {
-                                    ContentDialog.confirm(
-                                            activity,
-                                            R.string.do_you_want_to_download_the_selected_profiles,
-                                            () -> downloadSelectedProfiles(items, positions)
-                                    );
+                            (selectedFiles, prefetchedJson) -> {
+                                if (!selectedFiles.isEmpty()) {
+                                    downloadSelectedProfiles(selectedFiles, prefetchedJson);
                                 }
                             }
                     );

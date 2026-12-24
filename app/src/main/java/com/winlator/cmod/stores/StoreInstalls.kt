@@ -92,7 +92,14 @@ internal object StoreInstalls {
             output.write(buffer, 0, count)
         }
     }
-    fun publish(context: Context, game: StoreGame, stage: File, containerId: Int): JSONObject {
+    fun publish(
+        context: Context,
+        game: StoreGame,
+        stage: File,
+        containerId: Int,
+        preferredExe: String = "",
+        launchCommand: String = ""
+    ): JSONObject {
         StoreNetwork.check(context, game.store)
         val executables = stage.walkTopDown().onEnter { !java.nio.file.Files.isSymbolicLink(it.toPath()) }.onEach { StoreNetwork.check(context, game.store) }.filter {
             it.isFile && it.extension.equals("exe", true) && !Regex("^(unins|uninstall|crashreport|vc_redist|vcredist)", RegexOption.IGNORE_CASE).containsMatchIn(it.name)
@@ -102,7 +109,11 @@ internal object StoreInstalls {
         val container = ContainerManager(context).getContainerById(containerId) ?: error("Container was removed")
         val target = File(container.rootDir, ".wine/drive_c/Ludashi Games/${game.store.id}-${game.key}")
         val desktop = File(container.desktopDir, "${game.store.id}-${game.key}.desktop")
-        val selected = StoreExecutables.default(executables, game.title)
+        val matchedPreferred = preferredExe.takeIf { it.isNotBlank() }?.let { pref ->
+            executables.firstOrNull { it.equals(pref, ignoreCase = true) }
+                ?: executables.firstOrNull { it.endsWith("/$pref", ignoreCase = true) }
+        }
+        val selected = matchedPreferred ?: StoreExecutables.default(executables, game.title)
         val recordFile = File(StoreSessions.records(context, game.store), "${game.key}.json")
         check(ContainerSessionGate.edit(containerId)) { "Exit the container before finishing this installation" }
         var moved = false
@@ -126,6 +137,7 @@ internal object StoreInstalls {
             check(stage.renameTo(target)) { "Could not finalize the game directory" }; moved = true
             val record = JSONObject().put("installedSize", installedSize).put("game", game.json()).put("path", target.canonicalPath).put("container", containerId)
                 .put("shortcut", desktop.path).put("executables", JSONArray(executables)).put("executable", selected)
+            if (launchCommand.isNotBlank()) record.put("launchCommand", launchCommand)
             val information = File(context.filesDir, "store-information/${game.store.id}-${storeHash(game.id)}.json")
             if (information.isFile) runCatching { record.put("information", JSONObject(information.readText())) }
             if (selected.isNotBlank()) writeShortcut(context, record)

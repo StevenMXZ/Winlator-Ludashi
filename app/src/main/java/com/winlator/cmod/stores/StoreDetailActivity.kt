@@ -113,10 +113,21 @@ class StoreDetailFragment : Fragment() {
                             Text(uiStr(R.string.store_add_library))
                         }
                     }
-                    StoreInformation(storeId, gameId, item.record)
-                    if (storeId == "itch") {
-                        val description = item.record.optJSONObject("game")?.optJSONObject("metadata")?.optJSONObject("information")?.optString("description").orEmpty()
-                        if (description.isNotBlank()) Text(description, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    if (storeId == LudashiStore.EPIC.id || storeId == "gog") {
+                        StoreGameSectionsPanel(
+                            storeId = storeId,
+                            gameId = gameId,
+                            title = item.title,
+                            record = item.record,
+                            installed = item.installed,
+                            onOpenLocalSaves = item.shortcut?.let { sc -> { GameSavesComposeDialog.show(this@StoreDetailFragment, sc) } }
+                        )
+                    } else {
+                        StoreInformation(storeId, gameId, item.record)
+                        if (storeId == "itch") {
+                            val description = item.record.optJSONObject("game")?.optJSONObject("metadata")?.optJSONObject("information")?.optString("description").orEmpty()
+                            if (description.isNotBlank()) Text(description, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        }
                     }
                 }
                 if (choose) StoreExecutablePicker(item.title,

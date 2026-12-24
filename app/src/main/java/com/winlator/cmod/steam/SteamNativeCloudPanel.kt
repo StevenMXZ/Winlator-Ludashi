@@ -43,6 +43,17 @@ fun SteamNativeCloudPanel(id: Int, container: Container, close: () -> Unit, onBa
         previewLoading = true
         plan = null
         previewError = ""
+        if (SteamSettings.enabled(context) && !SteamSession.signedIn && !SteamSession.gameActive) {
+            runCatching {
+                context.startForegroundService(android.content.Intent(context, SteamService::class.java))
+                SteamSession.reconnect()
+            }
+            var waited = 0
+            while (!SteamSession.signedIn && waited < 4000) {
+                kotlinx.coroutines.delay(250)
+                waited += 250
+            }
+        }
         val loaded = withContext(Dispatchers.IO) { runCatching { SteamNativeCloud.preview(context, id, container) } }
         loaded.onSuccess { plan = it }.onFailure { previewError = it.message ?: uiStr(R.string.steam_cloud_failed) }
         previewLoading = false
@@ -74,7 +85,7 @@ fun SteamNativeCloudPanel(id: Int, container: Container, close: () -> Unit, onBa
             Surface(
                 modifier = Modifier.fillMaxWidth(.88f).widthIn(max = 440.dp),
                 shape = WinZShapes.Large,
-                color = MaterialTheme.colorScheme.surface.copy(alpha = .68f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = .94f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .65f))
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

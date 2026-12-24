@@ -419,8 +419,16 @@ private fun ValueRow(label: String, value: String) {
 @Composable
 private fun Overview(report: DriverReport) {
     val context = LocalContext.current
-    val details = report.get("overview") + listOf(
-        Capability("Driver", report.driver),
+    val overview = report.get("overview")
+    val resolvedVersion = overview.firstOrNull { it.key == "Driver Version" }?.value
+    val resolvedName = overview.firstOrNull { it.key == "Driver Name" }?.value
+    val driverDisplay = if (report.driver == "System") {
+        listOfNotNull(resolvedName, resolvedVersion).joinToString(" · ").ifBlank { report.driver }
+    } else {
+        report.driver
+    }
+    val details = overview + listOf(
+        Capability("Driver", driverDisplay),
         Capability("Source", if (report.driver == "System") uiStr(R.string.ui_android_system) else "Custom (AdrenoTools)")
     )
     val features = report.get("feature").associate { it.key to it.value }

@@ -68,4 +68,19 @@
     <string name="controller_connected_title">Controller connected</string>
     <string name="controller_connected_hint">D-Pad / Stick · A Select · B Back</string>
     <string name="controller_disconnected_title">Controller disconnected</string>
+    <string name="steam_invite_friend">Invite to game</string>
+    <string name="steam_invite_link">Invite link</string>
+    <string name="steam_invite_copy_link">Copy link</string>
+    <string name="steam_invite_share_link">Share link</string>
+    <string name="steam_invite_sent">Invite sent to %1$s</string>
+    <string name="steam_invite_link_copied">Invite link copied</string>
+    <string name="steam_invite_choose_game">Select game</string>
+    <string name="steam_invite_lobby_hint">Lobby ID or steam:// link (optional)</string>
+    <string name="steam_invite_send">Send invite</string>
+    <string name="store_details_action">Details</string>
+    <string name="steam_store_news">News</string>
+    <string name="steam_store_no_news">No recent news for this game.</string>
+    <string name="steam_friend_code">Friend Code</string>
+    <string name="steam_friend_code_copied">Friend code copied</string>
+    <string name="steam_profile_link">Profile link</string>
 </resources>

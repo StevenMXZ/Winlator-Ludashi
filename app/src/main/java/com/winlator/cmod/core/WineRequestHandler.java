@@ -88,7 +88,12 @@ public class WineRequestHandler {
         String url = new String(data, "UTF-8");
         Log.d("WineRequestHandler", "Received request code OPEN_URL with url " + url);
         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-        context.startActivity(intent);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            context.startActivity(intent);
+        } catch (Exception e) {
+            Log.w("WineRequestHandler", "Failed to open URL in Android browser: " + url, e);
+        }
     }
 
     private void getWineClipboard(DataInputStream inputStream, DataOutputStream outputStream) throws IOException {

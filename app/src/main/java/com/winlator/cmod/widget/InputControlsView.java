@@ -52,6 +52,13 @@ public class InputControlsView extends View {
     private static final byte MOUSE_WHEEL_DELTA = 120;
     private static final boolean AUTO_HIDE_CONTROLS = false;
     private boolean editMode = false;
+    private boolean translucentEditBackground = false;
+    private static final int[] JOYSTICK_AXES = {
+            MotionEvent.AXIS_X, MotionEvent.AXIS_Y,
+            MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ,
+            MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y
+    };
+    private final float[] joystickValues = new float[6];
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Path path = new Path();
     private final Rect drawClip = new Rect();
@@ -150,6 +157,14 @@ public class InputControlsView extends View {
 
     public boolean isEditMode() {
         return editMode;
+    }
+
+    public void setTranslucentEditBackground(boolean translucent) {
+        this.translucentEditBackground = translucent;
+    }
+
+    public boolean isTranslucentEditBackground() {
+        return translucentEditBackground;
     }
 
     private Runnable onEditBackgroundTapListener;
@@ -288,11 +303,15 @@ public class InputControlsView extends View {
     private void drawGrid(Canvas canvas) {
         paint.setStyle(Paint.Style.FILL);
         paint.setStrokeWidth(snappingSize * 0.0625f);
-        paint.setColor(0xff000000);
-        canvas.drawColor(Color.BLACK);
+        if (translucentEditBackground) {
+            canvas.drawColor(0x44000000);
+        } else {
+            paint.setColor(0xff000000);
+            canvas.drawColor(Color.BLACK);
+        }
 
         paint.setAntiAlias(false);
-        paint.setColor(0xff303030);
+        paint.setColor(translucentEditBackground ? 0x28ffffff : 0xff303030);
 
         int width = getMaxWidth();
         int height = getMaxHeight();
@@ -304,7 +323,7 @@ public class InputControlsView extends View {
 
         float cx = Mathf.roundTo(width * 0.5f, snappingSize);
         float cy = Mathf.roundTo(height * 0.5f, snappingSize);
-        paint.setColor(0xff424242);
+        paint.setColor(translucentEditBackground ? 0x55ffffff : 0xff424242);
 
         for (int i = 0; i < width; i += snappingSize * 2) {
             canvas.drawLine(cx, i, cx, i + snappingSize, paint);
@@ -493,22 +512,18 @@ public class InputControlsView extends View {
 
 
     private void processJoystickInput(ExternalController controller) {
-        final int[] axes = {
-                MotionEvent.AXIS_X, MotionEvent.AXIS_Y,
-                MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ,
-                MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y
-        };
-        final float[] values = {
-                controller.state.thumbLX, controller.state.thumbLY,
-                controller.state.thumbRX, controller.state.thumbRY,
-                controller.state.getDPadX(), controller.state.getDPadY()
-        };
+        joystickValues[0] = controller.state.thumbLX;
+        joystickValues[1] = controller.state.thumbLY;
+        joystickValues[2] = controller.state.thumbRX;
+        joystickValues[3] = controller.state.thumbRY;
+        joystickValues[4] = controller.state.getDPadX();
+        joystickValues[5] = controller.state.getDPadY();
 
-        for (int i = 0; i < axes.length; i++) {
-            float value = values[i];
+        for (int i = 0; i < JOYSTICK_AXES.length; i++) {
+            float value = joystickValues[i];
             if (Math.abs(value) > ControlElement.STICK_DEAD_ZONE) {
                 byte sign = Mathf.sign(value);
-                int keyCode = ExternalControllerBinding.getKeyCodeForAxis(axes[i], sign);
+                int keyCode = ExternalControllerBinding.getKeyCodeForAxis(JOYSTICK_AXES[i], sign);
                 ExternalControllerBinding controllerBinding = controller.getControllerBinding(keyCode);
                 if (controllerBinding != null) {
                     handleInputEvent(controller, controllerBinding.getBinding(), true, value, false);
@@ -516,7 +531,7 @@ public class InputControlsView extends View {
             } else {
                 // Handle releasing the bindings when the axis returns to deadzone
                 for (byte sign = -1; sign <= 1; sign += 2) {
-                    int keyCode = ExternalControllerBinding.getKeyCodeForAxis(axes[i], sign);
+                    int keyCode = ExternalControllerBinding.getKeyCodeForAxis(JOYSTICK_AXES[i], sign);
                     ExternalControllerBinding controllerBinding = controller.getControllerBinding(keyCode);
                     if (controllerBinding != null) {
                         handleInputEvent(controller, controllerBinding.getBinding(), false, value, false);
@@ -1016,7 +1031,7 @@ public class InputControlsView extends View {
     }
 
     public Bitmap getIcon(byte id) {
-        if (id < 0) return null;
+        if (id <= 0) return null;
         Bitmap cached = icons.get(id);
         if (cached == null) {
             File overrideFile = new File(

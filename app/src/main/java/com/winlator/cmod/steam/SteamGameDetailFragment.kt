@@ -1,6 +1,7 @@
 package com.winlator.cmod.steam
 
 import com.winlator.cmod.R
+import com.winlator.cmod.ui.bindOverlayOwners
 import com.winlator.cmod.ui.uiStr
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -58,7 +59,14 @@ class SteamGameDetailFragment : Fragment() {
             }
             override fun onSteamExecutable() { setupPlay(false) }
             override fun onSteamMode(mode: String) {
-                if (preparing || SteamSession.gameActive || SteamLaunch.modeStatus(appId)?.busy == true) return
+                if (SteamSession.gameActive) {
+                    notice(uiStr(R.string.steam_ui_exit_configure))
+                    return
+                }
+                if (preparing || SteamLaunch.modeStatus(appId)?.busy == true) {
+                    notice(uiStr(R.string.steam_mode_preparing))
+                    return
+                }
                 val shortcut = SteamGames.shortcut(context, appId)
                 if (shortcut?.getExtra("steamConfigured") != "1") {
                     SteamSettings.setMode(context, appId, mode)
@@ -97,6 +105,7 @@ class SteamGameDetailFragment : Fragment() {
                     val found = withContext(Dispatchers.IO) { runCatching {
                         SteamGames.shortcut(context, appId) ?: SteamGames.draft(context, appId, ContainerManager(context).containers.firstOrNull() ?: error(uiStr(R.string.steam_ui_create_container)))
                     } }
+                    if (!isAdded) return@launch
                     found.onSuccess { shortcut ->
                         if (SteamSettings.mode(context, appId) == "RealSteam") SteamCloud.showStatus(this@SteamGameDetailFragment, appId, shortcut)
                         else GameSavesComposeDialog.show(this@SteamGameDetailFragment, shortcut)
@@ -127,9 +136,14 @@ class SteamGameDetailFragment : Fragment() {
     }
     private fun setupPlay(play: Boolean) {
         if (SteamSession.gameActive || preparing || SteamLaunch.modeStatus(appId)?.busy == true) return
-        val root = requireActivity().findViewById<android.view.ViewGroup>(android.R.id.content)
+        val activity = requireActivity()
+        val root = activity.findViewById<android.view.ViewGroup>(android.R.id.content)
         if (root.findViewWithTag<View>("steam-play-setup") != null) return
-        val view = androidx.compose.ui.platform.ComposeView(requireContext()).apply { tag = "steam-play-setup" }
+        val view = androidx.compose.ui.platform.ComposeView(activity).apply {
+            bindOverlayOwners(activity)
+            setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            tag = "steam-play-setup"
+        }
         val dismiss = { view.disposeComposition(); root.removeView(view) }
         view.setContent {
             com.winlator.cmod.ui.theme.WinZOverlayTheme {

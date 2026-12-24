@@ -215,9 +215,17 @@ private fun Sidebar(state: ModernSidebarController) {
         scheme.copy(onSurfaceVariant = lerp(scheme.onSurfaceVariant, scheme.onSurface, 0.35f))
     }
     val haptic = LocalHapticFeedback.current
-    val showSteamFriends = remember(state.activity) {
-        com.winlator.cmod.steam.SteamSocial.enabled(state.activity)
+    val activeShortcut = remember(state.activity) { state.activity.shortcut }
+    val activeStoreId = remember(activeShortcut) { activeShortcut?.getExtra("ludashiStore").orEmpty() }
+    val isEpicSession = remember(activeStoreId, state.activity) {
+        activeStoreId == com.winlator.cmod.stores.LudashiStore.EPIC.id &&
+            com.winlator.cmod.stores.LudashiStore.EPIC.enabled(state.activity)
     }
+    val isSteamSession = remember(activeShortcut, activeStoreId, state.activity) {
+        !isEpicSession && activeShortcut?.getExtra("steamAppId")?.isNotBlank() == true &&
+            com.winlator.cmod.steam.SteamSocial.enabled(state.activity)
+    }
+    val showSteamFriends = isEpicSession || isSteamSession
     val navIds = remember(showSteamFriends) {
         if (showSteamFriends) sections.map { it.id } + listOf(-310) else sections.map { it.id }
     }
@@ -439,7 +447,11 @@ private fun SidebarPanelLayer(
 @Composable
 private fun SidebarPanel(state: ModernSidebarController, panel: Int) {
     if (panel == -310) {
-        if (state.opened) com.winlator.cmod.steam.SteamFriendsScreen()
+        if (state.opened) {
+            val isEpic = state.activity.shortcut?.getExtra("ludashiStore") == com.winlator.cmod.stores.LudashiStore.EPIC.id
+            if (isEpic) com.winlator.cmod.stores.EpicFriendsScreen(embedded = true)
+            else com.winlator.cmod.steam.SteamFriendsScreen()
+        }
         return
     }
     if (panel == R.id.LLSubTaskManager) {

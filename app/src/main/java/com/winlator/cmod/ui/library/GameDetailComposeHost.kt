@@ -17,7 +17,9 @@ import org.json.JSONObject
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -43,6 +45,9 @@ import com.winlator.cmod.R
 import com.winlator.cmod.container.Shortcut
 import com.winlator.cmod.ui.KeepLandscapeChromeHidden
 import com.winlator.cmod.ui.applyAppFullscreen
+import com.winlator.cmod.ui.input.UiGamepadAction
+import com.winlator.cmod.ui.input.UiGamepadHandler
+import com.winlator.cmod.ui.input.gamepadFocusRing
 import com.winlator.cmod.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -56,6 +61,8 @@ interface GameDetailCallbacks {
     fun onRemove()
     fun onHome()
 }
+
+interface NavigableGameDetailCallbacks : GameDetailCallbacks { fun onNavigateGame(delta: Int): Boolean }
 
 interface StoreDetailCallbacks : GameDetailCallbacks { fun onStoreExecutable() }
 
@@ -220,11 +227,38 @@ private fun GameDetailScreen(title: String, subtitle: String, artworkPath: Strin
     }
     var favorite by remember(initialFavorite) { mutableStateOf(initialFavorite) }
     val toggle = { favorite = !favorite; callbacks.onFavorite(favorite) }
+    val navigable = callbacks as? NavigableGameDetailCallbacks
+    com.winlator.cmod.ui.input.UiGamepadHandler { action ->
+        when (action) {
+            com.winlator.cmod.ui.input.UiGamepadAction.ActionX -> { callbacks.onPlay(); true }
+            com.winlator.cmod.ui.input.UiGamepadAction.ActionY -> { toggle(); true }
+            com.winlator.cmod.ui.input.UiGamepadAction.PrevTab -> navigable?.onNavigateGame(-1) == true
+            com.winlator.cmod.ui.input.UiGamepadAction.NextTab -> navigable?.onNavigateGame(1) == true
+            else -> false
+        }
+    }
     val configured = true
     val executable = shortcut?.getExtra("steamExecutable").orEmpty()
+    val swipeModifier = if (navigable != null) {
+        Modifier.fillMaxSize().pointerInput(navigable, title) {
+            var totalDrag = 0f
+            detectHorizontalDragGestures(
+                onDragStart = { totalDrag = 0f },
+                onHorizontalDrag = { _, dragAmount -> totalDrag += dragAmount },
+                onDragEnd = {
+                    if (totalDrag < -90f) navigable.onNavigateGame(1)
+                    else if (totalDrag > 90f) navigable.onNavigateGame(-1)
+                }
+            )
+        }
+    } else {
+        Modifier.fillMaxSize()
+    }
     androidx.compose.runtime.CompositionLocalProvider(LocalSteamExecutable provides executable, LocalSteamInfoId provides steamId, LocalSteamDetail provides (steamId != null), LocalSteamReady provides configured, LocalSteamMode provides (steamId?.let { com.winlator.cmod.steam.SteamSettings.mode(context, it) } ?: "RealSteam")) {
-    if (landscape) LandscapeDetail(title, subtitle, artwork, favorite, stats, callbacks, toggle)
-    else PortraitDetail(title, subtitle, artwork, favorite, stats, callbacks, toggle)
+        Box(swipeModifier) {
+            if (landscape) LandscapeDetail(title, subtitle, artwork, favorite, stats, callbacks, toggle)
+            else PortraitDetail(title, subtitle, artwork, favorite, stats, callbacks, toggle)
+        }
     }
 }
 
@@ -291,7 +325,7 @@ private fun ArtControls(favorite: Boolean, toggle: () -> Unit) {
 
 @Composable
 private fun ArtButton(onClick: () -> Unit, content: @Composable () -> Unit) {
-    Surface(onClick, Modifier.size(44.dp), shape = WinZShapes.Medium, color = Color.Black.copy(.48f), contentColor = Color.White,
+    Surface(onClick, Modifier.size(44.dp).gamepadFocusRing(14.dp), shape = WinZShapes.Medium, color = Color.Black.copy(.48f), contentColor = Color.White,
         border = BorderStroke(1.dp, Color.White.copy(.16f))) { Box(contentAlignment = Alignment.Center) { content() } }
 }
 
@@ -301,7 +335,6 @@ private fun LandscapeDetail(title: String, subtitle: String, artwork: Bitmap?, f
     val subtitleTags = remember(subtitle) {
         subtitle.split("·").map { it.trim() }.filter { it.isNotEmpty() }
     }
-
     Box(Modifier.fillMaxSize()) {
         Artwork(artwork, Modifier.fillMaxSize(), landscape = true)
         BoxWithConstraints(
@@ -310,15 +343,14 @@ private fun LandscapeDetail(title: String, subtitle: String, artwork: Bitmap?, f
                 .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
         ) {
             ArtControls(favorite, toggle)
-
-            val heroWidth = (maxWidth * 0.45f).coerceIn(300.dp, 390.dp)
+            val heroWidth = (maxWidth * 0.45f).coerceIn(320.dp, 410.dp)
             Column(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .padding(start = 28.dp, end = 20.dp, top = 28.dp, bottom = 46.dp)
+                    .padding(start = 28.dp, end = 20.dp, top = 66.dp, bottom = 52.dp)
                     .width(heroWidth)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
                     text = displayTitle,
@@ -328,7 +360,6 @@ private fun LandscapeDetail(title: String, subtitle: String, artwork: Bitmap?, f
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-
                 if (subtitleTags.isNotEmpty()) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -338,11 +369,11 @@ private fun LandscapeDetail(title: String, subtitle: String, artwork: Bitmap?, f
                             Surface(
                                 shape = WinZShapes.Small,
                                 color = Color.White.copy(alpha = 0.12f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
                             ) {
                                 Text(
                                     text = tag,
-                                    color = Color.White.copy(alpha = 0.88f),
+                                    color = Color.White.copy(alpha = 0.90f),
                                     style = MaterialTheme.typography.labelMedium,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                     maxLines = 1,
@@ -352,61 +383,34 @@ private fun LandscapeDetail(title: String, subtitle: String, artwork: Bitmap?, f
                         }
                     }
                 }
-
-                Spacer(Modifier.height(2.dp))
-
-                if (LocalStoreInstalled.current) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = WinZShapes.Large,
+                    color = Color.Black.copy(alpha = 0.56f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+                ) {
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(Modifier.weight(1f)) {
-                                PlayButton(
-                                    callbacks::onPlay,
-                                    { mode -> (callbacks as? SteamDetailCallbacks)?.onSteamMode(mode) },
-                                    {
-                                        if (callbacks is StoreDetailCallbacks) callbacks.onStoreExecutable()
-                                        else (callbacks as? SteamDetailCallbacks)?.onSteamExecutable()
-                                    }
-                                )
-                            }
-                            Surface(
-                                onClick = callbacks::onConfigure,
-                                modifier = Modifier.size(50.dp),
-                                shape = WinZShapes.Medium,
-                                color = Color.White.copy(alpha = 0.14f),
-                                contentColor = Color.White,
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Outlined.Settings, stringResource(R.string.ui_configure), Modifier.size(22.dp))
+                        if (LocalStoreInstalled.current) {
+                            PlayButton(
+                                callbacks::onPlay,
+                                { mode -> (callbacks as? SteamDetailCallbacks)?.onSteamMode(mode) },
+                                {
+                                    if (callbacks is StoreDetailCallbacks) callbacks.onStoreExecutable()
+                                    else (callbacks as? SteamDetailCallbacks)?.onSteamExecutable()
                                 }
-                            }
-                        }
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = WinZShapes.Medium,
-                            color = Color.Black.copy(alpha = 0.42f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
-                        ) {
+                            )
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(40.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                CompactBarAction(Icons.Outlined.Dns, stringResource(R.string.ui_container), Modifier.weight(1f), callbacks::onArguments)
-                                Box(Modifier.width(1.dp).height(20.dp).background(Color.White.copy(alpha = 0.14f)))
-                                CompactBarAction(Icons.Outlined.Backup, savesLabel(), Modifier.weight(1f), callbacks::onSaves)
-                                Box(Modifier.width(1.dp).height(20.dp).background(Color.White.copy(alpha = 0.14f)))
-                                CompactBarAction(Icons.Outlined.Home, stringResource(R.string.ui_home), Modifier.weight(1f), callbacks::onHome)
-                                Box(Modifier.width(1.dp).height(20.dp).background(Color.White.copy(alpha = 0.14f)))
-                                CompactBarAction(
+                                LandscapeAction(Icons.Outlined.Settings, stringResource(R.string.ui_configure), Modifier.weight(1f), callbacks::onConfigure)
+                                LandscapeAction(Icons.Outlined.Dns, stringResource(R.string.ui_container), Modifier.weight(1f), callbacks::onArguments)
+                                LandscapeAction(Icons.Outlined.Backup, savesLabel(), Modifier.weight(1f), callbacks::onSaves)
+                                LandscapeAction(Icons.Outlined.Home, stringResource(R.string.ui_home), Modifier.weight(1f), callbacks::onHome)
+                                LandscapeAction(
                                     Icons.Outlined.DeleteOutline,
                                     if (LocalSteamDetail.current || LocalStoreDetail.current) stringResource(R.string.steam_ui_uninstall)
                                     else stringResource(R.string.remove),
@@ -415,14 +419,13 @@ private fun LandscapeDetail(title: String, subtitle: String, artwork: Bitmap?, f
                                     destructive = true
                                 )
                             }
+                        } else {
+                            LocalStoreInstallOptions.current()
                         }
                     }
-                } else {
-                    LocalStoreInstallOptions.current()
                 }
             }
-
-            if (stats.hasAny || LocalSteamDetail.current || LocalStoreDetail.current) {
+            if (stats.hasAny || LocalSteamDetail.current) {
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -432,7 +435,6 @@ private fun LandscapeDetail(title: String, subtitle: String, artwork: Bitmap?, f
                     horizontalArrangement = Arrangement.spacedBy(24.dp)
                 ) {
                     if (stats.hasAny) LandscapeStatsStrip(stats)
-                    LocalStoreInformation.current()
                     LocalSteamInfoId.current?.let {
                         com.winlator.cmod.steam.SteamGameInfoPanel(it, landscape = true, onArtwork = true)
                     }
@@ -530,13 +532,38 @@ private fun PlayButton(click: () -> Unit, chooseMode: (String) -> Unit, chooseEx
     val modeProgress = LocalSteamInfoId.current?.let { com.winlator.cmod.steam.SteamLaunch.modeStatus(it) }
     val modeBusy = modeProgress?.busy == true
     var expanded by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth()) {
+    val stageText = when (modeProgress?.stage) {
+        "download" -> stringResource(R.string.steam_mode_downloading)
+        "verify" -> stringResource(R.string.steam_mode_verifying)
+        "extract" -> stringResource(R.string.steam_mode_extracting)
+        "client" -> stringResource(R.string.steam_mode_client)
+        else -> stringResource(R.string.steam_mode_preparing)
+    }
+    val pct = if (modeProgress != null && modeProgress.total > 0) {
+        ((modeProgress.done * 100) / modeProgress.total).toInt().coerceIn(0, 100)
+    } else -1
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Button(click, enabled = LocalSteamReady.current && !modeBusy, modifier = Modifier.weight(1f).heightIn(min = if (steam) 44.dp else 52.dp), shape = WinZShapes.Medium) {
-            Icon(Icons.Outlined.PlayArrow, null); Spacer(Modifier.width(8.dp))
-            Text(if (!LocalSteamReady.current) stringResource(R.string.steam_ui_configure_first)
-                else if (steam) stringResource(if (mode == "RealSteam") R.string.steam_ui_client else R.string.steam_ui_offline)
-                else stringResource(if (LocalStoreDetail.current && LocalStoreExecutable.current.isBlank()) R.string.steam_ui_choose_exe else R.string.ui_play), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Button(click, enabled = LocalSteamReady.current && !modeBusy, modifier = Modifier.weight(1f).heightIn(min = 44.dp), shape = WinZShapes.Medium) {
+            if (modeBusy) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = LocalContentColor.current
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (pct >= 0) "$stageText ($pct%)" else stageText,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else {
+                Icon(Icons.Outlined.PlayArrow, null); Spacer(Modifier.width(8.dp))
+                Text(if (!LocalSteamReady.current) stringResource(R.string.steam_ui_configure_first)
+                    else if (steam) stringResource(if (mode == "RealSteam") R.string.steam_ui_client else R.string.steam_ui_offline)
+                    else stringResource(if (LocalStoreDetail.current && LocalStoreExecutable.current.isBlank()) R.string.steam_ui_choose_exe else R.string.ui_play), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         if (steam || LocalStoreDetail.current) IconButton(onClick = chooseExecutable, enabled = !modeBusy, modifier = Modifier.size(40.dp)) {
             Icon(Icons.Outlined.FolderOpen, stringResource(R.string.steam_ui_choose_exe), Modifier.size(20.dp))
@@ -568,13 +595,11 @@ private fun PlayButton(click: () -> Unit, chooseMode: (String) -> Unit, chooseEx
             progress = { (modeProgress.done.toFloat() / modeProgress.total).coerceIn(0f, 1f) },
             modifier = Modifier.fillMaxWidth()
         ) else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        Text(when (modeProgress.stage) {
-            "download" -> stringResource(R.string.steam_mode_downloading)
-            "verify" -> stringResource(R.string.steam_mode_verifying)
-            "extract" -> stringResource(R.string.steam_mode_extracting)
-            "client" -> stringResource(R.string.steam_mode_client)
-            else -> stringResource(R.string.steam_mode_preparing)
-        }, style = MaterialTheme.typography.labelSmall)
+        Text(
+            if (pct >= 0) "$stageText · $pct%" else stageText,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.88f)
+        )
     } else if (modeProgress?.error?.isNotBlank() == true) {
         Text(modeProgress.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
     }
@@ -582,20 +607,21 @@ private fun PlayButton(click: () -> Unit, chooseMode: (String) -> Unit, chooseEx
 }
 
 @Composable
-private fun CompactBarAction(icon: ImageVector, label: String, modifier: Modifier, click: () -> Unit, destructive: Boolean = false) {
+private fun LandscapeAction(icon: ImageVector, label: String, modifier: Modifier, click: () -> Unit, destructive: Boolean = false) {
     Surface(
         onClick = click,
-        modifier = modifier.fillMaxHeight(),
-        color = Color.Transparent,
-        contentColor = if (destructive) MaterialTheme.colorScheme.error else Color.White
+        modifier = modifier.fillMaxHeight().gamepadFocusRing(12.dp, scaleOnFocus = 1.03f),
+        shape = WinZShapes.Medium,
+        color = Color.White.copy(.10f),
+        contentColor = if (destructive) MaterialTheme.colorScheme.error else Color.White,
+        border = BorderStroke(1.dp, Color.White.copy(.15f))
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier.padding(horizontal = 3.dp, vertical = 7.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            Icon(icon, null, Modifier.size(15.dp))
-            Spacer(Modifier.width(4.dp))
+            Icon(icon, null, Modifier.size(18.dp))
             Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -603,7 +629,7 @@ private fun CompactBarAction(icon: ImageVector, label: String, modifier: Modifie
 
 @Composable
 private fun DetailAction(icon: ImageVector, label: String, click: () -> Unit, destructive: Boolean = false) {
-    Surface(click, Modifier.fillMaxWidth().heightIn(min = if (LocalSteamDetail.current) 48.dp else 54.dp), shape = WinZShapes.Medium, color = MaterialTheme.colorScheme.surfaceVariant,
+    Surface(click, Modifier.fillMaxWidth().heightIn(min = if (LocalSteamDetail.current) 48.dp else 54.dp).gamepadFocusRing(14.dp), shape = WinZShapes.Medium, color = MaterialTheme.colorScheme.surfaceVariant,
         contentColor = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {

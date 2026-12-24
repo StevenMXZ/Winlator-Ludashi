@@ -95,11 +95,19 @@ public class ControlElement {
     private boolean mouseMoveMode = false;
     private String customIconPath = null;
     private Bitmap customIconBitmap = null;
+    private boolean customIconLoadFailed = false;
+    private String customThumbPath = null;
+    private Bitmap customThumbBitmap = null;
+    private boolean customThumbLoadFailed = false;
     private int currentPointerId = -1;
     private final Rect boundingBox = new Rect();
+    private final Rect dirtyRect = new Rect();
+    private final Rect iconSrcRect = new Rect();
+    private final Rect iconDstRect = new Rect();
     private boolean[] states = new boolean[4];
     private boolean boundingBoxNeedsUpdate = true;
     private String text = "";
+    private String cachedDisplayText = null;
     private byte iconId;
     private Range range;
     private byte orientation;
@@ -140,6 +148,7 @@ public class ControlElement {
         }
 
         text = "";
+        cachedDisplayText = null;
         iconId = 0;
         range = null;
         boundingBoxNeedsUpdate = true;
@@ -227,7 +236,21 @@ public class ControlElement {
             customIconBitmap.recycle();
             customIconBitmap = null;
         }
-        this.customIconPath = path;
+        this.customIconLoadFailed = false;
+        this.customIconPath = (path != null && !path.isEmpty()) ? path : null;
+    }
+
+    public String getCustomThumbPath() {
+        return customThumbPath;
+    }
+
+    public void setCustomThumbPath(String path) {
+        if (customThumbBitmap != null) {
+            customThumbBitmap.recycle();
+            customThumbBitmap = null;
+        }
+        this.customThumbLoadFailed = false;
+        this.customThumbPath = (path != null && !path.isEmpty()) ? path : null;
     }
 
     public Binding getBindingAt(int index) {
@@ -243,10 +266,12 @@ public class ControlElement {
             boundingBoxNeedsUpdate = true;
         }
         bindings[index] = binding;
+        cachedDisplayText = null;
     }
 
     public void setBinding(Binding binding) {
         Arrays.fill(bindings, binding);
+        cachedDisplayText = null;
     }
 
     public float getScale() {
@@ -336,6 +361,7 @@ public class ControlElement {
 
     public void setText(String text) {
         this.text = text != null ? text : "";
+        cachedDisplayText = null;
     }
 
     public byte getIconId() {
@@ -438,8 +464,10 @@ public class ControlElement {
     }
 
     private String getDisplayText() {
+        if (cachedDisplayText != null) return cachedDisplayText;
+        String computed;
         if (text != null && !text.isEmpty()) {
-            return text;
+            computed = text;
         }
         else if (type == Type.BUTTON) {
             StringBuilder sb = new StringBuilder();
@@ -449,9 +477,11 @@ public class ControlElement {
                     sb.append(getBindingTextAt(i));
                 }
             }
-            return sb.length() > 0 ? sb.toString() : getBindingTextAt(0);
+            computed = sb.length() > 0 ? sb.toString() : getBindingTextAt(0);
         }
-        else return getBindingTextAt(0);
+        else computed = getBindingTextAt(0);
+        cachedDisplayText = computed;
+        return computed;
     }
 
     private static float getTextSizeForWidth(Paint paint, String text, float desiredWidth) {
@@ -543,16 +573,13 @@ public class ControlElement {
         return selected || currentPointerId != -1;
     }
 
-    private Rect expandedBounds(Rect rect, int padding) {
-        return new Rect(rect.left - padding, rect.top - padding, rect.right + padding, rect.bottom + padding);
-    }
-
     private void invalidateSelf() {
         Rect rect = getBoundingBox();
         int pad = Math.max(4, inputControlsView.getSnappingSize() * 2);
         if (type == Type.STICK) pad = Math.max(pad, rect.width() / 4);
         if (type == Type.DYNAMIC_STICK) pad = Math.max(pad, getDynamicStickRadiusPixels() * 2);
-        inputControlsView.invalidateElement(expandedBounds(rect, pad));
+        dirtyRect.set(rect.left - pad, rect.top - pad, rect.right + pad, rect.bottom + pad);
+        inputControlsView.invalidateElement(dirtyRect);
     }
 
     private void invalidateDynamicThumb(float oldX, float oldY, float newX, float newY) {
@@ -686,11 +713,14 @@ public class ControlElement {
 
                 switch (shape) {
                     case CIRCLE: {
-                        
                         drawSoftCircle(canvas, cx, cy, w * 0.5f, active, accent, true);
                         break;
                     }
-                    case RECT:
+                    case RECT: {
+                        float radius = snappingSize * 0.35f * scale;
+                        drawSoftRoundRect(canvas, boundingBox.left, boundingBox.top, boundingBox.right, boundingBox.bottom, radius, active);
+                        break;
+                    }
                     case ROUND_RECT: {
                         float radius = h * 0.45f;
                         drawSoftRoundRect(canvas, boundingBox.left, boundingBox.top, boundingBox.right, boundingBox.bottom, radius, active);
@@ -716,17 +746,24 @@ public class ControlElement {
             case D_PAD: {
                 float cx = boundingBox.centerX();
                 float cy = boundingBox.centerY();
+                Bitmap dpadSkin = loadCustomIconBitmap();
+                if (dpadSkin != null) {
+                    drawSkinBitmap(canvas, dpadSkin, boundingBox.left, boundingBox.top, boundingBox.right, boundingBox.bottom, active ? 255 : 230);
+                    float indicatorR = Math.min(boundingBox.width(), boundingBox.height()) * 0.14f;
+                    float dist = Math.min(boundingBox.width(), boundingBox.height()) * 0.32f;
+                    setupPaint(paint, Paint.Style.FILL, withAlpha(getThemeColor(), 130), 0);
+                    if (states.length > 0 && states[0]) canvas.drawCircle(cx, cy - dist, indicatorR, paint);
+                    if (states.length > 1 && states[1]) canvas.drawCircle(cx + dist, cy, indicatorR, paint);
+                    if (states.length > 2 && states[2]) canvas.drawCircle(cx, cy + dist, indicatorR, paint);
+                    if (states.length > 3 && states[3]) canvas.drawCircle(cx - dist, cy, indicatorR, paint);
+                    break;
+                }
 
-                
-                
-                
-                
                 float base = Math.min(boundingBox.width(), boundingBox.height());
                 float piece = base * 0.30f;       
                 float dist = piece * 1.15f;       
                 float centerSize = piece * 0.26f; 
 
-                
                 setupPaint(paint, Paint.Style.FILL, withAlpha(DARK_SURFACE, active ? 72 : 42), 0);
                 canvas.drawRoundRect(
                         cx - centerSize * 0.5f,
@@ -819,16 +856,27 @@ public class ControlElement {
                 float radius = getDynamicStickRadiusPixels();
                 float cx = currentPosition.x;
                 float cy = currentPosition.y;
-                setupPaint(paint, Paint.Style.FILL, withAlpha(DARK_SURFACE, 118), 0);
-                canvas.drawCircle(cx, cy, radius, paint);
-                setupPaint(paint, Paint.Style.STROKE, withStickFeedbackAlpha(getThemeColor(), 225),
-                        Math.max(1f, snappingSize * 0.22f * scale));
-                canvas.drawCircle(cx, cy, radius, paint);
-                setupPaint(paint, Paint.Style.FILL, withStickFeedbackAlpha(getThemeColor(), 180), 0);
-                canvas.drawCircle(dynamicThumbX, dynamicThumbY, radius * 0.42f, paint);
-                setupPaint(paint, Paint.Style.STROKE, withStickFeedbackAlpha(0xffffffff, 245),
-                        Math.max(1f, snappingSize * 0.12f * scale));
-                canvas.drawCircle(dynamicThumbX, dynamicThumbY, radius * 0.42f, paint);
+                float thumbR = radius * 0.42f;
+                Bitmap baseSkin = loadCustomIconBitmap();
+                if (baseSkin != null) {
+                    drawSkinBitmap(canvas, baseSkin, cx - radius, cy - radius, cx + radius, cy + radius, 235);
+                } else {
+                    setupPaint(paint, Paint.Style.FILL, withAlpha(DARK_SURFACE, 118), 0);
+                    canvas.drawCircle(cx, cy, radius, paint);
+                    setupPaint(paint, Paint.Style.STROKE, withStickFeedbackAlpha(getThemeColor(), 225),
+                            Math.max(1f, snappingSize * 0.22f * scale));
+                    canvas.drawCircle(cx, cy, radius, paint);
+                }
+                Bitmap thumbSkin = loadCustomThumbBitmap();
+                if (thumbSkin != null) {
+                    drawSkinBitmap(canvas, thumbSkin, dynamicThumbX - thumbR, dynamicThumbY - thumbR, dynamicThumbX + thumbR, dynamicThumbY + thumbR, 255);
+                } else {
+                    setupPaint(paint, Paint.Style.FILL, withStickFeedbackAlpha(getThemeColor(), 180), 0);
+                    canvas.drawCircle(dynamicThumbX, dynamicThumbY, thumbR, paint);
+                    setupPaint(paint, Paint.Style.STROKE, withStickFeedbackAlpha(0xffffffff, 245),
+                            Math.max(1f, snappingSize * 0.12f * scale));
+                    canvas.drawCircle(dynamicThumbX, dynamicThumbY, thumbR, paint);
+                }
                 break;
             }
 
@@ -839,62 +887,100 @@ public class ControlElement {
                 float innerRing = outer * 0.52f;
                 float thumbRadius = outer * 0.42f;
 
-                
-                setupPaint(paint, Paint.Style.FILL, withAlpha(DARK_SURFACE, active ? 155 : 118), 0);
-                canvas.drawCircle(cx, cy, outer, paint);
+                Bitmap baseSkin = loadCustomIconBitmap();
+                if (baseSkin != null) {
+                    drawSkinBitmap(canvas, baseSkin, cx - outer, cy - outer, cx + outer, cy + outer, active ? 255 : 225);
+                } else {
+                    setupPaint(paint, Paint.Style.FILL, withAlpha(DARK_SURFACE, active ? 155 : 118), 0);
+                    canvas.drawCircle(cx, cy, outer, paint);
 
-                
-                setupPaint(paint, Paint.Style.STROKE, withAlpha(EDGE_SOFT, active ? 62 : 26), Math.max(1f, snappingSize * 0.20f * scale));
-                canvas.drawCircle(cx, cy, outer * 0.96f, paint);
-                setupPaint(paint, Paint.Style.STROKE, withAlpha(getThemeColor(), active ? 72 : 20), Math.max(1f, snappingSize * 0.50f * scale));
-                canvas.drawCircle(cx, cy, outer * 0.98f, paint);
+                    setupPaint(paint, Paint.Style.STROKE, withAlpha(EDGE_SOFT, active ? 62 : 26), Math.max(1f, snappingSize * 0.20f * scale));
+                    canvas.drawCircle(cx, cy, outer * 0.96f, paint);
+                    setupPaint(paint, Paint.Style.STROKE, withAlpha(getThemeColor(), active ? 72 : 20), Math.max(1f, snappingSize * 0.50f * scale));
+                    canvas.drawCircle(cx, cy, outer * 0.98f, paint);
 
-                
-                setupPaint(paint, Paint.Style.STROKE, currentPointerId != -1
-                        ? withStickFeedbackAlpha(getThemeColor(), 235) : withAlpha(getThemeColor(), active ? 235 : 205),
-                        Math.max(1f, snappingSize * 0.22f * scale));
-                canvas.drawCircle(cx, cy, innerRing, paint);
+                    setupPaint(paint, Paint.Style.STROKE, currentPointerId != -1
+                            ? withStickFeedbackAlpha(getThemeColor(), 235) : withAlpha(getThemeColor(), active ? 235 : 205),
+                            Math.max(1f, snappingSize * 0.22f * scale));
+                    canvas.drawCircle(cx, cy, innerRing, paint);
+                }
 
                 float thumbstickX = getCurrentPosition().x;
                 float thumbstickY = getCurrentPosition().y;
 
-                setupPaint(paint, Paint.Style.FILL, currentPointerId != -1
-                        ? withStickFeedbackAlpha(getThemeColor(), 180) : withAlpha(DARK_SURFACE, 190), 0);
-                canvas.drawCircle(thumbstickX, thumbstickY, thumbRadius, paint);
+                Bitmap thumbSkin = loadCustomThumbBitmap();
+                if (thumbSkin != null) {
+                    drawSkinBitmap(canvas, thumbSkin, thumbstickX - thumbRadius, thumbstickY - thumbRadius, thumbstickX + thumbRadius, thumbstickY + thumbRadius, currentPointerId != -1 ? 255 : 235);
+                } else {
+                    setupPaint(paint, Paint.Style.FILL, currentPointerId != -1
+                            ? withStickFeedbackAlpha(getThemeColor(), 180) : withAlpha(DARK_SURFACE, 190), 0);
+                    canvas.drawCircle(thumbstickX, thumbstickY, thumbRadius, paint);
 
-                setupPaint(paint, Paint.Style.STROKE, currentPointerId != -1
-                        ? withStickFeedbackAlpha(0xffffffff, 245) : withAlpha(EDGE_SOFT, 45),
-                        Math.max(1f, snappingSize * 0.12f * scale));
-                canvas.drawCircle(thumbstickX, thumbstickY, thumbRadius * 0.96f, paint);
+                    setupPaint(paint, Paint.Style.STROKE, currentPointerId != -1
+                            ? withStickFeedbackAlpha(0xffffffff, 245) : withAlpha(EDGE_SOFT, 45),
+                            Math.max(1f, snappingSize * 0.12f * scale));
+                    canvas.drawCircle(thumbstickX, thumbstickY, thumbRadius * 0.96f, paint);
+                }
                 break;
             }
 
             case TRACKPAD: {
-                
-                float radius = boundingBox.height() * 0.18f;
-                drawSoftRoundRect(canvas, boundingBox.left, boundingBox.top, boundingBox.right, boundingBox.bottom, radius, active);
-                drawMouseGlyph(canvas, boundingBox.centerX(), boundingBox.centerY(), Math.min(boundingBox.width(), boundingBox.height()) * 0.45f, withAlpha(getThemeColor(), active ? 220 : 95));
+                Bitmap trackpadSkin = loadCustomIconBitmap();
+                if (trackpadSkin != null) {
+                    drawSkinBitmap(canvas, trackpadSkin, boundingBox.left, boundingBox.top, boundingBox.right, boundingBox.bottom, active ? 255 : 220);
+                } else {
+                    float radius = boundingBox.height() * 0.18f;
+                    drawSoftRoundRect(canvas, boundingBox.left, boundingBox.top, boundingBox.right, boundingBox.bottom, radius, active);
+                    drawMouseGlyph(canvas, boundingBox.centerX(), boundingBox.centerY(), Math.min(boundingBox.width(), boundingBox.height()) * 0.45f, withAlpha(getThemeColor(), active ? 220 : 95));
+                }
                 break;
             }
         }
     }
 
+    private Bitmap loadCustomIconBitmap() {
+        if (customIconPath == null || customIconLoadFailed) return null;
+        if (customIconBitmap == null || customIconBitmap.isRecycled()) {
+            try {
+                customIconBitmap = android.graphics.BitmapFactory.decodeFile(customIconPath);
+            } catch (Exception ignored) {
+                customIconBitmap = null;
+            }
+            if (customIconBitmap == null) customIconLoadFailed = true;
+        }
+        return customIconBitmap;
+    }
+
+    private Bitmap loadCustomThumbBitmap() {
+        if (customThumbPath == null || customThumbLoadFailed) return null;
+        if (customThumbBitmap == null || customThumbBitmap.isRecycled()) {
+            try {
+                customThumbBitmap = android.graphics.BitmapFactory.decodeFile(customThumbPath);
+            } catch (Exception ignored) {
+                customThumbBitmap = null;
+            }
+            if (customThumbBitmap == null) customThumbLoadFailed = true;
+        }
+        return customThumbBitmap;
+    }
+
+    private void drawSkinBitmap(Canvas canvas, Bitmap bitmap, float left, float top, float right, float bottom, int baseAlpha) {
+        Paint paint = inputControlsView.getPaint();
+        paint.setColor(0xffffffff);
+        paint.setColorFilter(null);
+        int alpha = (int)(baseAlpha * getEffectiveOpacity());
+        paint.setAlpha(Math.max(0, Math.min(255, alpha)));
+        iconSrcRect.set(0, 0, bitmap.getWidth(), bitmap.getHeight());
+        iconDstRect.set((int)left, (int)top, (int)right, (int)bottom);
+        canvas.drawBitmap(bitmap, iconSrcRect, iconDstRect, paint);
+        paint.setAlpha(255);
+    }
+
     private void drawIcon(Canvas canvas, float cx, float cy, float width, float height, int iconId) {
         Paint paint = inputControlsView.getPaint();
 
-        Bitmap icon = null;
-        boolean isCustom = false;
-        if (customIconPath != null) {
-            if (customIconBitmap == null || customIconBitmap.isRecycled()) {
-                try {
-                    customIconBitmap = android.graphics.BitmapFactory.decodeFile(customIconPath);
-                } catch (Exception ignored) {}
-            }
-            if (customIconBitmap != null) {
-                icon = customIconBitmap;
-                isCustom = true;
-            }
-        }
+        Bitmap icon = loadCustomIconBitmap();
+        boolean isCustom = icon != null;
         if (icon == null) {
             icon = inputControlsView.getIcon((byte)iconId);
         }
@@ -915,14 +1001,16 @@ public class ControlElement {
                 }
                 paint.setColorFilter(themeColorFilter);
             }
+        } else {
+            paint.setColorFilter(null);
         }
 
         int margin = (int)(inputControlsView.getSnappingSize() * (shape == Shape.CIRCLE || shape == Shape.SQUARE ? 1.65f : 0.85f) * scale);
         int halfSize = (int)((Math.min(width, height) - margin) * 0.5f);
 
-        Rect srcRect = new Rect(0, 0, icon.getWidth(), icon.getHeight());
-        Rect dstRect = new Rect((int)(cx - halfSize), (int)(cy - halfSize), (int)(cx + halfSize), (int)(cy + halfSize));
-        canvas.drawBitmap(icon, srcRect, dstRect, paint);
+        iconSrcRect.set(0, 0, icon.getWidth(), icon.getHeight());
+        iconDstRect.set((int)(cx - halfSize), (int)(cy - halfSize), (int)(cx + halfSize), (int)(cy + halfSize));
+        canvas.drawBitmap(icon, iconSrcRect, iconDstRect, paint);
         paint.setColorFilter(null);
         paint.setAlpha(255);
     }
@@ -955,6 +1043,7 @@ public class ControlElement {
             if (mouseMoveMode) elementJSONObject.put("mouseMoveMode", true);
             if (swipeable) elementJSONObject.put("swipeable", true);
             if (customIconPath != null) elementJSONObject.put("customIconPath", customIconPath);
+            if (customThumbPath != null) elementJSONObject.put("customThumbPath", customThumbPath);
 
             if (type == Type.RANGE_BUTTON && range != null) {
                 elementJSONObject.put("range", range.name());
@@ -1005,7 +1094,6 @@ public class ControlElement {
     public boolean handleTouchDown(int pointerId, float x, float y) {
         if (currentPointerId == -1 && containsPoint(x, y)) {
             currentPointerId = pointerId;
-            invalidateSelf();
             if (type == Type.BUTTON) {
                 if (mouseMoveMode) {
                     setButtonBindingsActive(true);
@@ -1033,8 +1121,8 @@ public class ControlElement {
                 if (type == Type.DYNAMIC_STICK) {
                     dynamicThumbX = x;
                     dynamicThumbY = y;
-                    invalidateSelf();
                 }
+                invalidateSelf();
                 return handleTouchMove(pointerId, x, y);
             }
         }
@@ -1187,7 +1275,6 @@ public class ControlElement {
                     }
                 } else {
                     
-                    final boolean[] states = {deltaY <= -TRACKPAD_MIN_SPEED, deltaX >= TRACKPAD_MIN_SPEED, deltaY >= TRACKPAD_MIN_SPEED, deltaX <= -TRACKPAD_MIN_SPEED};
                     int cursorDx = 0;
                     int cursorDy = 0;
 
@@ -1202,8 +1289,12 @@ public class ControlElement {
                             cursorDy = Mathf.roundPoint(value);
                         }
                         else {
-                            inputControlsView.handleInputEvent(binding, states[i], value);
-                            this.states[i] = states[i];
+                            boolean activeDir = (i == 0 && deltaY <= -TRACKPAD_MIN_SPEED)
+                                    || (i == 1 && deltaX >= TRACKPAD_MIN_SPEED)
+                                    || (i == 2 && deltaY >= TRACKPAD_MIN_SPEED)
+                                    || (i == 3 && deltaX <= -TRACKPAD_MIN_SPEED);
+                            inputControlsView.handleInputEvent(binding, activeDir, value);
+                            this.states[i] = activeDir;
                         }
                     }
 
@@ -1287,7 +1378,6 @@ public class ControlElement {
                 if (mouseMoveMode) {
                     inputControlsView.getTouchpadView().mouseMove(0, 0, MotionEvent.ACTION_UP);
                     setButtonBindingsActive(false);
-                    invalidateSelf();
                 }
                 else if (isKeepButtonPressedAfterMinTime() && touchTime != null) {
                     selected = (System.currentTimeMillis() - (long)touchTime) > BUTTON_MIN_TIME_TO_KEEP_PRESSED;
@@ -1295,7 +1385,6 @@ public class ControlElement {
                         setButtonBindingsActive(false);
                     }
                     touchTime = null;
-                    invalidateSelf();
                 }
                 else if (!toggleSwitch || selected) {
                     setButtonBindingsActive(false);
@@ -1303,14 +1392,9 @@ public class ControlElement {
 
                 if (!mouseMoveMode && toggleSwitch) {
                     selected = !selected;
-                    invalidateSelf();
                 }
             }
             else if (type == Type.RANGE_BUTTON || type == Type.D_PAD || type == Type.STICK || type == Type.TRACKPAD || type == Type.DYNAMIC_STICK) {
-                
-                
-                
-                
                 if ((type == Type.STICK || type == Type.DYNAMIC_STICK || type == Type.TRACKPAD) && getBindingAt(0).isGamepad()) {
                     inputControlsView.handleStickInput(getBindingAt(0), 0f, 0f);
                     for (byte i = 0; i < states.length; i++) states[i] = false;
@@ -1328,9 +1412,6 @@ public class ControlElement {
 
                 if (type == Type.RANGE_BUTTON) {
                     scroller.handleTouchUp();
-                }
-                else if (type == Type.STICK || type == Type.DYNAMIC_STICK) {
-                    invalidateSelf();
                 }
 
                 if (currentPosition != null) currentPosition = null;

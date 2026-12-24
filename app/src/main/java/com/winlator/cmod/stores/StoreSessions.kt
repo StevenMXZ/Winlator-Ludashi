@@ -35,7 +35,7 @@ object StoreSessions {
     internal fun cancelled(store: LudashiStore) = cancellations.getValue(store).get()
     internal fun fresh(store: LudashiStore) { cancellations.getValue(store).set(false) }
     fun cancel(store: LudashiStore) {
-        ItchCatalog.cancel()
+        if (store == LudashiStore.ITCH) ItchCatalog.cancel()
         generations.getValue(store).incrementAndGet()
         cancellations.getValue(store).set(true)
         tasks.remove(store)?.cancel()
@@ -136,7 +136,10 @@ object StoreSessions {
     internal suspend fun refreshNow(context: Context, store: LudashiStore) {
         StoreNetwork.check(context, store)
         state(store).update { it.copy(loading = true, error = "") }
-        val loaded = ItchConnector.library(context)
+        val loaded = when (store) {
+            LudashiStore.ITCH -> ItchConnector.library(context)
+            LudashiStore.EPIC -> EgsCatalog.fetchLibrary(context)
+        }
         currentCoroutineContext().ensureActive()
         StoreNetwork.check(context, store)
         val games = libraryResult(loaded, state(store).value.games)
@@ -153,14 +156,19 @@ object StoreSessions {
         cancel(store)
         scope.launch {
             StoreVault.clear(context, store)
-            val domain = "itch.io"
+            val domains = when (store) {
+                LudashiStore.ITCH -> listOf("itch.io")
+                LudashiStore.EPIC -> listOf("epicgames.com", "unrealengine.com")
+            }
             val cookies = android.webkit.CookieManager.getInstance()
-            for (host in listOf(domain, "www.$domain")) {
-                val address = "https://$host"
-                cookies.getCookie(address)?.split(';')?.forEach {
-                    val name = it.substringBefore('=').trim()
-                    cookies.setCookie(address, "$name=; Domain=.$domain; Path=/; Max-Age=0")
-                    cookies.setCookie(address, "$name=; Path=/; Max-Age=0")
+            for (domain in domains) {
+                for (host in listOf(domain, "www.$domain")) {
+                    val address = "https://$host"
+                    cookies.getCookie(address)?.split(';')?.forEach {
+                        val name = it.substringBefore('=').trim()
+                        cookies.setCookie(address, "$name=; Domain=.$domain; Path=/; Max-Age=0")
+                        cookies.setCookie(address, "$name=; Path=/; Max-Age=0")
+                    }
                 }
             }
             cookies.flush()
@@ -202,12 +210,31 @@ object StoreSessions {
         val artNames = File(context.cacheDir, "${store.id}-art").list()?.toSet().orEmpty()
         return allGames(snapshot).filter { game ->
             val visibility = libraryVisibilityKey(store, game.id)
+            val isDownloading = snapshot.activeGame?.key == game.key
+            val hasTransfer = snapshot.transfers[game.key]?.optString("status")?.let { it != "completed" } == true
             prefs.getBoolean(visibility, true) && (!mainLibraryOnly || game.key in snapshot.installed ||
-                prefs.contains(visibility) || game.metadata.optBoolean("custom"))
+                isDownloading || hasTransfer || prefs.contains(visibility) || game.metadata.optBoolean("custom"))
         }.map { game ->
             val record = snapshot.installed[game.key]
+            val isDownloading = snapshot.activeGame?.key == game.key
+            val transfer = snapshot.transfers[game.key]
+            val statusText = when {
+                isDownloading -> {
+                    val pct = if (snapshot.total > 0) ((snapshot.done * 100) / snapshot.total).toInt().coerceIn(0, 100) else -1
+                    if (pct >= 0) "${store.title} · ${snapshot.stage.ifBlank { "Downloading" }} $pct%"
+                    else "${store.title} · ${snapshot.stage.ifBlank { "Downloading…" }}"
+                }
+                record != null -> "${store.title} · Installed"
+                transfer != null && transfer.optString("status") != "completed" -> {
+                    val done = transfer.optLong("done", 0L)
+                    val total = transfer.optLong("total", 0L)
+                    val pct = if (total > 0) ((done * 100) / total).toInt().coerceIn(0, 100) else -1
+                    if (pct >= 0) "${store.title} · Paused $pct%" else "${store.title} · Paused"
+                }
+                else -> "${store.title} · Not installed"
+            }
             val art = File(context.cacheDir, "${store.id}-art/${game.key}.jpg").takeIf { "${game.key}.jpg" in artNames }
-            LibraryItem("${store.id}-${game.key}", game.uri, game.title, "${store.title} · " + if (record != null) "Installed" else "Not installed",
+            LibraryItem("${store.id}-${game.key}", game.uri, game.title, statusText,
                 art?.path, art?.path, null, null, prefs.getBoolean("${store.id}-${game.key}-favorite", false), prefs.getLong("${store.id}-${game.key}-last", 0))
         }
     }
