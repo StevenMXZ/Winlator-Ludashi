@@ -300,12 +300,18 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             uint32_t cachedFormat = drawable->HardwareBuffer()
                                                 ? drawable->HardwareBufferFormat()
                                                 : AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+            const int dstW = std::max(0, destination.right - destination.left);
+            const int dstH = std::max(0, destination.bottom - destination.top);
+            const bool zeroFgActive = !cursor && targetBuffer && zeroFgSession.IsActive();
+            const int zfgUpscaleMode = zeroFgActive ? effectProcessor.GetUpscalerMode() : 0;
+            const bool deferUpscaleToZeroFg = zeroFgActive && zfgUpscaleMode != 0 &&
+                                              dstW >= imageWidth && dstH >= imageHeight &&
+                                              (dstW > imageWidth || dstH > imageHeight);
             if (!cursor && targetBuffer) {
-                const int dstW = std::max(0, destination.right - destination.left);
-                const int dstH = std::max(0, destination.bottom - destination.top);
                 bool consumed = false;
                 auto fx = effectProcessor.Process(drawable->ID(), targetBuffer, imageWidth, imageHeight,
-                                                  cachedFormat, fence, &consumed, true, dstW, dstH);
+                                                  cachedFormat, fence, &consumed, true, dstW, dstH,
+                                                  deferUpscaleToZeroFg);
                 if (fx.buffer) {
                     if (fence >= 0 && !consumed) close(fence);
                     targetBuffer = fx.buffer;
@@ -327,7 +333,7 @@ class DisplayXNativeRenderer final : public NativeRenderer {
                 }
             }
             bool handledByZeroFg = false;
-            if (!cursor && targetBuffer && zeroFgSession.IsActive()) {
+            if (zeroFgActive) {
                 ludashi::zerofg_host::DisplayXZeroFgSubmitParams zparams{};
                 zparams.control = layer.control;
                 zparams.srcBuffer = targetBuffer;
@@ -338,6 +344,12 @@ class DisplayXNativeRenderer final : public NativeRenderer {
                 zparams.sourceRect = source;
                 zparams.destinationRect = destination;
                 zparams.applyGeometry = true;
+                if (deferUpscaleToZeroFg && targetW == imageWidth && targetH == imageHeight) {
+                    zparams.upscalerMode = zfgUpscaleMode;
+                    zparams.upscalerSharpness = effectProcessor.GetUpscalerSharpness();
+                    zparams.upscaleOutWidth = dstW;
+                    zparams.upscaleOutHeight = dstH;
+                }
                 if (external) {
                     auto extRef = external;
                     zparams.onRealFrameComplete = [extRef]() { extRef->Complete(); };

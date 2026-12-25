@@ -46,6 +46,8 @@ public:
     void SetTonemap(const DisplayXTonemapParams& params);
     void SetSoftStretch(bool enabled);
     void SetUpscaler(int mode, float sharpness);
+    int GetUpscalerMode() const;
+    float GetUpscalerSharpness() const;
 
     // Returns {outputBuffer, outputSyncFd, width, height} when an effect/tonemap,
     // upscaler, or BGRA->RGBA conversion ran. Returns {nullptr, -1, 0, 0} on bypass.
@@ -60,7 +62,8 @@ public:
                                  bool *consumedInputFence,
                                  bool forceRgbaForBgra = true,
                                  int dstWidth = 0,
-                                 int dstHeight = 0);
+                                 int dstHeight = 0,
+                                 bool skipUpscale = false);
 
     void EvictUnused(const std::unordered_set<uint64_t>& liveDrawableIds);
     void Reset();

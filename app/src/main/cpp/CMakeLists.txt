@@ -38,6 +38,9 @@ target_compile_options(zerofg_host PRIVATE -O2 -Wall -Wextra -Wno-unused-paramet
 target_include_directories(zerofg_host PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/winlator/renderer
 )
+target_include_directories(zerofg_host PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+)
 target_link_libraries(zerofg_host PUBLIC
     zerofg::zerofg
     adrenotools
@@ -84,6 +87,7 @@ foreach(SHADER ${EFFECTCOMPOSER_SHADERS})
     list(APPEND EFFECTCOMPOSER_SHADER_HEADERS ${CMAKE_CURRENT_BINARY_DIR}/${SHADER}_spv.h)
 endforeach()
 add_custom_target(effectcomposer_shaders DEPENDS ${EFFECTCOMPOSER_SHADER_HEADERS})
+add_dependencies(zerofg_host effectcomposer_shaders)
 
 # Add Winlator shared library
 add_library(winlator SHARED

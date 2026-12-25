@@ -57,7 +57,7 @@ class EffectComposer {
         bool initialized = false;
         bool colorSwapEnabled = false;
         std::atomic<bool> fastBypass{true};
-        std::mutex effectMutex;
+        mutable std::mutex effectMutex;
 
         std::vector<std::unique_ptr<Effect>> effects;
         std::unique_ptr<Effect> copyRgbaEffect;
@@ -98,7 +98,7 @@ class EffectComposer {
         void destroyComposerTexture(std::unique_ptr<ComposerTexture> composerTexture);
         void destroyComposerTexture(std::unique_ptr<ComposerTexture> composerTexture, EGLRenderer *renderer);
 
-        std::pair<VulkanTexture *, int> apply(Drawable *drawable, int syncFd, int dstWidth = 0, int dstHeight = 0);
+        std::pair<VulkanTexture *, int> apply(Drawable *drawable, int syncFd, int dstWidth = 0, int dstHeight = 0, bool skipUpscale = false);
         std::pair<GLTexture *, int> apply(Drawable *drawable, EGLRenderer *renderer);
 
         void init(JNIXServer *xServer, WindowManager *wm);
@@ -108,6 +108,8 @@ class EffectComposer {
         void setTonemap(int curve, float brightness, float exposure, float contrast, float saturation, float gamma);
         void setSoftStretch(bool enabled);
         void setUpscaler(int mode, float sharpness);
+        int getUpscalerMode() const;
+        float getUpscalerSharpness() const;
         const TonemapParams& getTonemapParams() const { return tonemapParams; }
 
         bool isSuitableForColorSwap(Drawable *drawable);

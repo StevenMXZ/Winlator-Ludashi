@@ -30,6 +30,10 @@ struct DisplayXZeroFgSubmitParams {
     ARect sourceRect{};
     ARect destinationRect{};
     bool applyGeometry = false;
+    int upscalerMode = 0;     // 0=off, 2=SGSR, 3=FSR, 4=Lanczos2, 6=LSR
+    float upscalerSharpness = 0.5f;
+    int upscaleOutWidth = 0;
+    int upscaleOutHeight = 0;
     std::function<void()> onRealFrameComplete;
 };
 

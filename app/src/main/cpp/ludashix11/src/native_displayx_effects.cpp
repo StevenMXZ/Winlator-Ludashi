@@ -869,6 +869,16 @@ void DisplayXEffectProcessor::SetUpscaler(int mode, float sharpness) {
     impl->UpdateFastBypassLocked();
 }
 
+int DisplayXEffectProcessor::GetUpscalerMode() const {
+    std::lock_guard lock(impl->mutex);
+    return impl->upscalerMode;
+}
+
+float DisplayXEffectProcessor::GetUpscalerSharpness() const {
+    std::lock_guard lock(impl->mutex);
+    return impl->upscalerSharpness;
+}
+
 DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
                                                       AHardwareBuffer *srcBuffer,
                                                       int srcWidth,
@@ -878,7 +888,8 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
                                                       bool *consumedInputFence,
                                                       bool forceRgbaForBgra,
                                                       int dstWidth,
-                                                      int dstHeight) {
+                                                      int dstHeight,
+                                                      bool skipUpscale) {
     if (consumedInputFence) *consumedInputFence = false;
     if (!srcBuffer || srcWidth <= 0 || srcHeight <= 0) return {};
 
@@ -902,7 +913,8 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
     std::lock_guard lock(impl->mutex);
     const bool hasEffects = !impl->requestedEffects.empty();
     const bool hasTonemap = impl->tonemapParams.IsActive();
-    const bool wantUpscale = IsUpscalerMode(impl->upscalerMode) &&
+    const bool wantUpscale = !skipUpscale &&
+                             IsUpscalerMode(impl->upscalerMode) &&
                              dstWidth > 0 && dstHeight > 0 &&
                              dstWidth >= srcWidth && dstHeight >= srcHeight;
     const bool effectiveBgra = forceRgbaForBgra && (isBgra || (cachedFormat == HAL_PIXEL_FORMAT_BGRA_8888));
@@ -916,10 +928,11 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
     const int targetOutW = doUpscale ? dstWidth : srcWidth;
     const int targetOutH = doUpscale ? dstHeight : srcHeight;
     const int activeLogMode = doUpscale ? impl->upscalerMode : 0;
-    if (activeLogMode != impl->lastLoggedUpscalerMode ||
-        srcWidth != impl->lastLoggedSrcW || srcHeight != impl->lastLoggedSrcH ||
-        targetOutW != impl->lastLoggedDstW || targetOutH != impl->lastLoggedDstH ||
-        (doUpscale && impl->upscalerSharpness != impl->lastLoggedUpscalerSharp)) {
+    if (!skipUpscale &&
+        (activeLogMode != impl->lastLoggedUpscalerMode ||
+         srcWidth != impl->lastLoggedSrcW || srcHeight != impl->lastLoggedSrcH ||
+         targetOutW != impl->lastLoggedDstW || targetOutH != impl->lastLoggedDstH ||
+         (doUpscale && impl->upscalerSharpness != impl->lastLoggedUpscalerSharp))) {
         impl->lastLoggedUpscalerMode = activeLogMode;
         impl->lastLoggedSrcW = srcWidth;
         impl->lastLoggedSrcH = srcHeight;

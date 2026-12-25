@@ -4,6 +4,10 @@
 #include "zerofg_engine.hpp"
 
 #include "../vulkan/VulkanDriver.h"
+#include "upscale_fsr_spv.h"
+#include "upscale_lanczos_spv.h"
+#include "upscale_lsr_spv.h"
+#include "upscale_sgsr_spv.h"
 
 #include <android/log.h>
 #include <dlfcn.h>
@@ -14,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <vector>
@@ -30,7 +35,22 @@ constexpr uint32_t kHistorySlots = 3;
 constexpr uint32_t kOutputPoolSize = 8;
 constexpr uint32_t kBatchSlots = 3;
 constexpr uint32_t kMaxCachedImports = 8;
+constexpr uint32_t kMaxUpscaleGenDispatches = 4;
+constexpr uint32_t kMaxUpscaleDispatches = kMaxUpscaleGenDispatches + 1;  // 1 real + up to 4 gen
 constexpr uint64_t kFenceWaitTimeoutNs = 250ull * 1000 * 1000;
+
+struct UpscalePushConstants {
+    int srcWidth;
+    int srcHeight;
+    int dstWidth;
+    int dstHeight;
+    float sharpness;
+    int _pad;
+};
+
+bool isUpscalerMode(int mode) {
+    return mode == 2 || mode == 3 || mode == 4 || mode == 6;
+}
 
 struct DxVk {
     PFN_vkGetInstanceProcAddr gipa = nullptr;
@@ -75,6 +95,35 @@ struct DxVk {
     PFN_vkCmdCopyImage CmdCopyImage = nullptr;
     PFN_vkCmdBlitImage CmdBlitImage = nullptr;
     PFN_vkGetAndroidHardwareBufferPropertiesANDROID GetAndroidHardwareBufferPropertiesANDROID = nullptr;
+
+    // Optional compute upscaler dispatch (loaded lazily via the same device)
+    PFN_vkCreateSampler CreateSampler = nullptr;
+    PFN_vkDestroySampler DestroySampler = nullptr;
+    PFN_vkCreateDescriptorSetLayout CreateDescriptorSetLayout = nullptr;
+    PFN_vkDestroyDescriptorSetLayout DestroyDescriptorSetLayout = nullptr;
+    PFN_vkCreateDescriptorPool CreateDescriptorPool = nullptr;
+    PFN_vkDestroyDescriptorPool DestroyDescriptorPool = nullptr;
+    PFN_vkAllocateDescriptorSets AllocateDescriptorSets = nullptr;
+    PFN_vkUpdateDescriptorSets UpdateDescriptorSets = nullptr;
+    PFN_vkCreatePipelineLayout CreatePipelineLayout = nullptr;
+    PFN_vkDestroyPipelineLayout DestroyPipelineLayout = nullptr;
+    PFN_vkCreateShaderModule CreateShaderModule = nullptr;
+    PFN_vkDestroyShaderModule DestroyShaderModule = nullptr;
+    PFN_vkCreateComputePipelines CreateComputePipelines = nullptr;
+    PFN_vkDestroyPipeline DestroyPipeline = nullptr;
+    PFN_vkCmdBindPipeline CmdBindPipeline = nullptr;
+    PFN_vkCmdBindDescriptorSets CmdBindDescriptorSets = nullptr;
+    PFN_vkCmdPushConstants CmdPushConstants = nullptr;
+    PFN_vkCmdDispatch CmdDispatch = nullptr;
+
+    bool hasUpscaleCompute() const {
+        return CreateSampler && DestroySampler && CreateDescriptorSetLayout &&
+               DestroyDescriptorSetLayout && CreateDescriptorPool && DestroyDescriptorPool &&
+               AllocateDescriptorSets && UpdateDescriptorSets && CreatePipelineLayout &&
+               DestroyPipelineLayout && CreateShaderModule && DestroyShaderModule &&
+               CreateComputePipelines && DestroyPipeline && CmdBindPipeline &&
+               CmdBindDescriptorSets && CmdPushConstants && CmdDispatch;
+    }
 
     bool loadInstance(PFN_vkGetInstanceProcAddr proc, VkInstance instance) {
         gipa = proc;
@@ -128,6 +177,26 @@ struct DxVk {
         GetAndroidHardwareBufferPropertiesANDROID =
             reinterpret_cast<PFN_vkGetAndroidHardwareBufferPropertiesANDROID>(
                 d("vkGetAndroidHardwareBufferPropertiesANDROID"));
+
+        CreateSampler = reinterpret_cast<PFN_vkCreateSampler>(d("vkCreateSampler"));
+        DestroySampler = reinterpret_cast<PFN_vkDestroySampler>(d("vkDestroySampler"));
+        CreateDescriptorSetLayout = reinterpret_cast<PFN_vkCreateDescriptorSetLayout>(d("vkCreateDescriptorSetLayout"));
+        DestroyDescriptorSetLayout = reinterpret_cast<PFN_vkDestroyDescriptorSetLayout>(d("vkDestroyDescriptorSetLayout"));
+        CreateDescriptorPool = reinterpret_cast<PFN_vkCreateDescriptorPool>(d("vkCreateDescriptorPool"));
+        DestroyDescriptorPool = reinterpret_cast<PFN_vkDestroyDescriptorPool>(d("vkDestroyDescriptorPool"));
+        AllocateDescriptorSets = reinterpret_cast<PFN_vkAllocateDescriptorSets>(d("vkAllocateDescriptorSets"));
+        UpdateDescriptorSets = reinterpret_cast<PFN_vkUpdateDescriptorSets>(d("vkUpdateDescriptorSets"));
+        CreatePipelineLayout = reinterpret_cast<PFN_vkCreatePipelineLayout>(d("vkCreatePipelineLayout"));
+        DestroyPipelineLayout = reinterpret_cast<PFN_vkDestroyPipelineLayout>(d("vkDestroyPipelineLayout"));
+        CreateShaderModule = reinterpret_cast<PFN_vkCreateShaderModule>(d("vkCreateShaderModule"));
+        DestroyShaderModule = reinterpret_cast<PFN_vkDestroyShaderModule>(d("vkDestroyShaderModule"));
+        CreateComputePipelines = reinterpret_cast<PFN_vkCreateComputePipelines>(d("vkCreateComputePipelines"));
+        DestroyPipeline = reinterpret_cast<PFN_vkDestroyPipeline>(d("vkDestroyPipeline"));
+        CmdBindPipeline = reinterpret_cast<PFN_vkCmdBindPipeline>(d("vkCmdBindPipeline"));
+        CmdBindDescriptorSets = reinterpret_cast<PFN_vkCmdBindDescriptorSets>(d("vkCmdBindDescriptorSets"));
+        CmdPushConstants = reinterpret_cast<PFN_vkCmdPushConstants>(d("vkCmdPushConstants"));
+        CmdDispatch = reinterpret_cast<PFN_vkCmdDispatch>(d("vkCmdDispatch"));
+
         return DestroyDevice && GetDeviceQueue && DeviceWaitIdle && CreateCommandPool &&
                DestroyCommandPool && AllocateCommandBuffers && ResetCommandBuffer &&
                BeginCommandBuffer && EndCommandBuffer && CreateImage && DestroyImage &&
@@ -271,6 +340,9 @@ struct DisplayXZeroFgSession::Impl {
     VkFormat historyFormat = VK_FORMAT_UNDEFINED;
     uint32_t activeWidth = 0;
     uint32_t activeHeight = 0;
+    uint32_t activeOutWidth = 0;
+    uint32_t activeOutHeight = 0;
+    bool activeOutUpscale = false;
     uint32_t historyWriteSlot = 0;
     uint32_t prevSlot = 0;
     uint32_t currSlot = 0;
@@ -280,6 +352,22 @@ struct DisplayXZeroFgSession::Impl {
     uint32_t nextBatch = 0;
     int32_t lastSubmittedBatch = -1;
     uint32_t nextOutput = 0;
+
+    // Lazy post-ZeroFG compute upscaler resources (only created when upscaling dst > src)
+    HistorySlot workOut{};
+    VkSampler upscaleSampler = VK_NULL_HANDLE;
+    VkDescriptorSetLayout upscaleSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout upscalePipeLayout = VK_NULL_HANDLE;
+    VkDescriptorPool upscaleDescPool = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kMaxUpscaleDispatches> upscaleSets{};
+    VkPipeline upscaleSgsrPipe = VK_NULL_HANDLE;
+    VkPipeline upscaleFsrPipe = VK_NULL_HANDLE;
+    VkPipeline upscaleLanczosPipe = VK_NULL_HANDLE;
+    VkPipeline upscaleLsrPipe = VK_NULL_HANDLE;
+    int lastLoggedUpscaleMode = -1;
+    uint32_t lastLoggedUpscaleSrcW = 0, lastLoggedUpscaleSrcH = 0;
+    uint32_t lastLoggedUpscaleDstW = 0, lastLoggedUpscaleDstH = 0;
+    float lastLoggedUpscaleSharp = -1.0f;
 
     std::atomic<uint64_t> generatedCount{0};
     std::atomic<bool> activeFlag{false};
@@ -571,7 +659,192 @@ struct DisplayXZeroFgSession::Impl {
         importCache.clear();
     }
 
+    void DestroyWorkOutLocked() {
+        if (workOut.view != VK_NULL_HANDLE) vk.DestroyImageView(device, workOut.view, nullptr);
+        if (workOut.image != VK_NULL_HANDLE) vk.DestroyImage(device, workOut.image, nullptr);
+        if (workOut.memory != VK_NULL_HANDLE) vk.FreeMemory(device, workOut.memory, nullptr);
+        workOut = {};
+    }
+
+    void DestroyUpscalerLocked() {
+        if (device == VK_NULL_HANDLE) return;
+        auto destroyPipe = [&](VkPipeline& p) {
+            if (p != VK_NULL_HANDLE && vk.DestroyPipeline) {
+                vk.DestroyPipeline(device, p, nullptr);
+                p = VK_NULL_HANDLE;
+            }
+        };
+        destroyPipe(upscaleSgsrPipe);
+        destroyPipe(upscaleFsrPipe);
+        destroyPipe(upscaleLanczosPipe);
+        destroyPipe(upscaleLsrPipe);
+        if (upscaleDescPool != VK_NULL_HANDLE && vk.DestroyDescriptorPool) {
+            vk.DestroyDescriptorPool(device, upscaleDescPool, nullptr);
+            upscaleDescPool = VK_NULL_HANDLE;
+        }
+        upscaleSets.fill(VK_NULL_HANDLE);
+        if (upscalePipeLayout != VK_NULL_HANDLE && vk.DestroyPipelineLayout) {
+            vk.DestroyPipelineLayout(device, upscalePipeLayout, nullptr);
+            upscalePipeLayout = VK_NULL_HANDLE;
+        }
+        if (upscaleSetLayout != VK_NULL_HANDLE && vk.DestroyDescriptorSetLayout) {
+            vk.DestroyDescriptorSetLayout(device, upscaleSetLayout, nullptr);
+            upscaleSetLayout = VK_NULL_HANDLE;
+        }
+        if (upscaleSampler != VK_NULL_HANDLE && vk.DestroySampler) {
+            vk.DestroySampler(device, upscaleSampler, nullptr);
+            upscaleSampler = VK_NULL_HANDLE;
+        }
+    }
+
+    bool EnsureUpscalerCommonLocked() {
+        if (!vk.hasUpscaleCompute()) return false;
+        if (upscalePipeLayout != VK_NULL_HANDLE && upscaleDescPool != VK_NULL_HANDLE &&
+            upscaleSets[0] != VK_NULL_HANDLE) {
+            return true;
+        }
+
+        VkSamplerCreateInfo sci{};
+        sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        sci.magFilter = VK_FILTER_LINEAR;
+        sci.minFilter = VK_FILTER_LINEAR;
+        sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sci.maxLod = 1.0f;
+        if (vk.CreateSampler(device, &sci, nullptr, &upscaleSampler) != VK_SUCCESS) {
+            DestroyUpscalerLocked();
+            return false;
+        }
+
+        VkDescriptorSetLayoutBinding bindings[2]{
+            {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, &upscaleSampler},
+            {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        };
+        VkDescriptorSetLayoutCreateInfo dslci{};
+        dslci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        dslci.bindingCount = 2;
+        dslci.pBindings = bindings;
+        if (vk.CreateDescriptorSetLayout(device, &dslci, nullptr, &upscaleSetLayout) != VK_SUCCESS) {
+            DestroyUpscalerLocked();
+            return false;
+        }
+
+        VkPushConstantRange pcr{};
+        pcr.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        pcr.offset = 0;
+        pcr.size = sizeof(UpscalePushConstants);
+        VkPipelineLayoutCreateInfo plci{};
+        plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        plci.setLayoutCount = 1;
+        plci.pSetLayouts = &upscaleSetLayout;
+        plci.pushConstantRangeCount = 1;
+        plci.pPushConstantRanges = &pcr;
+        if (vk.CreatePipelineLayout(device, &plci, nullptr, &upscalePipeLayout) != VK_SUCCESS) {
+            DestroyUpscalerLocked();
+            return false;
+        }
+
+        VkDescriptorPoolSize poolSizes[2]{
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxUpscaleDispatches},
+            {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kMaxUpscaleDispatches},
+        };
+        VkDescriptorPoolCreateInfo dpci{};
+        dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        dpci.maxSets = kMaxUpscaleDispatches;
+        dpci.poolSizeCount = 2;
+        dpci.pPoolSizes = poolSizes;
+        if (vk.CreateDescriptorPool(device, &dpci, nullptr, &upscaleDescPool) != VK_SUCCESS) {
+            DestroyUpscalerLocked();
+            return false;
+        }
+
+        std::array<VkDescriptorSetLayout, kMaxUpscaleDispatches> layouts{};
+        layouts.fill(upscaleSetLayout);
+        VkDescriptorSetAllocateInfo dsai{};
+        dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        dsai.descriptorPool = upscaleDescPool;
+        dsai.descriptorSetCount = kMaxUpscaleDispatches;
+        dsai.pSetLayouts = layouts.data();
+        if (vk.AllocateDescriptorSets(device, &dsai, upscaleSets.data()) != VK_SUCCESS) {
+            DestroyUpscalerLocked();
+            return false;
+        }
+        return true;
+    }
+
+    VkPipeline GetUpscalerPipelineLocked(int mode) {
+        if (!isUpscalerMode(mode) || !EnsureUpscalerCommonLocked()) return VK_NULL_HANDLE;
+        VkPipeline* slot = nullptr;
+        const uint32_t* code = nullptr;
+        size_t codeSize = 0;
+        if (mode == 2) { slot = &upscaleSgsrPipe; code = upscale_sgsr_spv; codeSize = sizeof(upscale_sgsr_spv); }
+        else if (mode == 3) { slot = &upscaleFsrPipe; code = upscale_fsr_spv; codeSize = sizeof(upscale_fsr_spv); }
+        else if (mode == 4) { slot = &upscaleLanczosPipe; code = upscale_lanczos_spv; codeSize = sizeof(upscale_lanczos_spv); }
+        else if (mode == 6) { slot = &upscaleLsrPipe; code = upscale_lsr_spv; codeSize = sizeof(upscale_lsr_spv); }
+        if (!slot || !code || codeSize == 0) return VK_NULL_HANDLE;
+        if (*slot != VK_NULL_HANDLE) return *slot;
+
+        VkShaderModuleCreateInfo smci{};
+        smci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        smci.codeSize = codeSize;
+        smci.pCode = code;
+        VkShaderModule mod = VK_NULL_HANDLE;
+        if (vk.CreateShaderModule(device, &smci, nullptr, &mod) != VK_SUCCESS) {
+            return VK_NULL_HANDLE;
+        }
+        VkComputePipelineCreateInfo cpci{};
+        cpci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+        cpci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        cpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        cpci.stage.module = mod;
+        cpci.stage.pName = "main";
+        cpci.layout = upscalePipeLayout;
+        const VkResult res = vk.CreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpci, nullptr, slot);
+        vk.DestroyShaderModule(device, mod, nullptr);
+        if (res != VK_SUCCESS) {
+            *slot = VK_NULL_HANDLE;
+            return VK_NULL_HANDLE;
+        }
+        return *slot;
+    }
+
+    // Caller must ensure lastSubmittedBatch has completed before calling this, so
+    // upscaleSets[setIdx] is not referenced by any in-flight command buffer.
+    void RecordUpscaleDispatchLocked(VkCommandBuffer cmd, uint32_t setIdx, VkPipeline pipe,
+                                     VkImageView srcView, VkImageView dstView,
+                                     uint32_t srcW, uint32_t srcH,
+                                     uint32_t dstW, uint32_t dstH, float sharpness) {
+        VkDescriptorSet set = upscaleSets[setIdx];
+        VkDescriptorImageInfo srcInfo{upscaleSampler, srcView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkDescriptorImageInfo dstInfo{VK_NULL_HANDLE, dstView, VK_IMAGE_LAYOUT_GENERAL};
+        VkWriteDescriptorSet writes[2]{};
+        writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[0].dstSet = set;
+        writes[0].dstBinding = 0;
+        writes[0].descriptorCount = 1;
+        writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[0].pImageInfo = &srcInfo;
+        writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[1].dstSet = set;
+        writes[1].dstBinding = 1;
+        writes[1].descriptorCount = 1;
+        writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        writes[1].pImageInfo = &dstInfo;
+        vk.UpdateDescriptorSets(device, 2, writes, 0, nullptr);
+
+        UpscalePushConstants pc{static_cast<int>(srcW), static_cast<int>(srcH),
+                                static_cast<int>(dstW), static_cast<int>(dstH),
+                                std::clamp(sharpness, 0.0f, 1.0f), 0};
+        vk.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+        vk.CmdPushConstants(cmd, upscalePipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        vk.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, upscalePipeLayout, 0, 1, &set, 0, nullptr);
+        vk.CmdDispatch(cmd, (dstW + 15u) / 16u, (dstH + 15u) / 16u, 1u);
+    }
+
     void DestroyHistoryLocked() {
+        DestroyWorkOutLocked();
         for (auto& h : history) {
             if (h.view != VK_NULL_HANDLE) vk.DestroyImageView(device, h.view, nullptr);
             if (h.image != VK_NULL_HANDLE) vk.DestroyImage(device, h.image, nullptr);
@@ -608,6 +881,7 @@ struct DisplayXZeroFgSession::Impl {
         DestroyImportCacheLocked();
         DestroyHistoryLocked();
         DestroyOutputPoolLocked();
+        DestroyUpscalerLocked();
         for (auto& b : batches) {
             if (b.fence != VK_NULL_HANDLE && vk.DestroyFence) vk.DestroyFence(device, b.fence, nullptr);
             if (b.acquireSem != VK_NULL_HANDLE && vk.DestroySemaphore) vk.DestroySemaphore(device, b.acquireSem, nullptr);
@@ -628,6 +902,8 @@ struct DisplayXZeroFgSession::Impl {
         physicalDevice = VK_NULL_HANDLE;
         queue = VK_NULL_HANDLE;
         activeWidth = activeHeight = 0;
+        activeOutWidth = activeOutHeight = 0;
+        activeOutUpscale = false;
         activeFlag.store(false, std::memory_order_release);
     }
 
@@ -766,10 +1042,15 @@ struct DisplayXZeroFgSession::Impl {
         return &importCache.back();
     }
 
-    bool EnsureResourcesForSizeLocked(uint32_t w, uint32_t h) {
-        if (w < 64 || h < 64 || w > 16384 || h > 16384) return false;
-        if (activeWidth == w && activeHeight == h && history[0].image != VK_NULL_HANDLE &&
-            outputPool[0].ahb != nullptr) {
+    bool EnsureResourcesForSizeLocked(uint32_t w, uint32_t h, uint32_t outW, uint32_t outH, bool doUpscale) {
+        if (w < 64 || h < 64 || w > 16384 || h > 16384 ||
+            outW < 64 || outH < 64 || outW > 16384 || outH > 16384) return false;
+        if (activeWidth == w && activeHeight == h &&
+            activeOutWidth == outW && activeOutHeight == outH &&
+            activeOutUpscale == doUpscale &&
+            history[0].image != VK_NULL_HANDLE &&
+            outputPool[0].ahb != nullptr &&
+            (!doUpscale || workOut.image != VK_NULL_HANDLE)) {
             return engine->EnsureReady(w, h, historyFormat, VK_FORMAT_R8G8B8A8_UNORM);
         }
 
@@ -841,11 +1122,62 @@ struct DisplayXZeroFgSession::Impl {
             slot.height = h;
         }
 
-        const VkImageUsageFlags outUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        if (doUpscale) {
+            VkImageCreateInfo ici{};
+            ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+            ici.imageType = VK_IMAGE_TYPE_2D;
+            ici.format = VK_FORMAT_R8G8B8A8_UNORM;
+            ici.extent = {w, h, 1};
+            ici.mipLevels = 1;
+            ici.arrayLayers = 1;
+            ici.samples = VK_SAMPLE_COUNT_1_BIT;
+            ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+            ici.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            if (vk.CreateImage(device, &ici, nullptr, &workOut.image) != VK_SUCCESS) {
+                DestroyHistoryLocked();
+                return false;
+            }
+            VkMemoryRequirements req{};
+            vk.GetImageMemoryRequirements(device, workOut.image, &req);
+            uint32_t memIdx = findMemType(memProps, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            if (memIdx == UINT32_MAX) {
+                DestroyHistoryLocked();
+                return false;
+            }
+            VkMemoryAllocateInfo mai{};
+            mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            mai.allocationSize = req.size;
+            mai.memoryTypeIndex = memIdx;
+            if (vk.AllocateMemory(device, &mai, nullptr, &workOut.memory) != VK_SUCCESS ||
+                vk.BindImageMemory(device, workOut.image, workOut.memory, 0) != VK_SUCCESS) {
+                DestroyHistoryLocked();
+                return false;
+            }
+            VkImageViewCreateInfo ivci{};
+            ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+            ivci.image = workOut.image;
+            ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            ivci.format = VK_FORMAT_R8G8B8A8_UNORM;
+            ivci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            if (vk.CreateImageView(device, &ivci, nullptr, &workOut.view) != VK_SUCCESS) {
+                DestroyHistoryLocked();
+                return false;
+            }
+            workOut.format = VK_FORMAT_R8G8B8A8_UNORM;
+            workOut.width = w;
+            workOut.height = h;
+        }
+
+        const VkImageUsageFlags outUsage = doUpscale
+            ? (VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)
+            : (VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
         for (auto& outSlot : outputPool) {
             AHardwareBuffer_Desc desc{};
-            desc.width = w;
-            desc.height = h;
+            desc.width = outW;
+            desc.height = outH;
             desc.layers = 1;
             desc.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
             desc.usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
@@ -861,7 +1193,7 @@ struct DisplayXZeroFgSession::Impl {
                     return false;
                 }
             }
-            if (!ImportAhbImageLocked(ahb, w, h, VK_FORMAT_R8G8B8A8_UNORM, outUsage,
+            if (!ImportAhbImageLocked(ahb, outW, outH, VK_FORMAT_R8G8B8A8_UNORM, outUsage,
                                       outSlot.image, outSlot.memory, outSlot.view)) {
                 AHardwareBuffer_release(ahb);
                 DestroyOutputPoolLocked();
@@ -871,13 +1203,16 @@ struct DisplayXZeroFgSession::Impl {
             outSlot.ahb = ahb;
             outSlot.format = VK_FORMAT_R8G8B8A8_UNORM;
             outSlot.usage = outUsage;
-            outSlot.width = w;
-            outSlot.height = h;
+            outSlot.width = outW;
+            outSlot.height = outH;
             outSlot.inUse = std::make_shared<std::atomic<int>>(0);
         }
 
         activeWidth = w;
         activeHeight = h;
+        activeOutWidth = outW;
+        activeOutHeight = outH;
+        activeOutUpscale = doUpscale;
         if (!engine->EnsureReady(w, h, histFmt, VK_FORMAT_R8G8B8A8_UNORM)) {
             return false;
         }
@@ -995,7 +1330,33 @@ bool DisplayXZeroFgSession::SubmitFrame(DisplayXZeroFgSubmitParams&& params) {
 
     const uint32_t w = static_cast<uint32_t>(params.srcWidth);
     const uint32_t h = static_cast<uint32_t>(params.srcHeight);
-    if (!impl_->EnsureResourcesForSizeLocked(w, h)) {
+    const bool wantUpscale = isUpscalerMode(params.upscalerMode) &&
+                             params.upscaleOutWidth >= params.srcWidth &&
+                             params.upscaleOutHeight >= params.srcHeight &&
+                             (params.upscaleOutWidth > params.srcWidth ||
+                              params.upscaleOutHeight > params.srcHeight);
+    const VkPipeline upscalePipe = wantUpscale
+        ? impl_->GetUpscalerPipelineLocked(params.upscalerMode) : VK_NULL_HANDLE;
+    const bool doUpscale = (upscalePipe != VK_NULL_HANDLE);
+    const uint32_t outW = doUpscale ? static_cast<uint32_t>(params.upscaleOutWidth) : w;
+    const uint32_t outH = doUpscale ? static_cast<uint32_t>(params.upscaleOutHeight) : h;
+
+    const int logMode = doUpscale ? params.upscalerMode : 0;
+    if (logMode != impl_->lastLoggedUpscaleMode ||
+        w != impl_->lastLoggedUpscaleSrcW || h != impl_->lastLoggedUpscaleSrcH ||
+        outW != impl_->lastLoggedUpscaleDstW || outH != impl_->lastLoggedUpscaleDstH ||
+        (doUpscale && params.upscalerSharpness != impl_->lastLoggedUpscaleSharp)) {
+        impl_->lastLoggedUpscaleMode = logMode;
+        impl_->lastLoggedUpscaleSrcW = w;
+        impl_->lastLoggedUpscaleSrcH = h;
+        impl_->lastLoggedUpscaleDstW = outW;
+        impl_->lastLoggedUpscaleDstH = outH;
+        impl_->lastLoggedUpscaleSharp = params.upscalerSharpness;
+        DX_ZFG_LOGI("DisplayX ZeroFG post-upscale mode=%d src=%ux%u dst=%ux%u sharp=%.2f",
+                    logMode, w, h, outW, outH, params.upscalerSharpness);
+    }
+
+    if (!impl_->EnsureResourcesForSizeLocked(w, h, outW, outH, doUpscale)) {
         impl_->activeFlag.store(false, std::memory_order_release);
         return false;
     }
@@ -1029,12 +1390,15 @@ bool DisplayXZeroFgSession::SubmitFrame(DisplayXZeroFgSubmitParams&& params) {
         impl_->hasPrev = false;
     }
 
-    // Reserve output AHB slots for generated frames (and for real frame if src is BGRA).
-    const bool realNeedsRgbaCopy = (params.srcAhbFormat == 5u);
+    // Reserve output AHB slots for generated frames (and for real frame if src is BGRA or upscaling).
+    const bool realNeedsRgbaCopy = (params.srcAhbFormat == 5u) || doUpscale;
+    const uint32_t maxGen = doUpscale
+        ? std::min(plan.generatedCount, kMaxUpscaleGenDispatches)
+        : plan.generatedCount;
     std::vector<OutputAhbSlot*> genSlots;
-    genSlots.reserve(plan.generatedCount);
+    genSlots.reserve(maxGen);
     if (impl_->hasCurr) {
-        for (uint32_t g = 0; g < plan.generatedCount; ++g) {
+        for (uint32_t g = 0; g < maxGen; ++g) {
             OutputAhbSlot* slot = impl_->AcquireOutputSlotLocked();
             if (!slot) break;
             genSlots.push_back(slot);
@@ -1100,23 +1464,39 @@ bool DisplayXZeroFgSession::SubmitFrame(DisplayXZeroFgSubmitParams&& params) {
                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 
     if (realCopySlot) {
-        imgBarrier(impl_->vk, batchSlot.cmd, realCopySlot->image,
-                   VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                   0, VK_ACCESS_TRANSFER_WRITE_BIT,
-                   VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-        VkImageBlit bl{};
-        bl.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        bl.srcOffsets[1] = {static_cast<int32_t>(w), static_cast<int32_t>(h), 1};
-        bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        bl.dstOffsets[1] = {static_cast<int32_t>(w), static_cast<int32_t>(h), 1};
-        impl_->vk.CmdBlitImage(batchSlot.cmd, srcImport->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                               realCopySlot->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_NEAREST);
-        imgBarrier(impl_->vk, batchSlot.cmd, realCopySlot->image,
-                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
-                   VK_ACCESS_TRANSFER_WRITE_BIT, 0,
-                   VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                   impl_->hasForeignQueue ? impl_->queueFamilyIndex : VK_QUEUE_FAMILY_IGNORED,
-                   impl_->hasForeignQueue ? VK_QUEUE_FAMILY_FOREIGN_EXT : VK_QUEUE_FAMILY_IGNORED);
+        if (doUpscale) {
+            imgBarrier(impl_->vk, batchSlot.cmd, realCopySlot->image,
+                       VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                       0, VK_ACCESS_SHADER_WRITE_BIT,
+                       VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            impl_->RecordUpscaleDispatchLocked(batchSlot.cmd, 0u, upscalePipe,
+                                               dstHist.view, realCopySlot->view,
+                                               w, h, outW, outH, params.upscalerSharpness);
+            imgBarrier(impl_->vk, batchSlot.cmd, realCopySlot->image,
+                       VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                       VK_ACCESS_SHADER_WRITE_BIT, 0,
+                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                       impl_->hasForeignQueue ? impl_->queueFamilyIndex : VK_QUEUE_FAMILY_IGNORED,
+                       impl_->hasForeignQueue ? VK_QUEUE_FAMILY_FOREIGN_EXT : VK_QUEUE_FAMILY_IGNORED);
+        } else {
+            imgBarrier(impl_->vk, batchSlot.cmd, realCopySlot->image,
+                       VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                       VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            VkImageBlit bl{};
+            bl.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            bl.srcOffsets[1] = {static_cast<int32_t>(w), static_cast<int32_t>(h), 1};
+            bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            bl.dstOffsets[1] = {static_cast<int32_t>(w), static_cast<int32_t>(h), 1};
+            impl_->vk.CmdBlitImage(batchSlot.cmd, srcImport->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                   realCopySlot->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_NEAREST);
+            imgBarrier(impl_->vk, batchSlot.cmd, realCopySlot->image,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+                       VK_ACCESS_TRANSFER_WRITE_BIT, 0,
+                       VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                       impl_->hasForeignQueue ? impl_->queueFamilyIndex : VK_QUEUE_FAMILY_IGNORED,
+                       impl_->hasForeignQueue ? VK_QUEUE_FAMILY_FOREIGN_EXT : VK_QUEUE_FAMILY_IGNORED);
+        }
     }
 
     dstHist.sequence = impl_->nextSequence++;
@@ -1159,36 +1539,87 @@ bool DisplayXZeroFgSession::SubmitFrame(DisplayXZeroFgSubmitParams&& params) {
 
         for (uint32_t g = 0; g < genSlots.size(); ++g) {
             OutputAhbSlot* outSlot = genSlots[g];
-            imgBarrier(impl_->vk, batchSlot.cmd, outSlot->image,
-                       VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                       0, VK_ACCESS_TRANSFER_WRITE_BIT,
-                       VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-
-            zerofg::Image outImg{};
-            outImg.image = outSlot->image;
-            outImg.view = outSlot->view;
-            outImg.layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            outImg.format = outSlot->format;
-            outImg.width = outSlot->width;
-            outImg.height = outSlot->height;
-            outImg.usage = outSlot->usage;
-            outImg.tiling = VK_IMAGE_TILING_OPTIMAL;
-            outImg.creation_facts_known = true;
-
             const float phase = g < plan.generatedCount ? plan.outputs[g].phase : 0.5f;
             const uint32_t ctxIdx = impl_->engine->NextContextIndex();
-            const auto st = impl_->engine->Interpolate(batchSlot.cmd, ctxIdx, prevImg, currImg, phase, outImg);
-            if (st != zerofg::Status::kSuccess) {
-                DX_ZFG_LOGE("DisplayX ZeroFG Interpolate failed status=%d", int(st));
-                break;
+
+            if (doUpscale) {
+                imgBarrier(impl_->vk, batchSlot.cmd, impl_->workOut.image,
+                           g == 0 ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                           VK_IMAGE_LAYOUT_GENERAL,
+                           g == 0 ? 0 : VK_ACCESS_SHADER_READ_BIT,
+                           VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                           g == 0 ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT);
+
+                zerofg::Image workImg{};
+                workImg.image = impl_->workOut.image;
+                workImg.view = impl_->workOut.view;
+                workImg.layout = VK_IMAGE_LAYOUT_GENERAL;
+                workImg.format = impl_->workOut.format;
+                workImg.width = impl_->workOut.width;
+                workImg.height = impl_->workOut.height;
+                workImg.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+                workImg.tiling = VK_IMAGE_TILING_OPTIMAL;
+                workImg.creation_facts_known = true;
+
+                const auto st = impl_->engine->Interpolate(batchSlot.cmd, ctxIdx, prevImg, currImg, phase, workImg);
+                if (st != zerofg::Status::kSuccess) {
+                    DX_ZFG_LOGE("DisplayX ZeroFG Interpolate failed status=%d", int(st));
+                    break;
+                }
+
+                imgBarrier(impl_->vk, batchSlot.cmd, impl_->workOut.image,
+                           VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                           VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                           VK_ACCESS_SHADER_READ_BIT,
+                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+                imgBarrier(impl_->vk, batchSlot.cmd, outSlot->image,
+                           VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                           0, VK_ACCESS_SHADER_WRITE_BIT,
+                           VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+
+                impl_->RecordUpscaleDispatchLocked(batchSlot.cmd, 1u + g, upscalePipe,
+                                                   impl_->workOut.view, outSlot->view,
+                                                   w, h, outW, outH, params.upscalerSharpness);
+
+                imgBarrier(impl_->vk, batchSlot.cmd, outSlot->image,
+                           VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                           VK_ACCESS_SHADER_WRITE_BIT, 0,
+                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                           impl_->hasForeignQueue ? impl_->queueFamilyIndex : VK_QUEUE_FAMILY_IGNORED,
+                           impl_->hasForeignQueue ? VK_QUEUE_FAMILY_FOREIGN_EXT : VK_QUEUE_FAMILY_IGNORED);
+            } else {
+                imgBarrier(impl_->vk, batchSlot.cmd, outSlot->image,
+                           VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                           VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+
+                zerofg::Image outImg{};
+                outImg.image = outSlot->image;
+                outImg.view = outSlot->view;
+                outImg.layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                outImg.format = outSlot->format;
+                outImg.width = outSlot->width;
+                outImg.height = outSlot->height;
+                outImg.usage = outSlot->usage;
+                outImg.tiling = VK_IMAGE_TILING_OPTIMAL;
+                outImg.creation_facts_known = true;
+
+                const auto st = impl_->engine->Interpolate(batchSlot.cmd, ctxIdx, prevImg, currImg, phase, outImg);
+                if (st != zerofg::Status::kSuccess) {
+                    DX_ZFG_LOGE("DisplayX ZeroFG Interpolate failed status=%d", int(st));
+                    break;
+                }
+                imgBarrier(impl_->vk, batchSlot.cmd, outSlot->image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+                           VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, 0,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                           VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                           impl_->hasForeignQueue ? impl_->queueFamilyIndex : VK_QUEUE_FAMILY_IGNORED,
+                           impl_->hasForeignQueue ? VK_QUEUE_FAMILY_FOREIGN_EXT : VK_QUEUE_FAMILY_IGNORED);
             }
-            imgBarrier(impl_->vk, batchSlot.cmd, outSlot->image,
-                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
-                       VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, 0,
-                       VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                       VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                       impl_->hasForeignQueue ? impl_->queueFamilyIndex : VK_QUEUE_FAMILY_IGNORED,
-                       impl_->hasForeignQueue ? VK_QUEUE_FAMILY_FOREIGN_EXT : VK_QUEUE_FAMILY_IGNORED);
             ++producedGen;
         }
     }
@@ -1240,6 +1671,18 @@ bool DisplayXZeroFgSession::SubmitFrame(DisplayXZeroFgSubmitParams&& params) {
     }
     impl_->lastSubmittedBatch = static_cast<int32_t>(batchIdx);
 
+    ARect outSourceRect = params.sourceRect;
+    if (doUpscale && w > 0 && h > 0) {
+        const float sx = static_cast<float>(outW) / static_cast<float>(w);
+        const float sy = static_cast<float>(outH) / static_cast<float>(h);
+        outSourceRect = {
+            std::clamp(static_cast<int>(std::floor(params.sourceRect.left * sx)), 0, static_cast<int>(outW)),
+            std::clamp(static_cast<int>(std::floor(params.sourceRect.top * sy)), 0, static_cast<int>(outH)),
+            std::clamp(static_cast<int>(std::ceil(params.sourceRect.right * sx)), 0, static_cast<int>(outW)),
+            std::clamp(static_cast<int>(std::ceil(params.sourceRect.bottom * sy)), 0, static_cast<int>(outH)),
+        };
+    }
+
     // Build asynchronous paced batch for DisplayXZeroFGPacer!
     DisplayXPacedBatch paced{};
     paced.issueNs = nowNs;
@@ -1270,7 +1713,7 @@ bool DisplayXZeroFgSession::SubmitFrame(DisplayXZeroFgSubmitParams&& params) {
         f.control = params.control;
         f.buffer = genSlots[g]->ahb;
         f.fenceFd = -1;  // GPU fence already waited by pacer before submitting tx
-        f.source = params.sourceRect;
+        f.source = outSourceRect;
         f.destination = params.destinationRect;
         f.applyGeometry = params.applyGeometry;
         f.desiredPresentNs = g < plan.generatedCount ? plan.outputs[g].present_ns : 0ull;
@@ -1286,7 +1729,7 @@ bool DisplayXZeroFgSession::SubmitFrame(DisplayXZeroFgSubmitParams&& params) {
         realF.control = params.control;
         realF.buffer = realCopySlot ? realCopySlot->ahb : params.srcBuffer;
         realF.fenceFd = -1;
-        realF.source = params.sourceRect;
+        realF.source = outSourceRect;
         realF.destination = params.destinationRect;
         realF.applyGeometry = params.applyGeometry;
         realF.desiredPresentNs = plan.totalOutputs > 0

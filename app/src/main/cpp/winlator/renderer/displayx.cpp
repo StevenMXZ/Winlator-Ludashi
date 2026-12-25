@@ -492,7 +492,12 @@ void DisplayX::windowThreadLoop() {
                     dstW = std::max(1, (int)std::lround((double)drawable->width * rootDstW / rootWin->width));
                     dstH = std::max(1, (int)std::lround((double)drawable->height * rootDstH / rootWin->height));
                 }
-                auto effect = effectComposer->apply(drawable, request->sync_fence, dstW, dstH);
+                const bool zeroFgActive = zeroFgSession && zeroFgSession->IsActive() && buffer;
+                const int zfgUpscaleMode = zeroFgActive ? effectComposer->getUpscalerMode() : 0;
+                const bool deferUpscaleToZeroFg = zeroFgActive && zfgUpscaleMode != 0 &&
+                                                  dstW >= drawable->width && dstH >= drawable->height &&
+                                                  (dstW > drawable->width || dstH > drawable->height);
+                auto effect = effectComposer->apply(drawable, request->sync_fence, dstW, dstH, deferUpscaleToZeroFg);
                 if (effect.first && effect.first->buffer) {
                     buffer = effect.first->buffer;
                     presentFence = effect.second;
@@ -512,7 +517,7 @@ void DisplayX::windowThreadLoop() {
                     window->displayXSrcH = (bufW != drawable->width || bufH != drawable->height) ? bufH : 0;
                 }
                 bool handledByZeroFg = false;
-                if (zeroFgSession && zeroFgSession->IsActive() && buffer) {
+                if (zeroFgActive && buffer) {
                     AHardwareBuffer_Desc bdesc{};
                     AHardwareBuffer_describe(buffer, &bdesc);
                     ludashi::zerofg_host::DisplayXZeroFgSubmitParams zparams{};
@@ -525,6 +530,12 @@ void DisplayX::windowThreadLoop() {
                     zparams.sourceRect = ARect{0, 0, bufW, bufH};
                     zparams.destinationRect = ARect{window->x, window->y, window->x + window->width, window->y + window->height};
                     zparams.applyGeometry = true;
+                    if (deferUpscaleToZeroFg && bufW == drawable->width && bufH == drawable->height) {
+                        zparams.upscalerMode = zfgUpscaleMode;
+                        zparams.upscalerSharpness = effectComposer->getUpscalerSharpness();
+                        zparams.upscaleOutWidth = dstW;
+                        zparams.upscaleOutHeight = dstH;
+                    }
                     if (drawable->isDisplayX && request->clientFd >= 0 && request->peer) {
                         auto peer = request->peer;
                         const uint64_t swapchainId = request->swapchainId;

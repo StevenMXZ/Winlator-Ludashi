@@ -765,7 +765,7 @@ Effect *EffectComposer::getUpscaleEffectLocked(int mode) {
     return slot->get();
 }
 
-std::pair<VulkanTexture *, int> EffectComposer::apply(Drawable *drawable, int syncFd, int dstWidth, int dstHeight) {
+std::pair<VulkanTexture *, int> EffectComposer::apply(Drawable *drawable, int syncFd, int dstWidth, int dstHeight, bool skipUpscale) {
     if (!drawable || !drawable->ahb)
         return {nullptr, -1};
     // Lock-free fast bypass for normal RGBA frames when no effects/tonemap/colorSwap/upscaler are active.
@@ -782,7 +782,8 @@ std::pair<VulkanTexture *, int> EffectComposer::apply(Drawable *drawable, int sy
     const bool isColorSwap = isSuitableForColorSwapLocked(drawable);
     const bool hasTonemap = tonemapEffect && tonemapParams.isActive();
     const bool isDisplayXBgra = drawable->isDisplayX && drawable->format == HAL_PIXEL_FORMAT_BGRA_8888;
-    const bool wantUpscale = isUpscalerMode(upscalerMode) &&
+    const bool wantUpscale = !skipUpscale &&
+                             isUpscalerMode(upscalerMode) &&
                              dstWidth > 0 && dstHeight > 0 &&
                              dstWidth >= drawable->width && dstHeight >= drawable->height;
     Effect *upscaler = wantUpscale ? getUpscaleEffectLocked(upscalerMode) : nullptr;
@@ -1124,6 +1125,16 @@ void EffectComposer::setUpscaler(int mode, float sharpness) {
     upscalerMode = isUpscalerMode(mode) ? mode : 0;
     upscalerSharpness = std::clamp(sharpness, 0.0f, 1.0f);
     updateFastBypassLocked();
+}
+
+int EffectComposer::getUpscalerMode() const {
+    std::lock_guard<std::mutex> lock(effectMutex);
+    return upscalerMode;
+}
+
+float EffectComposer::getUpscalerSharpness() const {
+    std::lock_guard<std::mutex> lock(effectMutex);
+    return upscalerSharpness;
 }
 
 void EffectComposer::init(JNIXServer *xServer, WindowManager *wm) {
