@@ -128,11 +128,13 @@ void DisplayXZeroFGPacer::Push(DisplayXPacedBatch&& batch) {
     }
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        // Never allow unbounded queue growth: if > 2 batches are already backed up,
+        // Never allow unbounded queue growth: if >= 2 batches are already backed up,
         // drop intermediate generated frames from queued batches so latency stays low.
-        for (auto& queued : queue_) {
-            for (auto& f : queued.frames) {
-                if (!f.isReal) ReleaseFrame(f);
+        if (queue_.size() >= 2) {
+            for (auto& queued : queue_) {
+                for (auto& f : queued.frames) {
+                    if (!f.isReal) ReleaseFrame(f);
+                }
             }
         }
         queue_.push_back(std::move(batch));
@@ -169,12 +171,12 @@ void DisplayXZeroFGPacer::Loop() {
                 continue;
             }
 
-            // Check if a newer batch arrived or we are shutting down/flushing:
-            // drop generated frames immediately rather than delaying the real frame.
+            // Check if multiple newer batches arrived or we are shutting down/flushing:
+            // drop generated frames only when falling behind so latency stays bounded.
             bool skipGenerated = false;
             if (!frame.isReal) {
                 std::unique_lock<std::mutex> lock(mutex_);
-                if (stop_ || flushing_ || !queue_.empty()) {
+                if (stop_ || flushing_ || queue_.size() >= 2) {
                     skipGenerated = true;
                 } else if (frame.desiredPresentNs > leadNs) {
                     const uint64_t wakeNs = frame.desiredPresentNs - leadNs;
@@ -182,9 +184,9 @@ void DisplayXZeroFGPacer::Loop() {
                     if (wakeNs > nowNs) {
                         const uint64_t waitNs = std::min<uint64_t>(wakeNs - nowNs, 40000000ull);
                         workCv_.wait_for(lock, std::chrono::nanoseconds(waitNs), [this] {
-                            return stop_ || flushing_ || !queue_.empty();
+                            return stop_ || flushing_ || queue_.size() >= 2;
                         });
-                        if (stop_ || flushing_ || !queue_.empty()) {
+                        if (stop_ || flushing_ || queue_.size() >= 2) {
                             skipGenerated = true;
                         }
                     }

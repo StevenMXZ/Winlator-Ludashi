@@ -708,7 +708,7 @@ class DisplayXNativeRenderer final : public NativeRenderer {
         effectProcessor.SetUpscaler(options.filter, options.sharpness);
         ++effectRevision;
         ludashi::zerofg_host::DisplayXZeroFgConfig zcfg{};
-        zcfg.enabled = options.frameGen && options.frameGenEngine == 2;
+        zcfg.enabled = root != nullptr && options.frameGen && options.frameGenEngine == 2;
         zcfg.multiplier = options.multiplier;
         zcfg.targetRate = options.targetRate;
         zcfg.flowScale = options.flowScale;
