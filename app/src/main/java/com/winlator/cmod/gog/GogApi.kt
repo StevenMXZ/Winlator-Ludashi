@@ -47,7 +47,7 @@ internal object GogApi {
         track(connection)
         connection.instanceFollowRedirects = false
         connection.connectTimeout = 15_000; connection.readTimeout = 30_000
-        connection.setRequestProperty("User-Agent", "Ludashi/5.0")
+        connection.setRequestProperty("User-Agent", "Ludashi/5.1")
         connection.setRequestProperty("X-Requested-With", "XMLHttpRequest")
         if (bearer != null) connection.setRequestProperty("Authorization", "Bearer $bearer")
         return try {

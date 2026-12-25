@@ -242,7 +242,7 @@ jobs:
           package = (root / 'release-package.txt').read_text()
           assert re.search(r"name='([^']+)'", package).group(1) == expected_app_id, f'Application ID mismatch (expected {expected_app_id})'
           assert int(re.search(r"versionCode='(\d+)'", package).group(1)) > 29, 'Release versionCode must increase'
-          assert re.search(r"versionName='([^']+)'", package).group(1) == '5.0', 'Unexpected release version'
+          assert re.search(r"versionName='([^']+)'", package).group(1) == '5.1', 'Unexpected release version'
           print('Release identity and package verified:', expected_app_id)
           PYVERIFY
 

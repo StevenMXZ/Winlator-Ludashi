@@ -77,7 +77,7 @@ internal object StoreNetwork {
         error("Too many store redirects")
     }
     fun json(context: Context, store: LudashiStore, url: String, body: JSONObject? = null, headers: Map<String, String> = emptyMap()): JSONObject {
-        val builder = Request.Builder().url(url).header("User-Agent", "Ludashi/5.0")
+        val builder = Request.Builder().url(url).header("User-Agent", "Ludashi/5.1")
         headers.forEach { (key, value) -> builder.header(key, value) }
         if (body != null) builder.post(body.toString().toRequestBody("application/json".toMediaType()))
         return request(context, store, builder.build()) { JSONObject(it.body?.string() ?: error("Empty store response")) }
