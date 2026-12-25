@@ -490,9 +490,17 @@ private fun Overview(report: DriverReport) {
                 Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(uiStr(R.string.ui_compatibility_checks), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     listOf("storageBuffer16BitAccess", "descriptorIndexing",
-                        "timelineSemaphore", "dynamicRendering").forEach {
+                        "timelineSemaphore", "dynamicRendering", "synchronization2").forEach {
                         SummaryRow(it, features[it] ?: uiStr(R.string.ui_not_queried))
                     }
+                    val vkApi = overview.firstOrNull { it.key == "Vulkan API" }?.value.orEmpty()
+                    val vkParts = vkApi.split(".")
+                    val vkMajor = vkParts.getOrNull(0)?.toIntOrNull() ?: 0
+                    val vkMinor = vkParts.getOrNull(1)?.toIntOrNull() ?: 0
+                    val zeroFgReady = (vkMajor > 1 || (vkMajor == 1 && vkMinor >= 3)) &&
+                        features["synchronization2"] == "Supported"
+                    SummaryRow("ZeroFG",
+                        if (zeroFgReady) "Supported" else "Requires Vulkan 1.3 driver")
                     SummaryRow("VK_KHR_swapchain",
                         if ("VK_KHR_swapchain" in extensions) "Available" else uiStr(R.string.ui_not_reported))
                 }

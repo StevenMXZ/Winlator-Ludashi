@@ -3167,7 +3167,9 @@ public class XServerDisplayActivity extends AppCompatActivity {
                         updatingFrameGenSwitch[0] = false;
                         updateFrameGenVisibility.run();
                         Toast.makeText(this,
-                            "Frame generation could not be enabled with the current Vulkan driver or surface.",
+                            "zerofg".equals(curEngine)
+                                ? "ZeroFG requires a Vulkan 1.3 driver."
+                                : "Frame generation could not be enabled with the current Vulkan driver or surface.",
                             Toast.LENGTH_LONG).show();
                         return;
                     }
