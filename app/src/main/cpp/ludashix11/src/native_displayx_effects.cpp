@@ -21,6 +21,7 @@
 #include "hdr_spv.h"
 #include "postfx_spv.h"
 #include "tonemap_spv.h"
+#include "upscale_fsr_rcas_spv.h"
 #include "upscale_fsr_spv.h"
 #include "upscale_lanczos_spv.h"
 #include "upscale_lsr_spv.h"
@@ -208,6 +209,10 @@ struct Entry {
     std::array<VkDescriptorSet, 4> stagingSets{};
     std::array<VkDescriptorSet, 6> outputSets{};
     std::array<VkDescriptorSet, 6> upscaleOutputSets{};
+    bool hasRcas = false;
+    std::unique_ptr<VkTex> rcasIntermediate;
+    std::array<VkDescriptorSet, 3> rcasInputSets{};
+    std::array<VkDescriptorSet, 2> rcasOutputSets{};
     uint32_t curStaging = 0;
     uint32_t curOutput = 0;
     Ring ring;
@@ -260,6 +265,7 @@ struct DisplayXEffectProcessor::Impl {
     PipelineObj tonemapPipeline;
     PipelineObj upscaleSgsrPipeline;
     PipelineObj upscaleFsrPipeline;
+    PipelineObj upscaleFsrRcasPipeline;
     PipelineObj upscaleLanczosPipeline;
     PipelineObj upscaleLsrPipeline;
     DisplayXTonemapParams tonemapParams{};
@@ -461,6 +467,7 @@ struct DisplayXEffectProcessor::Impl {
         else if (mode == 3) { target = &upscaleFsrPipeline; code = upscale_fsr_spv; codeSize = sizeof(upscale_fsr_spv); }
         else if (mode == 4) { target = &upscaleLanczosPipeline; code = upscale_lanczos_spv; codeSize = sizeof(upscale_lanczos_spv); }
         else if (mode == 6) { target = &upscaleLsrPipeline; code = upscale_lsr_spv; codeSize = sizeof(upscale_lsr_spv); }
+        else if (mode == 100) { target = &upscaleFsrRcasPipeline; code = upscale_fsr_rcas_spv; codeSize = sizeof(upscale_fsr_rcas_spv); }
         else return nullptr;
         if (!target->pipeline) {
             if (!CreatePipeline(code, codeSize, sizeof(UpscalePushConstants), false, *target, nullptr, upscaleSetLayout))
@@ -614,6 +621,7 @@ struct DisplayXEffectProcessor::Impl {
         }
         for (auto &t : e->output) DestroyTexLocked(t);
         for (auto &t : e->staging) DestroyTexLocked(t);
+        DestroyTexLocked(e->rcasIntermediate);
         DestroyTexLocked(e->base);
         e.reset();
     }
@@ -621,7 +629,8 @@ struct DisplayXEffectProcessor::Impl {
     std::unique_ptr<Entry> CreateEntryLocked(AHardwareBuffer *srcAhb, int width, int height,
                                              int outWidth, int outHeight,
                                              const AHardwareBuffer_Desc &srcDesc, bool forceRgba,
-                                             bool wantBlitOnly, bool wantUpscaleSets = false) {
+                                             bool wantBlitOnly, bool wantUpscaleSets = false,
+                                             bool wantRcas = false) {
         auto e = std::make_unique<Entry>();
         e->srcAhb = srcAhb;
         e->width = width;
@@ -630,6 +639,7 @@ struct DisplayXEffectProcessor::Impl {
         e->outHeight = outHeight;
         e->format = srcDesc.format;
         e->isUpscale = (outWidth != width || outHeight != height) || wantUpscaleSets;
+        e->hasRcas = wantRcas && e->isUpscale;
 
         const uint32_t storageFmt = PickStorageFormatLocked(srcDesc.format, forceRgba);
         VkFormatProperties srcProps{}, dstProps{};
@@ -681,14 +691,20 @@ struct DisplayXEffectProcessor::Impl {
                 st = CreateTexLocked(nullptr, false, width, height, storageFmt, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
                 if (!st) { DestroyEntryLocked(e); return nullptr; }
             }
+            if (e->hasRcas) {
+                e->rcasIntermediate = CreateTexLocked(nullptr, false, outWidth, outHeight, storageFmt,
+                                                      VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
+                if (!e->rcasIntermediate) { DestroyEntryLocked(e); return nullptr; }
+            }
 
+            const uint32_t upscaleSetsCount = e->isUpscale ? (e->hasRcas ? 11u : 6u) : 0u;
             VkDescriptorPoolSize poolSizes[3]{
                 {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 10},
-                {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, e->isUpscale ? 16u : 10u},
-                {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6}
+                {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 10u + upscaleSetsCount},
+                {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, upscaleSetsCount > 0 ? upscaleSetsCount : 1u}
             };
             VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-            dpci.maxSets = e->isUpscale ? 16u : 10u;
+            dpci.maxSets = 10u + upscaleSetsCount;
             dpci.poolSizeCount = e->isUpscale ? 3u : 2u;
             dpci.pPoolSizes = poolSizes;
             if (vkCreateDescriptorPool(device, &dpci, nullptr, &e->pool) != VK_SUCCESS) {
@@ -741,6 +757,17 @@ struct DisplayXEffectProcessor::Impl {
                 for (size_t i = 0; i < outputPairs.size(); ++i) {
                     if (!allocSet(e->upscaleOutputSets[i], upscaleSetLayout)) { DestroyEntryLocked(e); return nullptr; }
                     writeSet(e->upscaleOutputSets[i], outputPairs[i].first, outputPairs[i].second, true);
+                }
+                if (e->hasRcas) {
+                    VkTex *srcs[3] = {e->base.get(), e->staging[0].get(), e->staging[1].get()};
+                    for (size_t i = 0; i < 3; ++i) {
+                        if (!allocSet(e->rcasInputSets[i], upscaleSetLayout)) { DestroyEntryLocked(e); return nullptr; }
+                        writeSet(e->rcasInputSets[i], srcs[i], e->rcasIntermediate.get(), true);
+                    }
+                    for (size_t i = 0; i < 2; ++i) {
+                        if (!allocSet(e->rcasOutputSets[i], upscaleSetLayout)) { DestroyEntryLocked(e); return nullptr; }
+                        writeSet(e->rcasOutputSets[i], e->rcasIntermediate.get(), e->output[i].get(), true);
+                    }
                 }
             }
         }
@@ -819,6 +846,7 @@ struct DisplayXEffectProcessor::Impl {
         DestroyPipelineObj(tonemapPipeline);
         DestroyPipelineObj(upscaleSgsrPipeline);
         DestroyPipelineObj(upscaleFsrPipeline);
+        DestroyPipelineObj(upscaleFsrRcasPipeline);
         DestroyPipelineObj(upscaleLanczosPipeline);
         DestroyPipelineObj(upscaleLsrPipeline);
         if (upscaleSetLayout) { vkDestroyDescriptorSetLayout(device, upscaleSetLayout, nullptr); upscaleSetLayout = VK_NULL_HANDLE; }
@@ -925,6 +953,9 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
 
     const PipelineObj *upscalerPipe = wantUpscale ? impl->GetUpscalerPipelineLocked(impl->upscalerMode) : nullptr;
     const bool doUpscale = (upscalerPipe != nullptr);
+    const PipelineObj *rcasPipe = (doUpscale && impl->upscalerMode == 3)
+        ? impl->GetUpscalerPipelineLocked(100) : nullptr;
+    const bool doTwoPassFsr = (rcasPipe != nullptr);
     const int targetOutW = doUpscale ? dstWidth : srcWidth;
     const int targetOutH = doUpscale ? dstHeight : srcHeight;
     const int activeLogMode = doUpscale ? impl->upscalerMode : 0;
@@ -951,6 +982,7 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
     for (const auto &p : impl->effectPipelines) push(&p);
     if (hasTonemap && impl->tonemapPipeline.pipeline) push(&impl->tonemapPipeline);
     if (doUpscale) push(upscalerPipe);
+    if (doTwoPassFsr) push(rcasPipe);
     if (effectiveBgra && chainCount == 0 && impl->copyRgbaPipeline.pipeline) push(&impl->copyRgbaPipeline);
     if (chainCount == 0) return {};
 
@@ -961,7 +993,8 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
         auto &e = it->second;
         const bool modeMismatch = (e->blitOnly && !wantBlitOnly) ||
                                   (!e->blitOnly && wantBlitOnly && e->canBlit) ||
-                                  (doUpscale && !e->isUpscale);
+                                  (doUpscale && !e->isUpscale) ||
+                                  (doTwoPassFsr && !e->hasRcas);
         const bool sizeMismatch = (e->width != srcWidth || e->height != srcHeight ||
                                    e->outWidth != targetOutW || e->outHeight != targetOutH);
         if (e->srcAhb != srcBuffer || sizeMismatch || e->format != cachedFormat || modeMismatch) {
@@ -974,7 +1007,7 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
         AHardwareBuffer_Desc srcDesc{};
         AHardwareBuffer_describe(srcBuffer, &srcDesc);
         auto created = impl->CreateEntryLocked(srcBuffer, srcWidth, srcHeight, targetOutW, targetOutH,
-                                               srcDesc, effectiveBgra, wantBlitOnly, doUpscale);
+                                               srcDesc, effectiveBgra, wantBlitOnly, doUpscale, doTwoPassFsr);
         if (!created) return {};
         it = impl->cache.emplace(drawableId, std::move(created)).first;
     }
@@ -1004,10 +1037,21 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
         for (size_t i = 0; i < chainCount; ++i) {
             const auto *p = chain[i];
             const bool isLast = (i == chainCount - 1);
-            VkDescriptorSet set = isLast
-                ? (p->isUpscaler ? entry.UpscaleOutputSet(src) : entry.OutputSet(src))
-                : entry.StagingSet(src);
-            dst = isLast ? entry.NextOutput() : entry.NextStaging();
+            VkDescriptorSet set = VK_NULL_HANDLE;
+            if (doTwoPassFsr && p == upscalerPipe) {
+                const size_t srcIdx = (src == entry.base.get()) ? 0u
+                                    : (src == entry.staging[0].get()) ? 1u : 2u;
+                set = entry.rcasInputSets[srcIdx];
+                dst = entry.rcasIntermediate.get();
+            } else if (doTwoPassFsr && p == rcasPipe) {
+                set = entry.rcasOutputSets[entry.curOutput];
+                dst = entry.NextOutput();
+            } else {
+                set = isLast
+                    ? (p->isUpscaler ? entry.UpscaleOutputSet(src) : entry.OutputSet(src))
+                    : entry.StagingSet(src);
+                dst = isLast ? entry.NextOutput() : entry.NextStaging();
+            }
 
             src->Transition(cb,
                             src == entry.base.get() ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL,

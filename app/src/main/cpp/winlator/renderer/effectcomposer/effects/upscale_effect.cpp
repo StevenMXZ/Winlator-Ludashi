@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include "effect_composer.hpp"
+#include "upscale_fsr_rcas_spv.h"
 #include "upscale_fsr_spv.h"
 #include "upscale_lanczos_spv.h"
 #include "upscale_lsr_spv.h"
@@ -17,6 +18,7 @@ VkResult UpscaleEffect::create() {
     else if (upscalerMode == 3) { code = upscale_fsr_spv; codeSize = sizeof(upscale_fsr_spv); }
     else if (upscalerMode == 4) { code = upscale_lanczos_spv; codeSize = sizeof(upscale_lanczos_spv); }
     else if (upscalerMode == 6) { code = upscale_lsr_spv; codeSize = sizeof(upscale_lsr_spv); }
+    else if (upscalerMode == 100) { code = upscale_fsr_rcas_spv; codeSize = sizeof(upscale_fsr_rcas_spv); }
     else return VK_ERROR_FEATURE_NOT_PRESENT;
 
     VkDevice device = effectComposer->device;

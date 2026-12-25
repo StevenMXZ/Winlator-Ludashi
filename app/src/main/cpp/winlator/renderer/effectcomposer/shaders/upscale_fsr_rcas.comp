@@ -1,0 +1,67 @@
+#version 450
+// AMD FidelityFX Super Resolution 1.0 - RCAS (Robust Contrast-Adaptive Sharpening)
+// Algorithm specification: AMD GPUOpen FidelityFX-FSR (ffx_fsr1.h), MIT License.
+
+precision highp float;
+precision highp int;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uTexture;
+layout(set = 0, binding = 1) uniform writeonly image2D dstImage;
+
+layout(push_constant) uniform Registers {
+    int srcWidth;
+    int srcHeight;
+    int dstWidth;
+    int dstHeight;
+    float sharpness;
+    int _pad;
+} pc;
+
+const float FSR_RCAS_LIMIT = 0.25 - (1.0 / 16.0);
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    if (coord.x >= pc.dstWidth || coord.y >= pc.dstHeight) return;
+
+    ivec2 maxCoord = ivec2(max(pc.srcWidth - 1, 0), max(pc.srcHeight - 1, 0));
+    vec3 b = texelFetch(uTexture, clamp(coord + ivec2( 0, -1), ivec2(0), maxCoord), 0).rgb;
+    vec3 d = texelFetch(uTexture, clamp(coord + ivec2(-1,  0), ivec2(0), maxCoord), 0).rgb;
+    vec3 e = texelFetch(uTexture, clamp(coord,                  ivec2(0), maxCoord), 0).rgb;
+    vec3 f = texelFetch(uTexture, clamp(coord + ivec2( 1,  0), ivec2(0), maxCoord), 0).rgb;
+    vec3 h = texelFetch(uTexture, clamp(coord + ivec2( 0,  1), ivec2(0), maxCoord), 0).rgb;
+
+    float bL = b.b * 0.5 + (b.r * 0.5 + b.g);
+    float dL = d.b * 0.5 + (d.r * 0.5 + d.g);
+    float eL = e.b * 0.5 + (e.r * 0.5 + e.g);
+    float fL = f.b * 0.5 + (f.r * 0.5 + f.g);
+    float hL = h.b * 0.5 + (h.r * 0.5 + h.g);
+
+    // Subtle noise attenuation matching AMD RCAS.
+    float nz = 0.25 * (bL + dL + fL + hL) - eL;
+    float maxL = max(max(max(bL, dL), max(fL, hL)), eL);
+    float minL = min(min(min(bL, dL), min(fL, hL)), eL);
+    nz = clamp(abs(nz) / max(maxL - minL, 1e-6), 0.0, 1.0);
+    nz = -0.5 * nz + 1.0;
+
+    // Min/max of the 4-neighbor ring.
+    vec3 mn4 = min(min(b, d), min(f, h));
+    vec3 mx4 = max(max(b, d), max(f, h));
+
+    vec2 peakC = vec2(1.0, -4.0);
+    vec3 hitMin = mn4 / max(4.0 * mx4, vec3(1e-6));
+    vec3 hitMax = (peakC.x - mx4) / min(4.0 * mn4 + peakC.y, vec3(-1e-6));
+    vec3 lobeRGB = max(-hitMin, hitMax);
+    float lobe = max(-FSR_RCAS_LIMIT, min(max(max(lobeRGB.r, lobeRGB.g), lobeRGB.b), 0.0));
+
+    // Map UI sharpness [0..1] to AMD attenuation stops [2.0..0.0].
+    float stops = mix(2.0, 0.0, clamp(pc.sharpness, 0.0, 1.0));
+    float scale = exp2(-stops);
+    lobe *= scale * nz;
+
+    float rcpL = 1.0 / max(4.0 * lobe + 1.0, 1e-6);
+    vec3 outRgb = (lobe * (b + d + f + h) + e) * rcpL;
+    outRgb = clamp(outRgb, 0.0, 1.0);
+    imageStore(dstImage, coord, vec4(outRgb, 1.0));
+}

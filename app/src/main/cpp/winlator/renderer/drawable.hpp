@@ -162,6 +162,10 @@ struct ComposerTexture {
     std::array<VkDescriptorSet, 6> outputSets{};
     VkDescriptorPool upscalePool = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, 6> upscaleOutputSets{};
+    bool hasRcas = false;
+    std::unique_ptr<VulkanTexture> rcasIntermediate;
+    std::array<VkDescriptorSet, 3> rcasInputSets{};   // [base, staging[0], staging[1]] -> rcasIntermediate
+    std::array<VkDescriptorSet, 2> rcasOutputSets{};  // rcasIntermediate -> output[0..1]
 
     std::unordered_map<VulkanTexture *, std::unique_ptr<GLTexture>> glTextureMap;
 

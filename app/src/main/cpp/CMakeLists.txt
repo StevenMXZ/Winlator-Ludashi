@@ -72,7 +72,7 @@ add_custom_target(labs_cube_shaders DEPENDS
     ${CMAKE_CURRENT_BINARY_DIR}/labs_cube_frag.h
 )
 
-set(EFFECTCOMPOSER_SHADERS color_swap copy_rgba crt hdr vivid anime filmic gameclarity tonemap postfx upscale_sgsr upscale_fsr upscale_lanczos upscale_lsr)
+set(EFFECTCOMPOSER_SHADERS color_swap copy_rgba crt hdr vivid anime filmic gameclarity tonemap postfx upscale_sgsr upscale_fsr upscale_fsr_rcas upscale_lanczos upscale_lsr)
 set(EFFECTCOMPOSER_SHADER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/winlator/renderer/effectcomposer/shaders)
 set(EFFECTCOMPOSER_SHADER_HEADERS)
 foreach(SHADER ${EFFECTCOMPOSER_SHADERS})

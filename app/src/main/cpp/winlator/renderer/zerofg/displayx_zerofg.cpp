@@ -4,6 +4,7 @@
 #include "zerofg_engine.hpp"
 
 #include "../vulkan/VulkanDriver.h"
+#include "upscale_fsr_rcas_spv.h"
 #include "upscale_fsr_spv.h"
 #include "upscale_lanczos_spv.h"
 #include "upscale_lsr_spv.h"
@@ -36,7 +37,7 @@ constexpr uint32_t kOutputPoolSize = 8;
 constexpr uint32_t kBatchSlots = 3;
 constexpr uint32_t kMaxCachedImports = 8;
 constexpr uint32_t kMaxUpscaleGenDispatches = 4;
-constexpr uint32_t kMaxUpscaleDispatches = kMaxUpscaleGenDispatches + 1;  // 1 real + up to 4 gen
+constexpr uint32_t kMaxUpscaleDispatches = (kMaxUpscaleGenDispatches + 1) * 2;  // 1 real + up to 4 gen, up to 2 passes each
 constexpr uint64_t kFenceWaitTimeoutNs = 250ull * 1000 * 1000;
 
 struct UpscalePushConstants {
@@ -343,6 +344,7 @@ struct DisplayXZeroFgSession::Impl {
     uint32_t activeOutWidth = 0;
     uint32_t activeOutHeight = 0;
     bool activeOutUpscale = false;
+    bool activeOutRcas = false;
     uint32_t historyWriteSlot = 0;
     uint32_t prevSlot = 0;
     uint32_t currSlot = 0;
@@ -355,6 +357,7 @@ struct DisplayXZeroFgSession::Impl {
 
     // Lazy post-ZeroFG compute upscaler resources (only created when upscaling dst > src)
     HistorySlot workOut{};
+    HistorySlot rcasIntermediate{};
     VkSampler upscaleSampler = VK_NULL_HANDLE;
     VkDescriptorSetLayout upscaleSetLayout = VK_NULL_HANDLE;
     VkPipelineLayout upscalePipeLayout = VK_NULL_HANDLE;
@@ -362,6 +365,7 @@ struct DisplayXZeroFgSession::Impl {
     std::array<VkDescriptorSet, kMaxUpscaleDispatches> upscaleSets{};
     VkPipeline upscaleSgsrPipe = VK_NULL_HANDLE;
     VkPipeline upscaleFsrPipe = VK_NULL_HANDLE;
+    VkPipeline upscaleFsrRcasPipe = VK_NULL_HANDLE;
     VkPipeline upscaleLanczosPipe = VK_NULL_HANDLE;
     VkPipeline upscaleLsrPipe = VK_NULL_HANDLE;
     int lastLoggedUpscaleMode = -1;
@@ -660,10 +664,14 @@ struct DisplayXZeroFgSession::Impl {
     }
 
     void DestroyWorkOutLocked() {
-        if (workOut.view != VK_NULL_HANDLE) vk.DestroyImageView(device, workOut.view, nullptr);
-        if (workOut.image != VK_NULL_HANDLE) vk.DestroyImage(device, workOut.image, nullptr);
-        if (workOut.memory != VK_NULL_HANDLE) vk.FreeMemory(device, workOut.memory, nullptr);
-        workOut = {};
+        auto destroySlot = [&](HistorySlot& s) {
+            if (s.view != VK_NULL_HANDLE) vk.DestroyImageView(device, s.view, nullptr);
+            if (s.image != VK_NULL_HANDLE) vk.DestroyImage(device, s.image, nullptr);
+            if (s.memory != VK_NULL_HANDLE) vk.FreeMemory(device, s.memory, nullptr);
+            s = {};
+        };
+        destroySlot(workOut);
+        destroySlot(rcasIntermediate);
     }
 
     void DestroyUpscalerLocked() {
@@ -676,6 +684,7 @@ struct DisplayXZeroFgSession::Impl {
         };
         destroyPipe(upscaleSgsrPipe);
         destroyPipe(upscaleFsrPipe);
+        destroyPipe(upscaleFsrRcasPipe);
         destroyPipe(upscaleLanczosPipe);
         destroyPipe(upscaleLsrPipe);
         if (upscaleDescPool != VK_NULL_HANDLE && vk.DestroyDescriptorPool) {
@@ -775,7 +784,7 @@ struct DisplayXZeroFgSession::Impl {
     }
 
     VkPipeline GetUpscalerPipelineLocked(int mode) {
-        if (!isUpscalerMode(mode) || !EnsureUpscalerCommonLocked()) return VK_NULL_HANDLE;
+        if ((!isUpscalerMode(mode) && mode != 100) || !EnsureUpscalerCommonLocked()) return VK_NULL_HANDLE;
         VkPipeline* slot = nullptr;
         const uint32_t* code = nullptr;
         size_t codeSize = 0;
@@ -783,6 +792,7 @@ struct DisplayXZeroFgSession::Impl {
         else if (mode == 3) { slot = &upscaleFsrPipe; code = upscale_fsr_spv; codeSize = sizeof(upscale_fsr_spv); }
         else if (mode == 4) { slot = &upscaleLanczosPipe; code = upscale_lanczos_spv; codeSize = sizeof(upscale_lanczos_spv); }
         else if (mode == 6) { slot = &upscaleLsrPipe; code = upscale_lsr_spv; codeSize = sizeof(upscale_lsr_spv); }
+        else if (mode == 100) { slot = &upscaleFsrRcasPipe; code = upscale_fsr_rcas_spv; codeSize = sizeof(upscale_fsr_rcas_spv); }
         if (!slot || !code || codeSize == 0) return VK_NULL_HANDLE;
         if (*slot != VK_NULL_HANDLE) return *slot;
 
@@ -904,6 +914,7 @@ struct DisplayXZeroFgSession::Impl {
         activeWidth = activeHeight = 0;
         activeOutWidth = activeOutHeight = 0;
         activeOutUpscale = false;
+        activeOutRcas = false;
         activeFlag.store(false, std::memory_order_release);
     }
 
@@ -1042,15 +1053,18 @@ struct DisplayXZeroFgSession::Impl {
         return &importCache.back();
     }
 
-    bool EnsureResourcesForSizeLocked(uint32_t w, uint32_t h, uint32_t outW, uint32_t outH, bool doUpscale) {
+    bool EnsureResourcesForSizeLocked(uint32_t w, uint32_t h, uint32_t outW, uint32_t outH,
+                                      bool doUpscale, bool doRcas) {
         if (w < 64 || h < 64 || w > 16384 || h > 16384 ||
             outW < 64 || outH < 64 || outW > 16384 || outH > 16384) return false;
         if (activeWidth == w && activeHeight == h &&
             activeOutWidth == outW && activeOutHeight == outH &&
             activeOutUpscale == doUpscale &&
+            activeOutRcas == doRcas &&
             history[0].image != VK_NULL_HANDLE &&
             outputPool[0].ahb != nullptr &&
-            (!doUpscale || workOut.image != VK_NULL_HANDLE)) {
+            (!doUpscale || workOut.image != VK_NULL_HANDLE) &&
+            (!doRcas || rcasIntermediate.image != VK_NULL_HANDLE)) {
             return engine->EnsureReady(w, h, historyFormat, VK_FORMAT_R8G8B8A8_UNORM);
         }
 
@@ -1171,6 +1185,55 @@ struct DisplayXZeroFgSession::Impl {
             workOut.height = h;
         }
 
+        if (doRcas) {
+            VkImageCreateInfo ici{};
+            ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+            ici.imageType = VK_IMAGE_TYPE_2D;
+            ici.format = VK_FORMAT_R8G8B8A8_UNORM;
+            ici.extent = {outW, outH, 1};
+            ici.mipLevels = 1;
+            ici.arrayLayers = 1;
+            ici.samples = VK_SAMPLE_COUNT_1_BIT;
+            ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+            ici.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            if (vk.CreateImage(device, &ici, nullptr, &rcasIntermediate.image) != VK_SUCCESS) {
+                DestroyHistoryLocked();
+                return false;
+            }
+            VkMemoryRequirements req{};
+            vk.GetImageMemoryRequirements(device, rcasIntermediate.image, &req);
+            uint32_t memIdx = findMemType(memProps, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            if (memIdx == UINT32_MAX) {
+                DestroyHistoryLocked();
+                return false;
+            }
+            VkMemoryAllocateInfo mai{};
+            mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            mai.allocationSize = req.size;
+            mai.memoryTypeIndex = memIdx;
+            if (vk.AllocateMemory(device, &mai, nullptr, &rcasIntermediate.memory) != VK_SUCCESS ||
+                vk.BindImageMemory(device, rcasIntermediate.image, rcasIntermediate.memory, 0) != VK_SUCCESS) {
+                DestroyHistoryLocked();
+                return false;
+            }
+            VkImageViewCreateInfo ivci{};
+            ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+            ivci.image = rcasIntermediate.image;
+            ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            ivci.format = VK_FORMAT_R8G8B8A8_UNORM;
+            ivci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            if (vk.CreateImageView(device, &ivci, nullptr, &rcasIntermediate.view) != VK_SUCCESS) {
+                DestroyHistoryLocked();
+                return false;
+            }
+            rcasIntermediate.format = VK_FORMAT_R8G8B8A8_UNORM;
+            rcasIntermediate.width = outW;
+            rcasIntermediate.height = outH;
+        }
+
         const VkImageUsageFlags outUsage = doUpscale
             ? (VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)
             : (VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
@@ -1213,6 +1276,7 @@ struct DisplayXZeroFgSession::Impl {
         activeOutWidth = outW;
         activeOutHeight = outH;
         activeOutUpscale = doUpscale;
+        activeOutRcas = doRcas;
         if (!engine->EnsureReady(w, h, histFmt, VK_FORMAT_R8G8B8A8_UNORM)) {
             return false;
         }
@@ -1338,6 +1402,9 @@ bool DisplayXZeroFgSession::SubmitFrame(DisplayXZeroFgSubmitParams&& params) {
     const VkPipeline upscalePipe = wantUpscale
         ? impl_->GetUpscalerPipelineLocked(params.upscalerMode) : VK_NULL_HANDLE;
     const bool doUpscale = (upscalePipe != VK_NULL_HANDLE);
+    const VkPipeline rcasPipe = (doUpscale && params.upscalerMode == 3)
+        ? impl_->GetUpscalerPipelineLocked(100) : VK_NULL_HANDLE;
+    const bool doTwoPassFsr = (rcasPipe != VK_NULL_HANDLE);
     const uint32_t outW = doUpscale ? static_cast<uint32_t>(params.upscaleOutWidth) : w;
     const uint32_t outH = doUpscale ? static_cast<uint32_t>(params.upscaleOutHeight) : h;
 
@@ -1352,11 +1419,11 @@ bool DisplayXZeroFgSession::SubmitFrame(DisplayXZeroFgSubmitParams&& params) {
         impl_->lastLoggedUpscaleDstW = outW;
         impl_->lastLoggedUpscaleDstH = outH;
         impl_->lastLoggedUpscaleSharp = params.upscalerSharpness;
-        DX_ZFG_LOGI("DisplayX ZeroFG post-upscale mode=%d src=%ux%u dst=%ux%u sharp=%.2f",
-                    logMode, w, h, outW, outH, params.upscalerSharpness);
+        DX_ZFG_LOGI("DisplayX ZeroFG post-upscale mode=%d rcas=%d src=%ux%u dst=%ux%u sharp=%.2f",
+                    logMode, doTwoPassFsr ? 1 : 0, w, h, outW, outH, params.upscalerSharpness);
     }
 
-    if (!impl_->EnsureResourcesForSizeLocked(w, h, outW, outH, doUpscale)) {
+    if (!impl_->EnsureResourcesForSizeLocked(w, h, outW, outH, doUpscale, doTwoPassFsr)) {
         impl_->activeFlag.store(false, std::memory_order_release);
         return false;
     }
@@ -1463,15 +1530,34 @@ bool DisplayXZeroFgSession::SubmitFrame(DisplayXZeroFgSubmitParams&& params) {
                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 
+    bool rcasWrittenInBatch = false;
     if (realCopySlot) {
         if (doUpscale) {
             imgBarrier(impl_->vk, batchSlot.cmd, realCopySlot->image,
                        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
                        0, VK_ACCESS_SHADER_WRITE_BIT,
                        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-            impl_->RecordUpscaleDispatchLocked(batchSlot.cmd, 0u, upscalePipe,
-                                               dstHist.view, realCopySlot->view,
-                                               w, h, outW, outH, params.upscalerSharpness);
+            if (doTwoPassFsr) {
+                imgBarrier(impl_->vk, batchSlot.cmd, impl_->rcasIntermediate.image,
+                           VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                           0, VK_ACCESS_SHADER_WRITE_BIT,
+                           VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+                impl_->RecordUpscaleDispatchLocked(batchSlot.cmd, 0u, upscalePipe,
+                                                   dstHist.view, impl_->rcasIntermediate.view,
+                                                   w, h, outW, outH, params.upscalerSharpness);
+                imgBarrier(impl_->vk, batchSlot.cmd, impl_->rcasIntermediate.image,
+                           VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                           VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+                impl_->RecordUpscaleDispatchLocked(batchSlot.cmd, 1u, rcasPipe,
+                                                   impl_->rcasIntermediate.view, realCopySlot->view,
+                                                   outW, outH, outW, outH, params.upscalerSharpness);
+                rcasWrittenInBatch = true;
+            } else {
+                impl_->RecordUpscaleDispatchLocked(batchSlot.cmd, 0u, upscalePipe,
+                                                   dstHist.view, realCopySlot->view,
+                                                   w, h, outW, outH, params.upscalerSharpness);
+            }
             imgBarrier(impl_->vk, batchSlot.cmd, realCopySlot->image,
                        VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
                        VK_ACCESS_SHADER_WRITE_BIT, 0,
@@ -1580,9 +1666,30 @@ bool DisplayXZeroFgSession::SubmitFrame(DisplayXZeroFgSubmitParams&& params) {
                            0, VK_ACCESS_SHADER_WRITE_BIT,
                            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 
-                impl_->RecordUpscaleDispatchLocked(batchSlot.cmd, 1u + g, upscalePipe,
-                                                   impl_->workOut.view, outSlot->view,
-                                                   w, h, outW, outH, params.upscalerSharpness);
+                if (doTwoPassFsr) {
+                    imgBarrier(impl_->vk, batchSlot.cmd, impl_->rcasIntermediate.image,
+                               rcasWrittenInBatch ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+                               VK_IMAGE_LAYOUT_GENERAL,
+                               rcasWrittenInBatch ? VK_ACCESS_SHADER_READ_BIT : 0,
+                               VK_ACCESS_SHADER_WRITE_BIT,
+                               rcasWrittenInBatch ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+                    impl_->RecordUpscaleDispatchLocked(batchSlot.cmd, 2u + g * 2u, upscalePipe,
+                                                       impl_->workOut.view, impl_->rcasIntermediate.view,
+                                                       w, h, outW, outH, params.upscalerSharpness);
+                    imgBarrier(impl_->vk, batchSlot.cmd, impl_->rcasIntermediate.image,
+                               VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                               VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+                    impl_->RecordUpscaleDispatchLocked(batchSlot.cmd, 3u + g * 2u, rcasPipe,
+                                                       impl_->rcasIntermediate.view, outSlot->view,
+                                                       outW, outH, outW, outH, params.upscalerSharpness);
+                    rcasWrittenInBatch = true;
+                } else {
+                    impl_->RecordUpscaleDispatchLocked(batchSlot.cmd, 1u + g, upscalePipe,
+                                                       impl_->workOut.view, outSlot->view,
+                                                       w, h, outW, outH, params.upscalerSharpness);
+                }
 
                 imgBarrier(impl_->vk, batchSlot.cmd, outSlot->image,
                            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,

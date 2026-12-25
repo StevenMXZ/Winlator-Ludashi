@@ -1,11 +1,13 @@
 #version 450
+// AMD FidelityFX Super Resolution 1.0 - EASU (Edge-Adaptive Spatial Upsampling)
+// Algorithm specification: AMD GPUOpen FidelityFX-FSR (ffx_fsr1.h), MIT License.
 
-precision mediump float;
+precision highp float;
 precision highp int;
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
-layout(set = 0, binding = 0) uniform mediump sampler2D uTexture;
+layout(set = 0, binding = 0) uniform sampler2D uTexture;
 layout(set = 0, binding = 1) uniform writeonly image2D dstImage;
 
 layout(push_constant) uniform Registers {
@@ -17,88 +19,155 @@ layout(push_constant) uniform Registers {
     int _pad;
 } pc;
 
-float fastLanczos2(float x) {
-    float wA = x - 4.0;
-    float wB = x * wA - wA;
-    wA *= wA;
-    return wB * wA;
+float fastRecip(float x) {
+    return 1.0 / max(abs(x), 1e-6);
 }
 
-vec2 weightY(float dx, float dy, float c, float std, float spatialFactor) {
-    float x = (dx * dx + dy * dy) * spatialFactor + clamp(abs(c) * std, 0.0, 1.0);
-    float w = fastLanczos2(x);
-    return vec2(w, w * c);
+// Accumulates gradient direction and length feature from one 3x3 cross.
+void fsrEasuSet(inout vec2 dir, inout float len, vec2 pp, bool biS, bool biT, bool biU, bool biV,
+                float lA, float lB, float lC, float lD, float lE) {
+    float w = 0.0;
+    if (biS) w = (1.0 - pp.x) * (1.0 - pp.y);
+    if (biT) w = pp.x * (1.0 - pp.y);
+    if (biU) w = (1.0 - pp.x) * pp.y;
+    if (biV) w = pp.x * pp.y;
+
+    float dc = lD - lC;
+    float cb = lC - lB;
+    float lenX = max(abs(dc), abs(cb));
+    lenX = 1.0 / max(lenX, 1e-6);
+    float dirX = lD - lB;
+    dir.x += dirX * w;
+    lenX = clamp(abs(dirX) * lenX, 0.0, 1.0);
+    lenX *= lenX;
+    len += lenX * w;
+
+    float ec = lE - lC;
+    float ca = lC - lA;
+    float lenY = max(abs(ec), abs(ca));
+    lenY = 1.0 / max(lenY, 1e-6);
+    float dirY = lE - lA;
+    dir.y += dirY * w;
+    lenY = clamp(abs(dirY) * lenY, 0.0, 1.0);
+    lenY *= lenY;
+    len += lenY * w;
+}
+
+// Evaluates one elliptical Lanczos-2-like tap rotated along the detected edge.
+void fsrEasuTap(inout vec3 aC, inout float aW, vec2 off, vec2 dir, vec2 len,
+                float lob, float clp, vec3 c) {
+    vec2 v;
+    v.x = (off.x * dir.x) + (off.y * dir.y);
+    v.y = (off.x * (-dir.y)) + (off.y * dir.x);
+    v *= len;
+    float d2 = min(dot(v, v), clp);
+
+    float wB = (0.4 * d2) - 1.0;
+    float wA = (lob * d2) - 1.0;
+    wB *= wB;
+    wA *= wA;
+    wB = (1.5625 * wB) - 0.5625;
+    float w = wB * wA;
+
+    aC += c * w;
+    aW += w;
+}
+
+float lumaProxy(vec3 rgb) {
+    return (0.5 * rgb.b) + (0.5 * rgb.r) + rgb.g;
 }
 
 void main() {
     ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
     if (coord.x >= pc.dstWidth || coord.y >= pc.dstHeight) return;
 
-    highp vec2 srcSize = max(vec2(pc.srcWidth, pc.srcHeight), vec2(1.0));
-    highp vec2 step = 1.0 / srcSize;
-    highp vec2 uv = (vec2(coord) + 0.5) / max(vec2(pc.dstWidth, pc.dstHeight), vec2(1.0));
-    float userSharp = clamp(pc.sharpness, 0.0, 1.0);
+    vec2 srcSize = max(vec2(pc.srcWidth, pc.srcHeight), vec2(1.0));
+    vec2 dstSize = max(vec2(pc.dstWidth, pc.dstHeight), vec2(1.0));
 
-    vec4 center = textureLod(uTexture, uv, 0.0);
-
-    highp vec2 imgCoord = uv * srcSize + vec2(-0.5, 0.5);
-    highp vec2 imgCoordFloor = floor(imgCoord);
-    highp vec2 baseUV = imgCoordFloor * step;
-    vec2 pl = imgCoord - imgCoordFloor;
-
-    vec4 left = textureGather(uTexture, baseUV, 1);
-    float centerG = center.g;
-    float edgeVote = abs(left.z - left.y) + abs(centerG - left.y) + abs(centerG - left.z);
-
-    const float EDGE_THRESHOLD = 8.0 / 255.0;
-    if (edgeVote <= EDGE_THRESHOLD) {
-        imageStore(dstImage, coord, vec4(center.rgb, 1.0));
+    // 1:1 passthrough to RCAS without resampling overhead.
+    if (pc.srcWidth == pc.dstWidth && pc.srcHeight == pc.dstHeight) {
+        vec3 exact = texelFetch(uTexture, coord, 0).rgb;
+        imageStore(dstImage, coord, vec4(clamp(exact, 0.0, 1.0), 1.0));
         return;
     }
 
-    highp vec2 baseUV2 = baseUV + vec2(step.x, 0.0);
-    vec4 right = textureGather(uTexture, baseUV2 + vec2(step.x, 0.0), 1);
+    vec2 pp = (vec2(coord) + 0.5) * (srcSize / dstSize) - 0.5;
+    vec2 fp = floor(pp);
+    pp -= fp;
 
-    vec4 upDown;
-    upDown.xy = textureGather(uTexture, baseUV + vec2(0.0, -step.y), 1).wz;
-    upDown.zw = textureGather(uTexture, baseUV + vec2(0.0,  step.y), 1).yx;
+    // 12-tap neighborhood centered around (fp.x, fp.y):
+    //     b c
+    //   e f g h
+    //   i j k l
+    //     n o
+    ivec2 base = ivec2(fp);
+    ivec2 maxCoord = ivec2(max(pc.srcWidth - 1, 0), max(pc.srcHeight - 1, 0));
+    vec3 b = texelFetch(uTexture, clamp(base + ivec2( 0, -1), ivec2(0), maxCoord), 0).rgb;
+    vec3 c = texelFetch(uTexture, clamp(base + ivec2( 1, -1), ivec2(0), maxCoord), 0).rgb;
+    vec3 e = texelFetch(uTexture, clamp(base + ivec2(-1,  0), ivec2(0), maxCoord), 0).rgb;
+    vec3 f = texelFetch(uTexture, clamp(base + ivec2( 0,  0), ivec2(0), maxCoord), 0).rgb;
+    vec3 g = texelFetch(uTexture, clamp(base + ivec2( 1,  0), ivec2(0), maxCoord), 0).rgb;
+    vec3 h = texelFetch(uTexture, clamp(base + ivec2( 2,  0), ivec2(0), maxCoord), 0).rgb;
+    vec3 i = texelFetch(uTexture, clamp(base + ivec2(-1,  1), ivec2(0), maxCoord), 0).rgb;
+    vec3 j = texelFetch(uTexture, clamp(base + ivec2( 0,  1), ivec2(0), maxCoord), 0).rgb;
+    vec3 k = texelFetch(uTexture, clamp(base + ivec2( 1,  1), ivec2(0), maxCoord), 0).rgb;
+    vec3 l = texelFetch(uTexture, clamp(base + ivec2( 2,  1), ivec2(0), maxCoord), 0).rgb;
+    vec3 n = texelFetch(uTexture, clamp(base + ivec2( 0,  2), ivec2(0), maxCoord), 0).rgb;
+    vec3 o = texelFetch(uTexture, clamp(base + ivec2( 1,  2), ivec2(0), maxCoord), 0).rgb;
 
-    float mean = (left.y + left.z + right.x + right.w) * 0.25;
-    left   -= vec4(mean);
-    right  -= vec4(mean);
-    upDown -= vec4(mean);
+    float bL = lumaProxy(b);
+    float cL = lumaProxy(c);
+    float eL = lumaProxy(e);
+    float fL = lumaProxy(f);
+    float gL = lumaProxy(g);
+    float hL = lumaProxy(h);
+    float iL = lumaProxy(i);
+    float jL = lumaProxy(j);
+    float kL = lumaProxy(k);
+    float lL = lumaProxy(l);
+    float nL = lumaProxy(n);
+    float oL = lumaProxy(o);
 
-    float sum =
-        abs(left.x)   + abs(left.y)   + abs(left.z)   + abs(left.w)   +
-        abs(right.x)  + abs(right.y)  + abs(right.z)  + abs(right.w)  +
-        abs(upDown.x) + abs(upDown.y) + abs(upDown.z) + abs(upDown.w);
-    float std = 2.181818 / max(sum, 1.0e-6);
+    vec2 dir = vec2(0.0);
+    float len = 0.0;
+    fsrEasuSet(dir, len, pp, true,  false, false, false, bL, eL, fL, gL, jL);
+    fsrEasuSet(dir, len, pp, false, true,  false, false, cL, fL, gL, hL, kL);
+    fsrEasuSet(dir, len, pp, false, false, true,  false, fL, iL, jL, kL, nL);
+    fsrEasuSet(dir, len, pp, false, false, false, true,  gL, jL, kL, lL, oL);
 
-    float spatialFactor = mix(0.52, 0.86, userSharp);
+    vec2 dir2 = dir * dir;
+    float dirR = dir2.x + dir2.y;
+    bool zro = dirR < (1.0 / 32768.0);
+    dirR = inversesqrt(max(dirR, 1.0 / 32768.0));
+    dirR = zro ? 1.0 : dirR;
+    dir.x = zro ? 1.0 : dir.x;
+    dir *= dirR;
 
-    vec2 aWY = weightY(pl.x,       pl.y + 1.0, upDown.x, std, spatialFactor);
-    aWY += weightY(pl.x - 1.0, pl.y + 1.0, upDown.y, std, spatialFactor);
-    aWY += weightY(pl.x - 1.0, pl.y - 2.0, upDown.z, std, spatialFactor);
-    aWY += weightY(pl.x,       pl.y - 2.0, upDown.w, std, spatialFactor);
-    aWY += weightY(pl.x + 1.0, pl.y - 1.0, left.x,   std, spatialFactor);
-    aWY += weightY(pl.x,       pl.y - 1.0, left.y,   std, spatialFactor);
-    aWY += weightY(pl.x,       pl.y,       left.z,   std, spatialFactor);
-    aWY += weightY(pl.x + 1.0, pl.y,       left.w,   std, spatialFactor);
-    aWY += weightY(pl.x - 1.0, pl.y - 1.0, right.x,  std, spatialFactor);
-    aWY += weightY(pl.x - 2.0, pl.y - 1.0, right.y,  std, spatialFactor);
-    aWY += weightY(pl.x - 2.0, pl.y,       right.z,  std, spatialFactor);
-    aWY += weightY(pl.x - 1.0, pl.y,       right.w,  std, spatialFactor);
+    len = len * 0.5;
+    len *= len;
+    float stretch = dot(dir, dir) * fastRecip(max(abs(dir.x), abs(dir.y)));
+    vec2 len2 = vec2(1.0 + (stretch - 1.0) * len, 1.0 - 0.5 * len);
+    float lob = 0.5 + (((1.0 / 4.0) - 0.04) - 0.5) * len;
+    float clp = 1.0 / max(lob, 1e-6);
 
-    float finalY = aWY.y / max(aWY.x, 1.0e-6);
-    float maxY = max(max(left.y, left.z), max(right.x, right.w)) + mean;
-    float minY = min(min(left.y, left.z), min(right.x, right.w)) + mean;
+    vec3 min4 = min(min(f, g), min(j, k));
+    vec3 max4 = max(max(f, g), max(j, k));
 
-    float edgeSharpness = mix(1.35, 2.75, userSharp);
-    finalY = clamp(edgeSharpness * finalY + mean, minY, maxY);
+    vec3 aC = vec3(0.0);
+    float aW = 0.0;
+    fsrEasuTap(aC, aW, vec2( 0.0, -1.0) - pp, dir, len2, lob, clp, b);
+    fsrEasuTap(aC, aW, vec2( 1.0, -1.0) - pp, dir, len2, lob, clp, c);
+    fsrEasuTap(aC, aW, vec2(-1.0,  1.0) - pp, dir, len2, lob, clp, i);
+    fsrEasuTap(aC, aW, vec2( 0.0,  1.0) - pp, dir, len2, lob, clp, j);
+    fsrEasuTap(aC, aW, vec2( 0.0,  0.0) - pp, dir, len2, lob, clp, f);
+    fsrEasuTap(aC, aW, vec2(-1.0,  0.0) - pp, dir, len2, lob, clp, e);
+    fsrEasuTap(aC, aW, vec2( 1.0,  1.0) - pp, dir, len2, lob, clp, k);
+    fsrEasuTap(aC, aW, vec2( 2.0,  1.0) - pp, dir, len2, lob, clp, l);
+    fsrEasuTap(aC, aW, vec2( 2.0,  0.0) - pp, dir, len2, lob, clp, h);
+    fsrEasuTap(aC, aW, vec2( 1.0,  0.0) - pp, dir, len2, lob, clp, g);
+    fsrEasuTap(aC, aW, vec2( 1.0,  2.0) - pp, dir, len2, lob, clp, o);
+    fsrEasuTap(aC, aW, vec2( 0.0,  2.0) - pp, dir, len2, lob, clp, n);
 
-    float maxDelta = mix(28.0, 64.0, userSharp) / 255.0;
-    float deltaY = clamp(finalY - centerG, -maxDelta, maxDelta);
-
-    vec3 result = clamp(center.rgb + vec3(deltaY), 0.0, 1.0);
-    imageStore(dstImage, coord, vec4(result, 1.0));
+    vec3 outRgb = clamp(min(max4, max(min4, aC / max(aW, 1e-6))), 0.0, 1.0);
+    imageStore(dstImage, coord, vec4(outRgb, 1.0));
 }
