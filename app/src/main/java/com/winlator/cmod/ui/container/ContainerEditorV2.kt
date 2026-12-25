@@ -1045,7 +1045,7 @@ private fun LazyListScope.ContainerCategoryV2(
                         if (s.surfaceFormat == "bgra8") "BGRA" else "RGBA",
                         listOf("RGBA", "BGRA")
                     ) { s.surfaceFormat = if (it == "BGRA") "bgra8" else "rgba8" }
-                    if (s.displayServer == "X++" && s.renderer == "Vulkan") {
+                    if (s.displayServer == "X++" && (s.renderer == "Vulkan" || s.renderer == "DisplayX")) {
                         SettingsDivider()
                         com.winlator.cmod.ui.settings.RendererFpsOptions(
                             limit = s.fpsLimit,

@@ -1223,7 +1223,7 @@ private fun LazyListScope.ShortcutCategoryV2(
                         s.surfaceFormat = if (it == "BGRA") "bgra8" else "rgba8"
                         s.saveRenderer()
                     }
-                    if (s.displayServer == "X++" && s.renderer == "Vulkan") {
+                    if (s.displayServer == "X++" && (s.renderer == "Vulkan" || s.renderer == "DisplayX")) {
                         SettingsDivider()
                         com.winlator.cmod.ui.settings.RendererFpsOptions(
                             limit = s.fpsLimit,
