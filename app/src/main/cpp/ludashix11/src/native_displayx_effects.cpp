@@ -617,7 +617,7 @@ struct DisplayXEffectProcessor::Impl {
     std::unique_ptr<Entry> CreateEntryLocked(AHardwareBuffer *srcAhb, int width, int height,
                                              int outWidth, int outHeight,
                                              const AHardwareBuffer_Desc &srcDesc, bool forceRgba,
-                                             bool wantBlitOnly) {
+                                             bool wantBlitOnly, bool wantUpscaleSets = false) {
         auto e = std::make_unique<Entry>();
         e->srcAhb = srcAhb;
         e->width = width;
@@ -625,7 +625,7 @@ struct DisplayXEffectProcessor::Impl {
         e->outWidth = outWidth;
         e->outHeight = outHeight;
         e->format = srcDesc.format;
-        e->isUpscale = (outWidth != width || outHeight != height);
+        e->isUpscale = (outWidth != width || outHeight != height) || wantUpscaleSets;
 
         const uint32_t storageFmt = PickStorageFormatLocked(srcDesc.format, forceRgba);
         VkFormatProperties srcProps{}, dstProps{};
@@ -900,7 +900,7 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
     const bool hasTonemap = impl->tonemapParams.IsActive();
     const bool wantUpscale = IsUpscalerMode(impl->upscalerMode) &&
                              dstWidth > 0 && dstHeight > 0 &&
-                             (dstWidth > srcWidth || dstHeight > srcHeight);
+                             dstWidth >= srcWidth && dstHeight >= srcHeight;
     const bool effectiveBgra = forceRgbaForBgra && (isBgra || (cachedFormat == HAL_PIXEL_FORMAT_BGRA_8888));
     if (!hasEffects && !hasTonemap && !wantUpscale && !effectiveBgra) return {};
 
@@ -928,7 +928,9 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
     auto it = impl->cache.find(drawableId);
     if (it != impl->cache.end()) {
         auto &e = it->second;
-        const bool modeMismatch = (e->blitOnly && !wantBlitOnly) || (!e->blitOnly && wantBlitOnly && e->canBlit);
+        const bool modeMismatch = (e->blitOnly && !wantBlitOnly) ||
+                                  (!e->blitOnly && wantBlitOnly && e->canBlit) ||
+                                  (doUpscale && !e->isUpscale);
         const bool sizeMismatch = (e->width != srcWidth || e->height != srcHeight ||
                                    e->outWidth != targetOutW || e->outHeight != targetOutH);
         if (e->srcAhb != srcBuffer || sizeMismatch || e->format != cachedFormat || modeMismatch) {
@@ -941,7 +943,7 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
         AHardwareBuffer_Desc srcDesc{};
         AHardwareBuffer_describe(srcBuffer, &srcDesc);
         auto created = impl->CreateEntryLocked(srcBuffer, srcWidth, srcHeight, targetOutW, targetOutH,
-                                               srcDesc, effectiveBgra, wantBlitOnly);
+                                               srcDesc, effectiveBgra, wantBlitOnly, doUpscale);
         if (!created) return {};
         it = impl->cache.emplace(drawableId, std::move(created)).first;
     }

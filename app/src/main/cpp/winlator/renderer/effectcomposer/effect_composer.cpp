@@ -400,7 +400,7 @@ void EffectComposer::destroyVulkanTexture(std::unique_ptr<VulkanTexture> texture
         AHardwareBuffer_release(texture->buffer);
 }
 
-std::unique_ptr<ComposerTexture> EffectComposer::createComposerTexture(AHardwareBuffer *buffer, int width, int height, bool forceRgbaOutput, bool wantBlitOnly, int outWidth, int outHeight) {
+std::unique_ptr<ComposerTexture> EffectComposer::createComposerTexture(AHardwareBuffer *buffer, int width, int height, bool forceRgbaOutput, bool wantBlitOnly, int outWidth, int outHeight, bool wantUpscaleSets) {
     if (!initialized || !buffer || width <= 0 || height <= 0)
         return nullptr;
 
@@ -412,7 +412,7 @@ std::unique_ptr<ComposerTexture> EffectComposer::createComposerTexture(AHardware
     auto texture = std::make_unique<ComposerTexture>();
     texture->outWidth = outWidth;
     texture->outHeight = outHeight;
-    texture->isUpscale = (outWidth != width || outHeight != height);
+    texture->isUpscale = (outWidth != width || outHeight != height) || wantUpscaleSets;
 
     AHardwareBuffer_Desc srcDesc{};
     AHardwareBuffer_describe(buffer, &srcDesc);
@@ -784,7 +784,7 @@ std::pair<VulkanTexture *, int> EffectComposer::apply(Drawable *drawable, int sy
     const bool isDisplayXBgra = drawable->isDisplayX && drawable->format == HAL_PIXEL_FORMAT_BGRA_8888;
     const bool wantUpscale = isUpscalerMode(upscalerMode) &&
                              dstWidth > 0 && dstHeight > 0 &&
-                             (dstWidth > drawable->width || dstHeight > drawable->height);
+                             dstWidth >= drawable->width && dstHeight >= drawable->height;
     Effect *upscaler = wantUpscale ? getUpscaleEffectLocked(upscalerMode) : nullptr;
     const bool doUpscale = (upscaler != nullptr);
     const int targetOutW = doUpscale ? dstWidth : drawable->width;
@@ -817,17 +817,18 @@ std::pair<VulkanTexture *, int> EffectComposer::apply(Drawable *drawable, int sy
     const bool wantBlitOnly = (chainCount == 1 && chain[0] == copyRgbaEffect.get());
 
     if (!drawable->composerTexture) {
-        drawable->composerTexture = createComposerTexture(drawable->ahb, drawable->width, drawable->height, isDisplayXBgra, wantBlitOnly, targetOutW, targetOutH);
+        drawable->composerTexture = createComposerTexture(drawable->ahb, drawable->width, drawable->height, isDisplayXBgra, wantBlitOnly, targetOutW, targetOutH, doUpscale);
         if (!drawable->composerTexture) return {nullptr, -1};
         drawable->composerTexture->sizeChanged = false;
     } else {
         const bool modeMismatch = (drawable->composerTexture->blitOnly && !wantBlitOnly) ||
-                                  (!drawable->composerTexture->blitOnly && wantBlitOnly && drawable->composerTexture->canBlit);
+                                  (!drawable->composerTexture->blitOnly && wantBlitOnly && drawable->composerTexture->canBlit) ||
+                                  (doUpscale && !drawable->composerTexture->isUpscale);
         const bool outSizeMismatch = drawable->composerTexture->outWidth != targetOutW ||
                                      drawable->composerTexture->outHeight != targetOutH;
         if (drawable->composerTexture->sizeChanged || modeMismatch || outSizeMismatch) {
             destroyComposerTexture(std::move(drawable->composerTexture));
-            drawable->composerTexture = createComposerTexture(drawable->ahb, drawable->width, drawable->height, isDisplayXBgra, wantBlitOnly, targetOutW, targetOutH);
+            drawable->composerTexture = createComposerTexture(drawable->ahb, drawable->width, drawable->height, isDisplayXBgra, wantBlitOnly, targetOutW, targetOutH, doUpscale);
             if (!drawable->composerTexture) return {nullptr, -1};
             drawable->composerTexture->sizeChanged = false;
         }
