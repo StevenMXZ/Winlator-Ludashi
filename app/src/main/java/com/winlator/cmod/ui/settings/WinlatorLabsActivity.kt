@@ -449,10 +449,24 @@ private fun Overview(report: DriverReport) {
                     Text(uiStr(R.string.ui_current_driver), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     details.forEach {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Row(Modifier.fillMaxWidth()) {
-                            Text(it.key, modifier = Modifier.weight(1f),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(it.value, style = MaterialTheme.typography.bodyMedium)
+                        val isLong = it.value.contains('\n') || it.value.length > 26
+                        if (isLong) {
+                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(it.key, style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(it.value.trim(), style = MaterialTheme.typography.bodyMedium)
+                            }
+                        } else {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(it.key, modifier = Modifier.weight(1f),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(it.value, style = MaterialTheme.typography.bodyMedium,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                            }
                         }
                     }
                 }
