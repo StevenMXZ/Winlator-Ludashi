@@ -16,7 +16,7 @@ class SteamGoldbergTest {
         val game = File(context.cacheDir, "offline-no-api").apply { mkdirs() }
         val exe = File(game, "game.exe").apply { writeText("original executable") }
         val stages = mutableListOf<String>()
-        SteamGoldberg.prepare(context, game, 42) { stage, _, _ -> stages.add(stage) }
+        SteamGoldberg.prepare(context, game, 42, progress = { stage, _, _ -> stages.add(stage) })
         assertEquals(listOf("prepare"), stages)
         assertEquals("original executable", exe.readText())
         assertEquals(listOf("game.exe"), game.list()!!.toList())

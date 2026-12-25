@@ -173,13 +173,28 @@ tasks.register("downloadComponentTools") {
             }
             if (!target.isFile() || hash(target) != expected) {
                 File part = new File(directory, name + ".part")
-                try {
-                    new URL("https://raw.githubusercontent.com/Other-backup/winlator-imagefs-v2/ludashi-components/component-tools/arm64-v8a/" + name).withInputStream { input ->
-                        part.withOutputStream { output -> output << input }
+                Exception lastFailure = null
+                boolean ok = false
+                for (int attempt = 1; attempt <= 3 && !ok; attempt++) {
+                    try {
+                        part.delete()
+                        def connection = new URL("https://raw.githubusercontent.com/Other-backup/winlator-imagefs-v2/ludashi-components/component-tools/arm64-v8a/" + name).openConnection()
+                        connection.setConnectTimeout(30000)
+                        connection.setReadTimeout(120000)
+                        connection.getInputStream().withCloseable { input ->
+                            part.withOutputStream { output -> output << input }
+                        }
+                        if (hash(part) != expected) throw new GradleException("Component tool checksum mismatch: " + name)
+                        java.nio.file.Files.move(part.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                        ok = true
+                    } catch (Exception error) {
+                        lastFailure = error
+                    } finally {
+                        part.delete()
                     }
-                    if (hash(part) != expected) throw new GradleException("Component tool checksum mismatch: " + name)
-                    java.nio.file.Files.move(part.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-                } finally { part.delete() }
+                    if (!ok && attempt < 3) Thread.sleep(3000L * attempt)
+                }
+                if (!ok) throw new GradleException("Failed to download component tool: " + name, lastFailure)
             }
         }
     }
