@@ -278,6 +278,7 @@ struct DisplayXZeroFgSession::Impl {
     bool hasCurr = false;
     uint64_t nextSequence = 1;
     uint32_t nextBatch = 0;
+    int32_t lastSubmittedBatch = -1;
     uint32_t nextOutput = 0;
 
     std::atomic<uint64_t> generatedCount{0};
@@ -632,6 +633,7 @@ struct DisplayXZeroFgSession::Impl {
 
     void ShutdownLocked() {
         pacer.Stop();
+        lastSubmittedBatch = -1;
         CleanupVulkanLocked();
         if (driverHandle) {
             dlclose(driverHandle);
@@ -1001,6 +1003,17 @@ bool DisplayXZeroFgSession::SubmitFrame(DisplayXZeroFgSubmitParams&& params) {
     CachedImport* srcImport = impl_->GetOrImportSrcLocked(params.srcBuffer, w, h, params.srcAhbFormat);
     if (!srcImport) return false;
 
+    // ZeroFG v1.3.0 shares one internal AlgorithmContext (context_count = 1) for optical flow
+    // and pyramid history. Ensure the previous ZeroFG GPU batch has finished before submitting
+    // the next one to avoid tearing/races/drops on shared working buffers.
+    if (impl_->lastSubmittedBatch >= 0 &&
+        impl_->lastSubmittedBatch < static_cast<int32_t>(kBatchSlots)) {
+        VkFence prevFence = impl_->batches[impl_->lastSubmittedBatch].fence;
+        if (prevFence != VK_NULL_HANDLE) {
+            impl_->vk.WaitForFences(impl_->device, 1, &prevFence, VK_TRUE, kFenceWaitTimeoutNs);
+        }
+    }
+
     const uint32_t batchIdx = impl_->nextBatch;
     impl_->nextBatch = (impl_->nextBatch + 1u) % kBatchSlots;
     BatchSlot& batchSlot = impl_->batches[batchIdx];
@@ -1225,6 +1238,7 @@ bool DisplayXZeroFgSession::SubmitFrame(DisplayXZeroFgSubmitParams&& params) {
         releaseReserved();
         return false;
     }
+    impl_->lastSubmittedBatch = static_cast<int32_t>(batchIdx);
 
     // Build asynchronous paced batch for DisplayXZeroFGPacer!
     DisplayXPacedBatch paced{};

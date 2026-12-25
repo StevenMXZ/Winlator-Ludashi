@@ -128,10 +128,14 @@ struct VkrZeroFg {
     ludashi::zerofg_host::VkPresentThread presentThread;
 
     std::array<HistoryImage, kHistorySlots> history{};
+    HistoryImage workOut{};
     VkFormat historyFormat = VK_FORMAT_UNDEFINED;
     VkFormat swapchainFormat = VK_FORMAT_UNDEFINED;
     uint32_t width = 0;
     uint32_t height = 0;
+    uint32_t workWidth = 0;
+    uint32_t workHeight = 0;
+    uint32_t qualityPercent = 70;
     uint32_t writeSlot = 0;
     uint32_t prevSlot = 0;
     uint32_t currSlot = 0;
@@ -152,7 +156,15 @@ struct VkrZeroFg {
     uint64_t cachedRefreshPeriodNs = 0;
     VkSwapchainKHR cachedRefreshSwapchain = VK_NULL_HANDLE;
 
+    void destroyWorkOut() {
+        if (workOut.view != VK_NULL_HANDLE) vk.DestroyImageView(device, workOut.view, nullptr);
+        if (workOut.image != VK_NULL_HANDLE) vk.DestroyImage(device, workOut.image, nullptr);
+        if (workOut.memory != VK_NULL_HANDLE) vk.FreeMemory(device, workOut.memory, nullptr);
+        workOut = {};
+    }
+
     void destroyHistory() {
+        destroyWorkOut();
         for (auto& h : history) {
             if (h.view != VK_NULL_HANDLE) vk.DestroyImageView(device, h.view, nullptr);
             if (h.image != VK_NULL_HANDLE) vk.DestroyImage(device, h.image, nullptr);
@@ -214,6 +226,57 @@ struct VkrZeroFg {
             slot.width = w;
             slot.height = h;
         }
+        return true;
+    }
+
+    bool createWorkOut(uint32_t w, uint32_t h, VkFormat fmt) {
+        destroyWorkOut();
+        VkImageCreateInfo ici{};
+        ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        ici.imageType = VK_IMAGE_TYPE_2D;
+        ici.format = fmt;
+        ici.extent = {w, h, 1};
+        ici.mipLevels = 1;
+        ici.arrayLayers = 1;
+        ici.samples = VK_SAMPLE_COUNT_1_BIT;
+        ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ici.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                    VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (vk.CreateImage(device, &ici, nullptr, &workOut.image) != VK_SUCCESS) {
+            destroyWorkOut();
+            return false;
+        }
+        VkMemoryRequirements req{};
+        vk.GetImageMemoryRequirements(device, workOut.image, &req);
+        uint32_t memIdx = findMemType(memProps, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (memIdx == UINT32_MAX) {
+            destroyWorkOut();
+            return false;
+        }
+        VkMemoryAllocateInfo mai{};
+        mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        mai.allocationSize = req.size;
+        mai.memoryTypeIndex = memIdx;
+        if (vk.AllocateMemory(device, &mai, nullptr, &workOut.memory) != VK_SUCCESS ||
+            vk.BindImageMemory(device, workOut.image, workOut.memory, 0) != VK_SUCCESS) {
+            destroyWorkOut();
+            return false;
+        }
+        VkImageViewCreateInfo ivci{};
+        ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        ivci.image = workOut.image;
+        ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        ivci.format = fmt;
+        ivci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (vk.CreateImageView(device, &ivci, nullptr, &workOut.view) != VK_SUCCESS) {
+            destroyWorkOut();
+            return false;
+        }
+        workOut.format = fmt;
+        workOut.width = w;
+        workOut.height = h;
         return true;
     }
 
@@ -338,8 +401,9 @@ void vkr_zerofg_destroy(VkrZeroFg* z) {
 void vkr_zerofg_configure(VkrZeroFg* z, uint32_t multiplier, uint32_t targetRate,
                           uint32_t qualityPercent, float refreshRate) {
     if (!z || !z->engine) return;
+    z->qualityPercent = std::clamp<uint32_t>(qualityPercent, 25u, 100u);
     z->engine->Configure(static_cast<int>(multiplier), static_cast<int>(targetRate),
-                         static_cast<int>(qualityPercent), refreshRate);
+                         static_cast<int>(z->qualityPercent), refreshRate);
 }
 
 bool vkr_zerofg_prepare(VkrZeroFg* z, uint32_t width, uint32_t height, VkFormat swapchainFormat) {
@@ -352,31 +416,60 @@ bool vkr_zerofg_prepare(VkrZeroFg* z, uint32_t width, uint32_t height, VkFormat 
     const VkFormatFeatureFlags needed =
         VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
         VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+        VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
+        VK_FORMAT_FEATURE_BLIT_SRC_BIT |
         VK_FORMAT_FEATURE_BLIT_DST_BIT |
+        VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
         VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
     if ((fp.optimalTilingFeatures & needed) == needed) {
         chosenHistoryFmt = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
     }
 
+    // Cap internal ZeroFG working resolution according to the quality preset so full-screen
+    // mobile swapchains (e.g. 720x1600, 1080x2400) don't run full optical flow on every pixel.
+    const uint32_t maxDim = z->qualityPercent <= 50u ? 720u
+                          : z->qualityPercent <= 85u ? 960u
+                          : 1280u;
+    const uint32_t longest = std::max(width, height);
+    uint32_t workW = width;
+    uint32_t workH = height;
+    if (longest > maxDim) {
+        const double scale = static_cast<double>(maxDim) / static_cast<double>(longest);
+        workW = std::max<uint32_t>(64u, static_cast<uint32_t>(std::lround(width * scale)) & ~1u);
+        workH = std::max<uint32_t>(64u, static_cast<uint32_t>(std::lround(height * scale)) & ~1u);
+    }
+
+    const bool useWorkOut = (workW != width || workH != height);
     const bool geomChanged = (z->width != width || z->height != height ||
+                              z->workWidth != workW || z->workHeight != workH ||
                               z->historyFormat != chosenHistoryFmt ||
                               z->swapchainFormat != swapchainFormat ||
-                              z->history[0].image == VK_NULL_HANDLE);
+                              z->history[0].image == VK_NULL_HANDLE ||
+                              (useWorkOut && z->workOut.image == VK_NULL_HANDLE));
     if (geomChanged) {
-        if (!z->createHistory(width, height, chosenHistoryFmt)) {
-            VKR_ZFG_LOGE("vkr_zerofg_prepare: failed to allocate history images %ux%u", width, height);
+        if (!z->createHistory(workW, workH, chosenHistoryFmt)) {
+            VKR_ZFG_LOGE("vkr_zerofg_prepare: failed to allocate history images %ux%u", workW, workH);
+            z->prepared = false;
+            return false;
+        }
+        if (useWorkOut && !z->createWorkOut(workW, workH, chosenHistoryFmt)) {
+            VKR_ZFG_LOGE("vkr_zerofg_prepare: failed to allocate workOut image %ux%u", workW, workH);
+            z->destroyHistory();
             z->prepared = false;
             return false;
         }
         z->width = width;
         z->height = height;
+        z->workWidth = workW;
+        z->workHeight = workH;
         z->historyFormat = chosenHistoryFmt;
         z->swapchainFormat = swapchainFormat;
         z->seenSource = false;
         z->newFrame = false;
     }
 
-    z->prepared = z->engine->EnsureReady(width, height, chosenHistoryFmt, swapchainFormat);
+    const VkFormat engineOutFmt = useWorkOut ? chosenHistoryFmt : swapchainFormat;
+    z->prepared = z->engine->EnsureReady(workW, workH, chosenHistoryFmt, engineOutFmt);
     return z->prepared;
 }
 
@@ -437,7 +530,8 @@ void vkr_zerofg_process(VkrZeroFg* z, VkCommandBuffer cmd, VkImage source,
                  0, VK_ACCESS_TRANSFER_WRITE_BIT,
                  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
 
-    if (z->historyFormat == z->swapchainFormat) {
+    if (z->historyFormat == z->swapchainFormat &&
+        width == z->workWidth && height == z->workHeight) {
         VkImageCopy copy{};
         copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -449,9 +543,11 @@ void vkr_zerofg_process(VkrZeroFg* z, VkCommandBuffer cmd, VkImage source,
         blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         blit.srcOffsets[1] = {static_cast<int32_t>(width), static_cast<int32_t>(height), 1};
         blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        blit.dstOffsets[1] = {static_cast<int32_t>(width), static_cast<int32_t>(height), 1};
+        blit.dstOffsets[1] = {static_cast<int32_t>(z->workWidth), static_cast<int32_t>(z->workHeight), 1};
+        const VkFilter filter = (width != z->workWidth || height != z->workHeight)
+            ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
         z->vk.CmdBlitImage(cmd, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                           dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+                           dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, filter);
     }
 
     barrierImage(z->vk, cmd, dst.image,
@@ -506,14 +602,36 @@ bool vkr_zerofg_generate_into(VkrZeroFg* z, VkCommandBuffer cmd, uint32_t /*gene
     currImg.creation_facts_known = true;
     currImg.sequence = currH.sequence;
 
+    const bool useWorkOut = (z->workOut.image != VK_NULL_HANDLE &&
+                             (width != z->workWidth || height != z->workHeight));
+
+    if (useWorkOut) {
+        barrierImage(z->vk, cmd, z->workOut.image,
+                     VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                     0, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                     VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT);
+    }
+
     zerofg::Image outImg{};
-    outImg.image = target;
-    outImg.view = targetView;
-    outImg.layout = targetLayout;
-    outImg.format = targetFormat;
-    outImg.width = width;
-    outImg.height = height;
-    outImg.usage = targetUsage;
+    if (useWorkOut) {
+        outImg.image = z->workOut.image;
+        outImg.view = z->workOut.view;
+        outImg.layout = VK_IMAGE_LAYOUT_GENERAL;
+        outImg.format = z->workOut.format;
+        outImg.width = z->workOut.width;
+        outImg.height = z->workOut.height;
+        outImg.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                       VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    } else {
+        outImg.image = target;
+        outImg.view = targetView;
+        outImg.layout = targetLayout;
+        outImg.format = targetFormat;
+        outImg.width = width;
+        outImg.height = height;
+        outImg.usage = targetUsage;
+    }
     outImg.tiling = VK_IMAGE_TILING_OPTIMAL;
     outImg.creation_facts_known = true;
 
@@ -522,6 +640,22 @@ bool vkr_zerofg_generate_into(VkrZeroFg* z, VkCommandBuffer cmd, uint32_t /*gene
     if (status != zerofg::Status::kSuccess) {
         VKR_ZFG_LOGE("ZeroFG Interpolate failed status=%d phase=%.3f", int(status), phase);
         return false;
+    }
+
+    if (useWorkOut) {
+        barrierImage(z->vk, cmd, z->workOut.image,
+                     VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                     VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                     VK_ACCESS_TRANSFER_READ_BIT,
+                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                     VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkImageBlit blit{};
+        blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        blit.srcOffsets[1] = {static_cast<int32_t>(z->workOut.width), static_cast<int32_t>(z->workOut.height), 1};
+        blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        blit.dstOffsets[1] = {static_cast<int32_t>(width), static_cast<int32_t>(height), 1};
+        z->vk.CmdBlitImage(cmd, z->workOut.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           target, targetLayout, 1, &blit, VK_FILTER_LINEAR);
     }
     return true;
 }
