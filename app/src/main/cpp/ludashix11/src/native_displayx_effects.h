@@ -30,6 +30,8 @@ struct DisplayXTonemapParams {
 struct DisplayXEffectResult {
     AHardwareBuffer *buffer = nullptr;
     int fence = -1; // Owned by caller when buffer != nullptr (caller must close or hand to ASurfaceTransaction_setBuffer)
+    int width = 0;
+    int height = 0;
 };
 
 class DisplayXEffectProcessor {
@@ -43,9 +45,10 @@ public:
     void SetEffects(const std::string& effectsList);
     void SetTonemap(const DisplayXTonemapParams& params);
     void SetSoftStretch(bool enabled);
+    void SetUpscaler(int mode, float sharpness);
 
-    // Returns {outputBuffer, outputSyncFd} when an effect/tonemap or BGRA->RGBA
-    // conversion ran. Returns {nullptr, -1} on direct zero-overhead bypass.
+    // Returns {outputBuffer, outputSyncFd, width, height} when an effect/tonemap,
+    // upscaler, or BGRA->RGBA conversion ran. Returns {nullptr, -1, 0, 0} on bypass.
     // When returning non-null, input `syncFd` ownership is consumed only if
     // imported; `consumedInputFence` tells the caller whether to close/skip duping.
     DisplayXEffectResult Process(uint64_t drawableId,
@@ -55,7 +58,9 @@ public:
                                  uint32_t cachedFormat,
                                  int syncFd,
                                  bool *consumedInputFence,
-                                 bool forceRgbaForBgra = true);
+                                 bool forceRgbaForBgra = true,
+                                 int dstWidth = 0,
+                                 int dstHeight = 0);
 
     void EvictUnused(const std::unordered_set<uint64_t>& liveDrawableIds);
     void Reset();

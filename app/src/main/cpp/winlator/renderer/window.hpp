@@ -39,6 +39,8 @@ struct Window {
     uint32_t displayXColorSpace{UINT32_MAX};
     std::array<float, 12> displayXHdr{};
     bool displayXHasHdr{};
+    int displayXSrcW{};
+    int displayXSrcH{};
     Window *surface;
         
     bool hasExternalContents() {

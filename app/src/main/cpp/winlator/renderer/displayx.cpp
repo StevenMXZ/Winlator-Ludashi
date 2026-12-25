@@ -469,10 +469,47 @@ void DisplayX::windowThreadLoop() {
                 }
                 AHardwareBuffer *buffer = drawable->ahb;
                 int presentFence = request->sync_fence;
-                auto effect = effectComposer->apply(drawable, request->sync_fence);
+                int bufW = drawable->width;
+                int bufH = drawable->height;
+                int dstW = 0, dstH = 0;
+                auto *rootWin = windowManager ? windowManager->getRootWindow() : nullptr;
+                if (rootWin && rootWin->width > 0 && rootWin->height > 0 && surfaceWidth > 0 && surfaceHeight > 0) {
+                    int rootDstW = surfaceWidth;
+                    int rootDstH = surfaceHeight;
+                    if (stretchMode == 2) {
+                        int scale = std::min(surfaceWidth / rootWin->width, surfaceHeight / rootWin->height);
+                        if (scale >= 1) {
+                            rootDstW = rootWin->width * scale;
+                            rootDstH = rootWin->height * scale;
+                        } else if (viewTransformation.viewWidth > 0 && viewTransformation.viewHeight > 0) {
+                            rootDstW = viewTransformation.viewWidth;
+                            rootDstH = viewTransformation.viewHeight;
+                        }
+                    } else if (!fullscreen && stretchMode != 1 && viewTransformation.viewWidth > 0 && viewTransformation.viewHeight > 0) {
+                        rootDstW = viewTransformation.viewWidth;
+                        rootDstH = viewTransformation.viewHeight;
+                    }
+                    dstW = std::max(1, (int)std::lround((double)drawable->width * rootDstW / rootWin->width));
+                    dstH = std::max(1, (int)std::lround((double)drawable->height * rootDstH / rootWin->height));
+                }
+                auto effect = effectComposer->apply(drawable, request->sync_fence, dstW, dstH);
                 if (effect.first && effect.first->buffer) {
                     buffer = effect.first->buffer;
                     presentFence = effect.second;
+                    if (effect.first->width > 0 && effect.first->height > 0) {
+                        bufW = effect.first->width;
+                        bufH = effect.first->height;
+                    }
+                }
+                if (pfnASurfaceTransactionSetGeometry &&
+                    (bufW != drawable->width || bufH != drawable->height ||
+                     window->displayXSrcW != 0 || window->displayXSrcH != 0) &&
+                    (window->displayXSrcW != bufW || window->displayXSrcH != bufH)) {
+                    ARect src{0, 0, bufW, bufH};
+                    ARect dst{window->x, window->y, window->x + window->width, window->y + window->height};
+                    pfnASurfaceTransactionSetGeometry(windowTransaction, window->control.get(), src, dst, 0);
+                    window->displayXSrcW = (bufW != drawable->width || bufH != drawable->height) ? bufW : 0;
+                    window->displayXSrcH = (bufW != drawable->width || bufH != drawable->height) ? bufH : 0;
                 }
                 pfnASurfaceTransactionSetBuffer(windowTransaction, window->control.get(), buffer, presentFence);
                 if (request->clientFd >= 0 && pfnASurfaceTransactionSetEnableBackPressure) {
@@ -856,6 +893,7 @@ void DisplayX::createWindowControlLocked(Window *window, ASurfaceTransaction *tr
     window->control = makeControlPtr(pfnASurfaceControlCreate(window->parent->control.get(), "displayx"));
     if (!window->control) return;
     window->displayXColorSpace = UINT32_MAX; window->displayXHasHdr = false; window->backPressureEnabled = false;
+    window->displayXSrcW = 0; window->displayXSrcH = 0;
 
     pfnASurfaceTransactionSetBufferTransparency(transaction, window->control.get(), ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
     pfnASurfaceTransactionSetZOrder(transaction, window->control.get(), window->z_order);

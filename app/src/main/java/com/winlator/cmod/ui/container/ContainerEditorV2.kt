@@ -1018,7 +1018,7 @@ private fun LazyListScope.ContainerCategoryV2(
                     SettingChoice(uiStr(R.string.ui_renderer), s.renderer, listOf("Vulkan", "EGL", "DisplayX")) {
                         s.renderer = it
                         s.surfaceFormat = if (it == "DisplayX") "rgba8" else "bgra8"
-                        if (it == "EGL" && s.filterMode > 1) s.filterMode = 0
+                        if (it == "EGL" && s.filterMode == 5) s.filterMode = 0
                     }
                     if (s.displayServer == "X++" && s.renderer == "Vulkan") {
                         SettingsDivider()
@@ -1090,8 +1090,7 @@ private fun LazyListScope.ContainerCategoryV2(
                             }
                         }
                         SettingsDivider()
-                        val filters = if (s.renderer == "EGL") listOf("Bilinear", "Nearest neighbor")
-                        else listOf(
+                        val filters = listOf(
                             "Bilinear",
                             "Nearest neighbor",
                             "Snapdragon Super Resolution",

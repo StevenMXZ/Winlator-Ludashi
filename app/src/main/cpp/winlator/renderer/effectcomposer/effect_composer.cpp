@@ -16,7 +16,12 @@
 #include "hdr_effect.hpp"
 #include "postfx_effect.hpp"
 #include "tonemap_effect.hpp"
+#include "upscale_effect.hpp"
 #include "vivid_effect.hpp"
+
+static bool isUpscalerMode(int mode) {
+    return mode == 2 || mode == 3 || mode == 4 || mode == 6;
+}
 
 #define LOG_TAG "EffectComposer"
 #define printf(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
@@ -212,6 +217,35 @@ VkResult EffectComposer::createDevice() {
         return result;
     }
 
+    VkSamplerCreateInfo samplerInfo{};
+    samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    samplerInfo.magFilter = VK_FILTER_LINEAR;
+    samplerInfo.minFilter = VK_FILTER_LINEAR;
+    samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerInfo.maxLod = 0.0f;
+    result = vkCreateSampler(device, &samplerInfo, nullptr, &upscaleSampler);
+    if (result != VK_SUCCESS) {
+        printf("Failed to create upscale sampler, result %d", result);
+        return result;
+    }
+
+    VkDescriptorSetLayoutBinding upscaleBindings[2] = {
+        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, &upscaleSampler},
+        {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}
+    };
+    VkDescriptorSetLayoutCreateInfo upscaleLayoutInfo{};
+    upscaleLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    upscaleLayoutInfo.bindingCount = 2;
+    upscaleLayoutInfo.pBindings = upscaleBindings;
+    result = vkCreateDescriptorSetLayout(device, &upscaleLayoutInfo, nullptr, &upscaleDescriptorSetLayout);
+    if (result != VK_SUCCESS) {
+        printf("Failed to create upscale descriptor set layout, result %d", result);
+        return result;
+    }
+
     return VK_SUCCESS;
 }
 
@@ -366,11 +400,20 @@ void EffectComposer::destroyVulkanTexture(std::unique_ptr<VulkanTexture> texture
         AHardwareBuffer_release(texture->buffer);
 }
 
-std::unique_ptr<ComposerTexture> EffectComposer::createComposerTexture(AHardwareBuffer *buffer, int width, int height, bool forceRgbaOutput, bool wantBlitOnly) {
+std::unique_ptr<ComposerTexture> EffectComposer::createComposerTexture(AHardwareBuffer *buffer, int width, int height, bool forceRgbaOutput, bool wantBlitOnly, int outWidth, int outHeight) {
     if (!initialized || !buffer || width <= 0 || height <= 0)
         return nullptr;
 
+    if (outWidth <= 0 || outHeight <= 0) {
+        outWidth = width;
+        outHeight = height;
+    }
+
     auto texture = std::make_unique<ComposerTexture>();
+    texture->outWidth = outWidth;
+    texture->outHeight = outHeight;
+    texture->isUpscale = (outWidth != width || outHeight != height);
+
     AHardwareBuffer_Desc srcDesc{};
     AHardwareBuffer_describe(buffer, &srcDesc);
 
@@ -380,7 +423,7 @@ std::unique_ptr<ComposerTexture> EffectComposer::createComposerTexture(AHardware
     vkGetPhysicalDeviceFormatProperties(physicalDevice, from_ahardwarebuffer_format(storageFormat), &dstProps);
     texture->canBlit = (srcProps.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) &&
                        (dstProps.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT);
-    texture->blitOnly = wantBlitOnly && texture->canBlit;
+    texture->blitOnly = wantBlitOnly && texture->canBlit && !texture->isUpscale;
 
     const VkImageUsageFlags baseUsage = texture->blitOnly
         ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT
@@ -390,6 +433,9 @@ std::unique_ptr<ComposerTexture> EffectComposer::createComposerTexture(AHardware
         return nullptr;
 
     AHardwareBuffer_Desc outDesc = srcDesc;
+    outDesc.width = static_cast<uint32_t>(outWidth);
+    outDesc.height = static_cast<uint32_t>(outHeight);
+    outDesc.stride = 0;
     outDesc.format = storageFormat;
     outDesc.usage &= ~(AHARDWAREBUFFER_USAGE_CPU_READ_MASK | AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK);
     outDesc.usage |= AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
@@ -402,7 +448,9 @@ std::unique_ptr<ComposerTexture> EffectComposer::createComposerTexture(AHardware
         int res = AHardwareBuffer_allocate(&outDesc, &hardwareBuffer);
         if (res != 0 || !hardwareBuffer) {
             AHardwareBuffer_Desc fallbackDesc = outDesc;
-            fallbackDesc.usage = srcDesc.usage | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
+            fallbackDesc.usage = (srcDesc.usage & ~(AHARDWAREBUFFER_USAGE_CPU_READ_MASK | AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK))
+                | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
+            fallbackDesc.stride = 0;
             res = AHardwareBuffer_allocate(&fallbackDesc, &hardwareBuffer);
             if (res != 0 || !hardwareBuffer) {
                 printf("Failed to allocate destination AHardwareBuffer, result %d", res);
@@ -411,7 +459,7 @@ std::unique_ptr<ComposerTexture> EffectComposer::createComposerTexture(AHardware
             }
         }
 
-        texture->output[i] = createVulkanTexture(hardwareBuffer, width, height, storageFormat, outUsage);
+        texture->output[i] = createVulkanTexture(hardwareBuffer, outWidth, outHeight, storageFormat, outUsage);
         if (!texture->output[i]) {
             AHardwareBuffer_release(hardwareBuffer);
             destroyComposerTexture(std::move(texture));
@@ -541,6 +589,52 @@ std::unique_ptr<ComposerTexture> EffectComposer::createComposerTexture(AHardware
             pool->addImageBind(descriptorSet, src->image);
             pool->addImageBind(descriptorSet, dst->image);
         }
+
+        if (texture->isUpscale && upscaleDescriptorSetLayout != VK_NULL_HANDLE) {
+            VkDescriptorPoolSize poolSizes[2]{
+                {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6},
+                {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 6}
+            };
+            VkDescriptorPoolCreateInfo poolInfo{};
+            poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+            poolInfo.maxSets = 6;
+            poolInfo.poolSizeCount = 2;
+            poolInfo.pPoolSizes = poolSizes;
+            if (vkCreateDescriptorPool(device, &poolInfo, nullptr, &texture->upscalePool) != VK_SUCCESS) {
+                destroyComposerTexture(std::move(texture));
+                return nullptr;
+            }
+            for (size_t index = 0; index < outputPairs.size(); index++) {
+                VkDescriptorSetAllocateInfo allocInfo{};
+                allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+                allocInfo.descriptorPool = texture->upscalePool;
+                allocInfo.descriptorSetCount = 1;
+                allocInfo.pSetLayouts = &upscaleDescriptorSetLayout;
+                if (vkAllocateDescriptorSets(device, &allocInfo, &texture->upscaleOutputSets[index]) != VK_SUCCESS) {
+                    destroyComposerTexture(std::move(texture));
+                    return nullptr;
+                }
+                auto *src = outputPairs[index].first;
+                auto *dst = outputPairs[index].second;
+                VkDescriptorImageInfo srcInfo{upscaleSampler, src->imageView,
+                    src == texture->base.get() ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
+                VkDescriptorImageInfo dstInfo{VK_NULL_HANDLE, dst->imageView, VK_IMAGE_LAYOUT_GENERAL};
+                VkWriteDescriptorSet writes[2]{};
+                writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                writes[0].dstSet = texture->upscaleOutputSets[index];
+                writes[0].dstBinding = 0;
+                writes[0].descriptorCount = 1;
+                writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                writes[0].pImageInfo = &srcInfo;
+                writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                writes[1].dstSet = texture->upscaleOutputSets[index];
+                writes[1].dstBinding = 1;
+                writes[1].descriptorCount = 1;
+                writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                writes[1].pImageInfo = &dstInfo;
+                vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+            }
+        }
     }
 
     if (texture->ring.init(device, commandPool) != VK_SUCCESS) {
@@ -574,6 +668,12 @@ void EffectComposer::destroyComposerTexture(std::unique_ptr<ComposerTexture> com
         return;
 
     composerTexture->ring.waitPending(device);
+
+    if (composerTexture->upscalePool != VK_NULL_HANDLE) {
+        vkDestroyDescriptorPool(device, composerTexture->upscalePool, nullptr);
+        composerTexture->upscalePool = VK_NULL_HANDLE;
+        composerTexture->upscaleOutputSets.fill(VK_NULL_HANDLE);
+    }
 
     for (size_t i = 0; i < composerTexture->outputSets.size(); i++) {
         VkDescriptorSet descriptorSet = composerTexture->outputSets[i];
@@ -629,7 +729,7 @@ bool EffectComposer::isSuitableForColorSwapLocked(Drawable *drawable) const {
 
 bool EffectComposer::isAnyEffectEnabledLocked() const {
     if (!initialized) return false;
-    return effects.size() > 1 || (tonemapEffect && tonemapParams.isActive());
+    return effects.size() > 1 || (tonemapEffect && tonemapParams.isActive()) || isUpscalerMode(upscalerMode);
 }
 
 bool EffectComposer::isSuitableForColorSwap(Drawable *drawable) {
@@ -643,14 +743,32 @@ bool EffectComposer::isAnyEffectEnabled() {
 }
 
 void EffectComposer::updateFastBypassLocked() {
-    const bool active = initialized && (colorSwapEnabled || effects.size() > 1 || (tonemapEffect && tonemapParams.isActive()));
+    const bool active = initialized && (colorSwapEnabled || effects.size() > 1 ||
+                        (tonemapEffect && tonemapParams.isActive()) || isUpscalerMode(upscalerMode));
     fastBypass.store(!active, std::memory_order_release);
 }
 
-std::pair<VulkanTexture *, int> EffectComposer::apply(Drawable *drawable, int syncFd) {
+Effect *EffectComposer::getUpscaleEffectLocked(int mode) {
+    if (!initialized || upscaleDescriptorSetLayout == VK_NULL_HANDLE) return nullptr;
+    std::unique_ptr<Effect> *slot = nullptr;
+    if (mode == 2) slot = &upscaleSgsrEffect;
+    else if (mode == 3) slot = &upscaleFsrEffect;
+    else if (mode == 4) slot = &upscaleLanczosEffect;
+    else if (mode == 6) slot = &upscaleLsrEffect;
+    else return nullptr;
+    if (!*slot) {
+        auto fx = std::make_unique<UpscaleEffect>(this, mode);
+        if (fx->create() != VK_SUCCESS) return nullptr;
+        *slot = std::move(fx);
+    }
+    static_cast<UpscaleEffect *>(slot->get())->setSharpness(upscalerSharpness);
+    return slot->get();
+}
+
+std::pair<VulkanTexture *, int> EffectComposer::apply(Drawable *drawable, int syncFd, int dstWidth, int dstHeight) {
     if (!drawable || !drawable->ahb)
         return {nullptr, -1};
-    // Lock-free fast bypass for normal RGBA frames when no effects/tonemap/colorSwap are active.
+    // Lock-free fast bypass for normal RGBA frames when no effects/tonemap/colorSwap/upscaler are active.
     if (fastBypass.load(std::memory_order_acquire) && drawable->format != HAL_PIXEL_FORMAT_BGRA_8888 &&
         (drawable->format == 0 || drawable->format == AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM ||
          drawable->format == AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM)) {
@@ -664,6 +782,13 @@ std::pair<VulkanTexture *, int> EffectComposer::apply(Drawable *drawable, int sy
     const bool isColorSwap = isSuitableForColorSwapLocked(drawable);
     const bool hasTonemap = tonemapEffect && tonemapParams.isActive();
     const bool isDisplayXBgra = drawable->isDisplayX && drawable->format == HAL_PIXEL_FORMAT_BGRA_8888;
+    const bool wantUpscale = isUpscalerMode(upscalerMode) &&
+                             dstWidth > 0 && dstHeight > 0 &&
+                             (dstWidth > drawable->width || dstHeight > drawable->height);
+    Effect *upscaler = wantUpscale ? getUpscaleEffectLocked(upscalerMode) : nullptr;
+    const bool doUpscale = (upscaler != nullptr);
+    const int targetOutW = doUpscale ? dstWidth : drawable->width;
+    const int targetOutH = doUpscale ? dstHeight : drawable->height;
 
     std::array<Effect *, 32> chain{};
     size_t chainCount = 0;
@@ -676,6 +801,8 @@ std::pair<VulkanTexture *, int> EffectComposer::apply(Drawable *drawable, int sy
         push(effects[i].get());
     if (hasTonemap)
         push(tonemapEffect.get());
+    if (doUpscale)
+        push(upscaler);
 
     // Never hand a raw HAL_PIXEL_FORMAT_BGRA_8888 AHardwareBuffer to SurfaceFlinger
     // on DisplayX (avoids Android 16 / GL Sky crashes). When an effect or tonemap is
@@ -690,15 +817,17 @@ std::pair<VulkanTexture *, int> EffectComposer::apply(Drawable *drawable, int sy
     const bool wantBlitOnly = (chainCount == 1 && chain[0] == copyRgbaEffect.get());
 
     if (!drawable->composerTexture) {
-        drawable->composerTexture = createComposerTexture(drawable->ahb, drawable->width, drawable->height, isDisplayXBgra, wantBlitOnly);
+        drawable->composerTexture = createComposerTexture(drawable->ahb, drawable->width, drawable->height, isDisplayXBgra, wantBlitOnly, targetOutW, targetOutH);
         if (!drawable->composerTexture) return {nullptr, -1};
         drawable->composerTexture->sizeChanged = false;
     } else {
         const bool modeMismatch = (drawable->composerTexture->blitOnly && !wantBlitOnly) ||
                                   (!drawable->composerTexture->blitOnly && wantBlitOnly && drawable->composerTexture->canBlit);
-        if (drawable->composerTexture->sizeChanged || modeMismatch) {
+        const bool outSizeMismatch = drawable->composerTexture->outWidth != targetOutW ||
+                                     drawable->composerTexture->outHeight != targetOutH;
+        if (drawable->composerTexture->sizeChanged || modeMismatch || outSizeMismatch) {
             destroyComposerTexture(std::move(drawable->composerTexture));
-            drawable->composerTexture = createComposerTexture(drawable->ahb, drawable->width, drawable->height, isDisplayXBgra, wantBlitOnly);
+            drawable->composerTexture = createComposerTexture(drawable->ahb, drawable->width, drawable->height, isDisplayXBgra, wantBlitOnly, targetOutW, targetOutH);
             if (!drawable->composerTexture) return {nullptr, -1};
             drawable->composerTexture->sizeChanged = false;
         }
@@ -748,7 +877,8 @@ std::pair<VulkanTexture *, int> EffectComposer::apply(Drawable *drawable, int sy
         for (size_t i = 0; i < chainCount; i++) {
             const bool isLast = (i == chainCount - 1);
             VkDescriptorSet descriptorSet = isLast
-                ? composerTexture->getOutputSet(srcTexture)
+                ? (chain[i] == upscaler ? composerTexture->getUpscaleOutputSet(srcTexture)
+                                        : composerTexture->getOutputSet(srcTexture))
                 : composerTexture->getStagingSet(srcTexture);
             dstTexture = isLast
                 ? composerTexture->getOutput()
@@ -988,6 +1118,13 @@ void EffectComposer::setSoftStretch(bool enabled) {
     updateFastBypassLocked();
 }
 
+void EffectComposer::setUpscaler(int mode, float sharpness) {
+    std::lock_guard<std::mutex> lock(effectMutex);
+    upscalerMode = isUpscalerMode(mode) ? mode : 0;
+    upscalerSharpness = std::clamp(sharpness, 0.0f, 1.0f);
+    updateFastBypassLocked();
+}
+
 void EffectComposer::init(JNIXServer *xServer, WindowManager *wm) {
     std::lock_guard<std::mutex> lock(effectMutex);
     if (initialized) return;
@@ -1023,10 +1160,22 @@ void EffectComposer::shutdown() {
     std::lock_guard<std::mutex> lock(effectMutex);
     if (!initialized) return;
     vkDeviceWaitIdle(device);
+    upscaleLsrEffect.reset();
+    upscaleLanczosEffect.reset();
+    upscaleFsrEffect.reset();
+    upscaleSgsrEffect.reset();
     tonemapEffect.reset();
     copyRgbaEffect.reset();
     effects.clear();
     poolsBuffer.clear(device);
+    if (upscaleDescriptorSetLayout != VK_NULL_HANDLE) {
+        vkDestroyDescriptorSetLayout(device, upscaleDescriptorSetLayout, nullptr);
+        upscaleDescriptorSetLayout = VK_NULL_HANDLE;
+    }
+    if (upscaleSampler != VK_NULL_HANDLE) {
+        vkDestroySampler(device, upscaleSampler, nullptr);
+        upscaleSampler = VK_NULL_HANDLE;
+    }
     if (descriptorSetLayout != VK_NULL_HANDLE) {
         vkDestroyDescriptorSetLayout(device, descriptorSetLayout, nullptr);
         descriptorSetLayout = VK_NULL_HANDLE;

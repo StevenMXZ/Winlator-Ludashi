@@ -1,0 +1,104 @@
+#version 450
+
+precision mediump float;
+precision highp int;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform mediump sampler2D uTexture;
+layout(set = 0, binding = 1) uniform writeonly image2D dstImage;
+
+layout(push_constant) uniform Registers {
+    int srcWidth;
+    int srcHeight;
+    int dstWidth;
+    int dstHeight;
+    float sharpness;
+    int _pad;
+} pc;
+
+float fastLanczos2(float x) {
+    float wA = x - 4.0;
+    float wB = x * wA - wA;
+    wA *= wA;
+    return wB * wA;
+}
+
+vec2 weightY(float dx, float dy, float c, float std, float spatialFactor) {
+    float x = (dx * dx + dy * dy) * spatialFactor + clamp(abs(c) * std, 0.0, 1.0);
+    float w = fastLanczos2(x);
+    return vec2(w, w * c);
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    if (coord.x >= pc.dstWidth || coord.y >= pc.dstHeight) return;
+
+    highp vec2 srcSize = max(vec2(pc.srcWidth, pc.srcHeight), vec2(1.0));
+    highp vec2 step = 1.0 / srcSize;
+    highp vec2 uv = (vec2(coord) + 0.5) / max(vec2(pc.dstWidth, pc.dstHeight), vec2(1.0));
+
+    vec4 center = textureLod(uTexture, uv, 0.0);
+
+    highp vec2 imgCoord = uv * srcSize + vec2(-0.5, 0.5);
+    highp vec2 imgCoordFloor = floor(imgCoord);
+    highp vec2 baseUV = imgCoordFloor * step;
+    vec2 pl = imgCoord - imgCoordFloor;
+
+    vec4 left = textureGather(uTexture, baseUV, 1);
+    float centerG = center.g;
+    float edgeVote = abs(left.z - left.y) + abs(centerG - left.y) + abs(centerG - left.z);
+
+    const float EDGE_THRESHOLD = 12.0 / 255.0;
+    if (edgeVote <= EDGE_THRESHOLD) {
+        imageStore(dstImage, coord, vec4(center.rgb, 1.0));
+        return;
+    }
+
+    highp vec2 baseUV2 = baseUV + vec2(step.x, 0.0);
+    vec4 right = textureGather(uTexture, baseUV2 + vec2(step.x, 0.0), 1);
+
+    vec4 upDown;
+    upDown.xy = textureGather(uTexture, baseUV + vec2(0.0, -step.y), 1).wz;
+    upDown.zw = textureGather(uTexture, baseUV + vec2(0.0,  step.y), 1).yx;
+
+    float mean = (left.y + left.z + right.x + right.w) * 0.25;
+    left   -= vec4(mean);
+    right  -= vec4(mean);
+    upDown -= vec4(mean);
+
+    float sum =
+        abs(left.x)   + abs(left.y)   + abs(left.z)   + abs(left.w)   +
+        abs(right.x)  + abs(right.y)  + abs(right.z)  + abs(right.w)  +
+        abs(upDown.x) + abs(upDown.y) + abs(upDown.z) + abs(upDown.w);
+    float std = 2.181818 / max(sum, 1.0e-6);
+
+    float userSharp = clamp(pc.sharpness, 0.0, 1.0);
+    float spatialFactor = mix(0.40, 0.65, userSharp);
+
+    vec2 aWY = weightY(pl.x,       pl.y + 1.0, upDown.x, std, spatialFactor);
+    aWY += weightY(pl.x - 1.0, pl.y + 1.0, upDown.y, std, spatialFactor);
+    aWY += weightY(pl.x - 1.0, pl.y - 2.0, upDown.z, std, spatialFactor);
+    aWY += weightY(pl.x,       pl.y - 2.0, upDown.w, std, spatialFactor);
+    aWY += weightY(pl.x + 1.0, pl.y - 1.0, left.x,   std, spatialFactor);
+    aWY += weightY(pl.x,       pl.y - 1.0, left.y,   std, spatialFactor);
+    aWY += weightY(pl.x,       pl.y,       left.z,   std, spatialFactor);
+    aWY += weightY(pl.x + 1.0, pl.y,       left.w,   std, spatialFactor);
+    aWY += weightY(pl.x - 1.0, pl.y - 1.0, right.x,  std, spatialFactor);
+    aWY += weightY(pl.x - 2.0, pl.y - 1.0, right.y,  std, spatialFactor);
+    aWY += weightY(pl.x - 2.0, pl.y,       right.z,  std, spatialFactor);
+    aWY += weightY(pl.x - 1.0, pl.y,       right.w,  std, spatialFactor);
+
+    float finalY = aWY.y / max(aWY.x, 1.0e-6);
+    float maxY = max(max(left.y, left.z), max(right.x, right.w)) + mean;
+    float minY = min(min(left.y, left.z), min(right.x, right.w)) + mean;
+
+    float edgeSharpness = mix(1.0, 2.0, userSharp);
+    finalY = clamp(edgeSharpness * finalY + mean, minY, maxY);
+
+    float maxDelta = mix(16.0, 40.0, userSharp) / 255.0;
+    float deltaY = clamp(finalY - centerG, -maxDelta, maxDelta);
+
+    vec3 rgb = clamp(center.rgb + vec3(deltaY), 0.0, 1.0);
+    imageStore(dstImage, coord, vec4(rgb, 1.0));
+}

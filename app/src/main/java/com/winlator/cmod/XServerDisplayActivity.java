@@ -2114,6 +2114,51 @@ public class XServerDisplayActivity extends AppCompatActivity {
         }
     }
 
+    public int getDisplayXUpscalerMode() {
+        int fallback = shortcut != null ? shortcut.getRendererFilterMode()
+                : (container != null ? container.getRendererFilterMode() : 0);
+        if (fallback != 2 && fallback != 3 && fallback != 4 && fallback != 6) fallback = 0;
+        int mode = preferences.getInt("displayx_upscaler_mode", fallback);
+        return (mode == 2 || mode == 3 || mode == 4 || mode == 6) ? mode : 0;
+    }
+
+    public float getDisplayXUpscalerSharpness() {
+        float fallback = 0.5f;
+        try {
+            String saved = getGraphicsPreference("graphicsSharpness");
+            if (!saved.isEmpty()) {
+                float v = Float.parseFloat(saved);
+                if (Float.isFinite(v)) fallback = Math.max(0f, Math.min(1f, v / 100f));
+            }
+        } catch (NumberFormatException ignored) {}
+        float value = preferences.getFloat("displayx_upscaler_sharpness", fallback);
+        return Float.isFinite(value) ? Math.max(0f, Math.min(1f, value)) : 0.5f;
+    }
+
+    public void setDisplayXUpscalerMode(int mode) {
+        int safe = (mode == 2 || mode == 3 || mode == 4 || mode == 6) ? mode : 0;
+        preferences.edit().putInt("displayx_upscaler_mode", safe).apply();
+        float sharp = getDisplayXUpscalerSharpness();
+        if (xServerView instanceof XServerView) {
+            ((XServerView) xServerView).nativeSetUpscaler(safe, sharp);
+        } else if (xServerView instanceof com.winlator.cmod.widget.NativeX11View) {
+            com.winlator.cmod.widget.NativeX11View n = (com.winlator.cmod.widget.NativeX11View) xServerView;
+            n.setSharpness(sharp);
+            n.setFilterMode(safe);
+        }
+    }
+
+    public void setDisplayXUpscalerSharpness(float sharpness) {
+        float safe = Float.isFinite(sharpness) ? Math.max(0f, Math.min(1f, sharpness)) : 0.5f;
+        preferences.edit().putFloat("displayx_upscaler_sharpness", safe).apply();
+        int mode = getDisplayXUpscalerMode();
+        if (xServerView instanceof XServerView) {
+            ((XServerView) xServerView).nativeSetUpscaler(mode, safe);
+        } else if (xServerView instanceof com.winlator.cmod.widget.NativeX11View) {
+            ((com.winlator.cmod.widget.NativeX11View) xServerView).setSharpness(safe);
+        }
+    }
+
     public int getVulkanPostFXMode() {
         int fallback = safeParseInt(getGraphicsPreference("graphicsPostFXMode"));
         return Math.max(0, Math.min(21, preferences.getInt("vulkan_postfx_mode", fallback)));
@@ -2719,6 +2764,8 @@ public class XServerDisplayActivity extends AppCompatActivity {
         // push persisted values to the native EffectComposer on session start.
         final String savedCsv = getSidebarScreenEffectsCsv();
         if (!savedCsv.isEmpty()) setSidebarScreenEffectsCsv(savedCsv);
+        final int savedUpscaler = getDisplayXUpscalerMode();
+        if (savedUpscaler != 0) setDisplayXUpscalerMode(savedUpscaler);
         applyTonemapValues(
                 getTonemapCurve(),
                 getTonemapBrightness(),

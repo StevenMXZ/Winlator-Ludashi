@@ -376,6 +376,8 @@ public class XServerView extends XServerRendererView implements SurfaceHolder.Ca
     public native void nativeSetTonemap(int curve, float brightness, float exposure, float contrast, float saturation, float gamma);
 
     public native void nativeSetStretchMode(int mode);
+
+    public native void nativeSetUpscaler(int mode, float sharpness);
     @Override
     public void nativeCompositeRedirect(int srcDrawableId, int dstDrawableId, short dstX, short dstY) {
         criticalCompositeRedirect(srcDrawableId, dstDrawableId, dstX, dstY);

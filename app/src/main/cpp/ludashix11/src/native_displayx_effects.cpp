@@ -21,6 +21,10 @@
 #include "hdr_spv.h"
 #include "postfx_spv.h"
 #include "tonemap_spv.h"
+#include "upscale_fsr_spv.h"
+#include "upscale_lanczos_spv.h"
+#include "upscale_lsr_spv.h"
+#include "upscale_sgsr_spv.h"
 #include "vivid_spv.h"
 
 #define XPP_FX_LOG(...) __android_log_print(ANDROID_LOG_DEBUG, "XppEffectComposer", __VA_ARGS__)
@@ -89,11 +93,21 @@ struct TonemapPushConstants {
     float softStretch;
 };
 
+struct UpscalePushConstants {
+    int srcWidth;
+    int srcHeight;
+    int dstWidth;
+    int dstHeight;
+    float sharpness;
+    int _pad;
+};
+
 struct PipelineObj {
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
     bool isTonemap = false;
     bool isPostFX = false;
+    bool isUpscaler = false;
     bool ownsHandles = true;
     int effectId = 0;
     float strength = 0.55f;
@@ -181,15 +195,19 @@ struct Entry {
     AHardwareBuffer *srcAhb = nullptr;
     int width = 0;
     int height = 0;
+    int outWidth = 0;
+    int outHeight = 0;
     uint32_t format = 0;
     bool canBlit = false;
     bool blitOnly = false;
+    bool isUpscale = false;
     VkDescriptorPool pool = VK_NULL_HANDLE;
     std::unique_ptr<VkTex> base;
     std::array<std::unique_ptr<VkTex>, 2> staging;
     std::array<std::unique_ptr<VkTex>, 2> output;
     std::array<VkDescriptorSet, 4> stagingSets{};
     std::array<VkDescriptorSet, 6> outputSets{};
+    std::array<VkDescriptorSet, 6> upscaleOutputSets{};
     uint32_t curStaging = 0;
     uint32_t curOutput = 0;
     Ring ring;
@@ -206,7 +224,16 @@ struct Entry {
         if (src == staging[0].get()) return outputSets[curOutput + 2];
         return outputSets[curOutput + 4];
     }
+    VkDescriptorSet UpscaleOutputSet(VkTex *src) {
+        if (src == base.get()) return upscaleOutputSets[curOutput];
+        if (src == staging[0].get()) return upscaleOutputSets[curOutput + 2];
+        return upscaleOutputSets[curOutput + 4];
+    }
 };
+
+static bool IsUpscalerMode(int mode) {
+    return mode == 2 || mode == 3 || mode == 4 || mode == 6;
+}
 
 } // namespace
 
@@ -222,6 +249,8 @@ struct DisplayXEffectProcessor::Impl {
     VkQueue queue = VK_NULL_HANDLE;
     VkCommandPool commandPool = VK_NULL_HANDLE;
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+    VkSampler upscaleSampler = VK_NULL_HANDLE;
+    VkDescriptorSetLayout upscaleSetLayout = VK_NULL_HANDLE;
     PFN_vkGetSemaphoreFdKHR pfnGetSemaphoreFdKHR = nullptr;
     PFN_vkImportSemaphoreFdKHR pfnImportSemaphoreFdKHR = nullptr;
 
@@ -229,13 +258,20 @@ struct DisplayXEffectProcessor::Impl {
     std::vector<PipelineObj> effectPipelines;
     PipelineObj copyRgbaPipeline;
     PipelineObj tonemapPipeline;
+    PipelineObj upscaleSgsrPipeline;
+    PipelineObj upscaleFsrPipeline;
+    PipelineObj upscaleLanczosPipeline;
+    PipelineObj upscaleLsrPipeline;
     DisplayXTonemapParams tonemapParams{};
+    int upscalerMode = 0;
+    float upscalerSharpness = 0.5f;
     bool effectsDirty = false;
 
     std::unordered_map<uint64_t, std::unique_ptr<Entry>> cache;
 
     void UpdateFastBypassLocked() {
-        fastBypass.store(requestedEffects.empty() && !tonemapParams.IsActive(), std::memory_order_release);
+        fastBypass.store(requestedEffects.empty() && !tonemapParams.IsActive() && !IsUpscalerMode(upscalerMode),
+                         std::memory_order_release);
     }
 
     void DestroyPipelineObj(PipelineObj &p) {
@@ -247,17 +283,18 @@ struct DisplayXEffectProcessor::Impl {
     }
 
     bool CreatePipeline(const uint32_t *code, size_t codeBytes, size_t pushSize, bool isTonemap, PipelineObj &out,
-                        const VkSpecializationInfo *specInfo = nullptr) {
+                        const VkSpecializationInfo *specInfo = nullptr, VkDescriptorSetLayout customLayout = VK_NULL_HANDLE) {
         VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         smci.codeSize = codeBytes;
         smci.pCode = code;
         VkShaderModule mod = VK_NULL_HANDLE;
         if (vkCreateShaderModule(device, &smci, nullptr, &mod) != VK_SUCCESS) return false;
 
+        VkDescriptorSetLayout activeLayout = customLayout ? customLayout : setLayout;
         VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, static_cast<uint32_t>(pushSize)};
         VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         plci.setLayoutCount = 1;
-        plci.pSetLayouts = &setLayout;
+        plci.pSetLayouts = &activeLayout;
         plci.pushConstantRangeCount = 1;
         plci.pPushConstantRanges = &pcr;
         if (vkCreatePipelineLayout(device, &plci, nullptr, &out.layout) != VK_SUCCESS) {
@@ -377,12 +414,56 @@ struct DisplayXEffectProcessor::Impl {
             return false;
         }
 
+        VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        sci.magFilter = VK_FILTER_LINEAR;
+        sci.minFilter = VK_FILTER_LINEAR;
+        sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sci.maxLod = 0.0f;
+        if (vkCreateSampler(device, &sci, nullptr, &upscaleSampler) != VK_SUCCESS) {
+            initFailed = true;
+            ShutdownLocked();
+            return false;
+        }
+        VkDescriptorSetLayoutBinding upscaleBindings[2]{
+            {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, &upscaleSampler},
+            {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}
+        };
+        VkDescriptorSetLayoutCreateInfo udslci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        udslci.bindingCount = 2;
+        udslci.pBindings = upscaleBindings;
+        if (vkCreateDescriptorSetLayout(device, &udslci, nullptr, &upscaleSetLayout) != VK_SUCCESS) {
+            initFailed = true;
+            ShutdownLocked();
+            return false;
+        }
+
         CreatePipeline(copy_rgba_spv, sizeof(copy_rgba_spv), sizeof(BasicPushConstants), false, copyRgbaPipeline);
         CreatePipeline(tonemap_spv, sizeof(tonemap_spv), sizeof(TonemapPushConstants), true, tonemapPipeline);
         initialized = true;
         effectsDirty = true;
         XPP_FX_LOG("Initialized lazy X++ DisplayX EffectComposer");
         return true;
+    }
+
+    const PipelineObj *GetUpscalerPipelineLocked(int mode) {
+        if (!initialized || !upscaleSetLayout) return nullptr;
+        PipelineObj *target = nullptr;
+        const uint32_t *code = nullptr;
+        size_t codeSize = 0;
+        if (mode == 2) { target = &upscaleSgsrPipeline; code = upscale_sgsr_spv; codeSize = sizeof(upscale_sgsr_spv); }
+        else if (mode == 3) { target = &upscaleFsrPipeline; code = upscale_fsr_spv; codeSize = sizeof(upscale_fsr_spv); }
+        else if (mode == 4) { target = &upscaleLanczosPipeline; code = upscale_lanczos_spv; codeSize = sizeof(upscale_lanczos_spv); }
+        else if (mode == 6) { target = &upscaleLsrPipeline; code = upscale_lsr_spv; codeSize = sizeof(upscale_lsr_spv); }
+        else return nullptr;
+        if (!target->pipeline) {
+            if (!CreatePipeline(code, codeSize, sizeof(UpscalePushConstants), false, *target, nullptr, upscaleSetLayout))
+                return nullptr;
+            target->isUpscaler = true;
+        }
+        return target;
     }
 
     static int PostFXIdForName(const std::string &name) {
@@ -534,13 +615,17 @@ struct DisplayXEffectProcessor::Impl {
     }
 
     std::unique_ptr<Entry> CreateEntryLocked(AHardwareBuffer *srcAhb, int width, int height,
+                                             int outWidth, int outHeight,
                                              const AHardwareBuffer_Desc &srcDesc, bool forceRgba,
                                              bool wantBlitOnly) {
         auto e = std::make_unique<Entry>();
         e->srcAhb = srcAhb;
         e->width = width;
         e->height = height;
+        e->outWidth = outWidth;
+        e->outHeight = outHeight;
         e->format = srcDesc.format;
+        e->isUpscale = (outWidth != width || outHeight != height);
 
         const uint32_t storageFmt = PickStorageFormatLocked(srcDesc.format, forceRgba);
         VkFormatProperties srcProps{}, dstProps{};
@@ -548,7 +633,7 @@ struct DisplayXEffectProcessor::Impl {
         vkGetPhysicalDeviceFormatProperties(physicalDevice, FromAhbFormat(storageFmt), &dstProps);
         e->canBlit = (srcProps.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) &&
                      (dstProps.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT);
-        e->blitOnly = wantBlitOnly && e->canBlit;
+        e->blitOnly = wantBlitOnly && e->canBlit && !e->isUpscale;
 
         const VkImageUsageFlags baseUsage = e->blitOnly
             ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT
@@ -557,6 +642,9 @@ struct DisplayXEffectProcessor::Impl {
         if (!e->base) return nullptr;
 
         AHardwareBuffer_Desc outDesc = srcDesc;
+        outDesc.width = static_cast<uint32_t>(outWidth);
+        outDesc.height = static_cast<uint32_t>(outHeight);
+        outDesc.stride = 0;
         outDesc.format = storageFmt;
         outDesc.usage &= ~(AHARDWAREBUFFER_USAGE_CPU_READ_MASK | AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK);
         outDesc.usage |= AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
@@ -568,13 +656,15 @@ struct DisplayXEffectProcessor::Impl {
             AHardwareBuffer *hw = nullptr;
             if (AHardwareBuffer_allocate(&outDesc, &hw) != 0 || !hw) {
                 AHardwareBuffer_Desc fallbackDesc = outDesc;
-                fallbackDesc.usage = srcDesc.usage | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
+                fallbackDesc.usage = (srcDesc.usage & ~(AHARDWAREBUFFER_USAGE_CPU_READ_MASK | AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK))
+                    | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
+                fallbackDesc.stride = 0;
                 if (AHardwareBuffer_allocate(&fallbackDesc, &hw) != 0 || !hw) {
                     DestroyEntryLocked(e);
                     return nullptr;
                 }
             }
-            out = CreateTexLocked(hw, true, width, height, storageFmt, outUsage);
+            out = CreateTexLocked(hw, true, outWidth, outHeight, storageFmt, outUsage);
             if (!out) {
                 AHardwareBuffer_release(hw);
                 DestroyEntryLocked(e);
@@ -588,31 +678,35 @@ struct DisplayXEffectProcessor::Impl {
                 if (!st) { DestroyEntryLocked(e); return nullptr; }
             }
 
-            VkDescriptorPoolSize poolSizes[2]{
+            VkDescriptorPoolSize poolSizes[3]{
                 {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 10},
-                {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 10}
+                {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, e->isUpscale ? 16u : 10u},
+                {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6}
             };
             VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-            dpci.maxSets = 10;
-            dpci.poolSizeCount = 2;
+            dpci.maxSets = e->isUpscale ? 16u : 10u;
+            dpci.poolSizeCount = e->isUpscale ? 3u : 2u;
             dpci.pPoolSizes = poolSizes;
             if (vkCreateDescriptorPool(device, &dpci, nullptr, &e->pool) != VK_SUCCESS) {
                 DestroyEntryLocked(e);
                 return nullptr;
             }
 
-            auto allocSet = [&](VkDescriptorSet &set) {
+            auto allocSet = [&](VkDescriptorSet &set, VkDescriptorSetLayout layout) {
                 VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
                 ai.descriptorPool = e->pool;
                 ai.descriptorSetCount = 1;
-                ai.pSetLayouts = &setLayout;
+                ai.pSetLayouts = &layout;
                 return vkAllocateDescriptorSets(device, &ai, &set) == VK_SUCCESS;
             };
-            auto writeSet = [&](VkDescriptorSet set, VkTex *src, VkTex *dst) {
-                VkDescriptorImageInfo si{VK_NULL_HANDLE, src->view, src == e->base.get() ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
+            auto writeSet = [&](VkDescriptorSet set, VkTex *src, VkTex *dst, bool combinedSampler) {
+                VkDescriptorImageInfo si{combinedSampler ? upscaleSampler : VK_NULL_HANDLE, src->view,
+                                         src == e->base.get() ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
                 VkDescriptorImageInfo di{VK_NULL_HANDLE, dst->view, VK_IMAGE_LAYOUT_GENERAL};
                 VkWriteDescriptorSet ws[2]{};
-                ws[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &si, nullptr, nullptr};
+                ws[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1,
+                         combinedSampler ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                         &si, nullptr, nullptr};
                 ws[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &di, nullptr, nullptr};
                 vkUpdateDescriptorSets(device, 2, ws, 0, nullptr);
             };
@@ -624,8 +718,8 @@ struct DisplayXEffectProcessor::Impl {
                 {e->staging[1].get(), e->staging[0].get()}
             }};
             for (size_t i = 0; i < stagingPairs.size(); ++i) {
-                if (!allocSet(e->stagingSets[i])) { DestroyEntryLocked(e); return nullptr; }
-                writeSet(e->stagingSets[i], stagingPairs[i].first, stagingPairs[i].second);
+                if (!allocSet(e->stagingSets[i], setLayout)) { DestroyEntryLocked(e); return nullptr; }
+                writeSet(e->stagingSets[i], stagingPairs[i].first, stagingPairs[i].second, false);
             }
             std::array<std::pair<VkTex*, VkTex*>, 6> outputPairs{{
                 {e->base.get(), e->output[0].get()},
@@ -636,8 +730,14 @@ struct DisplayXEffectProcessor::Impl {
                 {e->staging[1].get(), e->output[1].get()}
             }};
             for (size_t i = 0; i < outputPairs.size(); ++i) {
-                if (!allocSet(e->outputSets[i])) { DestroyEntryLocked(e); return nullptr; }
-                writeSet(e->outputSets[i], outputPairs[i].first, outputPairs[i].second);
+                if (!allocSet(e->outputSets[i], setLayout)) { DestroyEntryLocked(e); return nullptr; }
+                writeSet(e->outputSets[i], outputPairs[i].first, outputPairs[i].second, false);
+            }
+            if (e->isUpscale) {
+                for (size_t i = 0; i < outputPairs.size(); ++i) {
+                    if (!allocSet(e->upscaleOutputSets[i], upscaleSetLayout)) { DestroyEntryLocked(e); return nullptr; }
+                    writeSet(e->upscaleOutputSets[i], outputPairs[i].first, outputPairs[i].second, true);
+                }
             }
         }
 
@@ -713,6 +813,12 @@ struct DisplayXEffectProcessor::Impl {
         effectPipelines.clear();
         DestroyPipelineObj(copyRgbaPipeline);
         DestroyPipelineObj(tonemapPipeline);
+        DestroyPipelineObj(upscaleSgsrPipeline);
+        DestroyPipelineObj(upscaleFsrPipeline);
+        DestroyPipelineObj(upscaleLanczosPipeline);
+        DestroyPipelineObj(upscaleLsrPipeline);
+        if (upscaleSetLayout) { vkDestroyDescriptorSetLayout(device, upscaleSetLayout, nullptr); upscaleSetLayout = VK_NULL_HANDLE; }
+        if (upscaleSampler) { vkDestroySampler(device, upscaleSampler, nullptr); upscaleSampler = VK_NULL_HANDLE; }
         if (setLayout) { vkDestroyDescriptorSetLayout(device, setLayout, nullptr); setLayout = VK_NULL_HANDLE; }
         if (commandPool) { vkDestroyCommandPool(device, commandPool, nullptr); commandPool = VK_NULL_HANDLE; }
         if (device) { vkDestroyDevice(device, nullptr); device = VK_NULL_HANDLE; }
@@ -752,6 +858,13 @@ void DisplayXEffectProcessor::SetSoftStretch(bool enabled) {
     impl->UpdateFastBypassLocked();
 }
 
+void DisplayXEffectProcessor::SetUpscaler(int mode, float sharpness) {
+    std::lock_guard lock(impl->mutex);
+    impl->upscalerMode = IsUpscalerMode(mode) ? mode : 0;
+    impl->upscalerSharpness = std::clamp(sharpness, 0.0f, 1.0f);
+    impl->UpdateFastBypassLocked();
+}
+
 DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
                                                       AHardwareBuffer *srcBuffer,
                                                       int srcWidth,
@@ -759,13 +872,14 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
                                                       uint32_t cachedFormat,
                                                       int syncFd,
                                                       bool *consumedInputFence,
-                                                      bool forceRgbaForBgra) {
+                                                      bool forceRgbaForBgra,
+                                                      int dstWidth,
+                                                      int dstHeight) {
     if (consumedInputFence) *consumedInputFence = false;
     if (!srcBuffer || srcWidth <= 0 || srcHeight <= 0) return {};
 
     // Lock-free zero-overhead bypass: skip mutex and AHardwareBuffer_describe entirely
-    // when no effects, tonemap, invert, or soft stretch are active (and either the
-    // caller samples BGRA natively like EGL, or the buffer is already RGBA).
+    // when no effects, tonemap, invert, soft stretch, or upscaler are active.
     const bool bypassActive = impl->fastBypass.load(std::memory_order_acquire);
     if (!forceRgbaForBgra && bypassActive) return {};
 
@@ -784,11 +898,19 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
     std::lock_guard lock(impl->mutex);
     const bool hasEffects = !impl->requestedEffects.empty();
     const bool hasTonemap = impl->tonemapParams.IsActive();
+    const bool wantUpscale = IsUpscalerMode(impl->upscalerMode) &&
+                             dstWidth > 0 && dstHeight > 0 &&
+                             (dstWidth > srcWidth || dstHeight > srcHeight);
     const bool effectiveBgra = forceRgbaForBgra && (isBgra || (cachedFormat == HAL_PIXEL_FORMAT_BGRA_8888));
-    if (!hasEffects && !hasTonemap && !effectiveBgra) return {};
+    if (!hasEffects && !hasTonemap && !wantUpscale && !effectiveBgra) return {};
 
     if (!impl->EnsureInitializedLocked()) return {};
     impl->RebuildEffectsLocked();
+
+    const PipelineObj *upscalerPipe = wantUpscale ? impl->GetUpscalerPipelineLocked(impl->upscalerMode) : nullptr;
+    const bool doUpscale = (upscalerPipe != nullptr);
+    const int targetOutW = doUpscale ? dstWidth : srcWidth;
+    const int targetOutH = doUpscale ? dstHeight : srcHeight;
 
     std::array<const PipelineObj *, 32> chain{};
     size_t chainCount = 0;
@@ -797,6 +919,7 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
     };
     for (const auto &p : impl->effectPipelines) push(&p);
     if (hasTonemap && impl->tonemapPipeline.pipeline) push(&impl->tonemapPipeline);
+    if (doUpscale) push(upscalerPipe);
     if (effectiveBgra && chainCount == 0 && impl->copyRgbaPipeline.pipeline) push(&impl->copyRgbaPipeline);
     if (chainCount == 0) return {};
 
@@ -806,7 +929,9 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
     if (it != impl->cache.end()) {
         auto &e = it->second;
         const bool modeMismatch = (e->blitOnly && !wantBlitOnly) || (!e->blitOnly && wantBlitOnly && e->canBlit);
-        if (e->srcAhb != srcBuffer || e->width != srcWidth || e->height != srcHeight || e->format != cachedFormat || modeMismatch) {
+        const bool sizeMismatch = (e->width != srcWidth || e->height != srcHeight ||
+                                   e->outWidth != targetOutW || e->outHeight != targetOutH);
+        if (e->srcAhb != srcBuffer || sizeMismatch || e->format != cachedFormat || modeMismatch) {
             impl->DestroyEntryLocked(e);
             impl->cache.erase(it);
             it = impl->cache.end();
@@ -815,7 +940,8 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
     if (it == impl->cache.end()) {
         AHardwareBuffer_Desc srcDesc{};
         AHardwareBuffer_describe(srcBuffer, &srcDesc);
-        auto created = impl->CreateEntryLocked(srcBuffer, srcWidth, srcHeight, srcDesc, effectiveBgra, wantBlitOnly);
+        auto created = impl->CreateEntryLocked(srcBuffer, srcWidth, srcHeight, targetOutW, targetOutH,
+                                               srcDesc, effectiveBgra, wantBlitOnly);
         if (!created) return {};
         it = impl->cache.emplace(drawableId, std::move(created)).first;
     }
@@ -843,8 +969,11 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
         vkBeginCommandBuffer(cb, &bi);
 
         for (size_t i = 0; i < chainCount; ++i) {
+            const auto *p = chain[i];
             const bool isLast = (i == chainCount - 1);
-            VkDescriptorSet set = isLast ? entry.OutputSet(src) : entry.StagingSet(src);
+            VkDescriptorSet set = isLast
+                ? (p->isUpscaler ? entry.UpscaleOutputSet(src) : entry.OutputSet(src))
+                : entry.StagingSet(src);
             dst = isLast ? entry.NextOutput() : entry.NextStaging();
 
             src->Transition(cb,
@@ -853,9 +982,12 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
             dst->Transition(cb, VK_IMAGE_LAYOUT_GENERAL,
                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
 
-            const auto *p = chain[i];
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pipeline);
-            if (p->isTonemap) {
+            if (p->isUpscaler) {
+                UpscalePushConstants pc{src->width, src->height, dst->width, dst->height,
+                                        impl->upscalerSharpness, 0};
+                vkCmdPushConstants(cb, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+            } else if (p->isTonemap) {
                 TonemapPushConstants pc{src->width, src->height, dst->width, dst->height,
                                         impl->tonemapParams.curve, impl->tonemapParams.brightness,
                                         impl->tonemapParams.exposure, impl->tonemapParams.contrast,
@@ -873,6 +1005,8 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->layout, 0, 1, &set, 0, nullptr);
             if (p == &impl->copyRgbaPipeline)
                 vkCmdDispatch(cb, (src->width + 31) / 32, (src->height + 7) / 8, 1);
+            else if (p->isUpscaler)
+                vkCmdDispatch(cb, (dst->width + 15) / 16, (dst->height + 15) / 16, 1);
             else
                 vkCmdDispatch(cb, (src->width + 15) / 16, (src->height + 15) / 16, 1);
             src = dst;
@@ -914,7 +1048,7 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
     }
 
     entry.ring.pos = (slot + 1) % 4;
-    return {dst->buffer, outFd};
+    return {dst->buffer, outFd, dst->width, dst->height};
 }
 
 void DisplayXEffectProcessor::EvictUnused(const std::unordered_set<uint64_t> &liveDrawableIds) {

@@ -4,6 +4,7 @@
 #include <android/hardware_buffer.h>
 #include <android/log.h>
 
+#include <array>
 #include <string>
 #include <algorithm>
 #include <thread>
@@ -83,6 +84,19 @@ class EGLRenderer {
         std::atomic_bool stopped{false};
         std::atomic_bool requestUpdate{false};
         
+        struct UpscaleProgram {
+            GLuint program = 0;
+            GLuint vbo = 0;
+            GLint viewSize = -1, xform = -1, tex = -1;
+            GLint srcSize = -1, outSize = -1, uvMax = -1, sharpness = -1, swapColors = -1;
+            bool failed = false;
+        };
+        std::array<UpscaleProgram, 4> upscalePrograms{};
+        bool gles31 = false;
+        std::atomic<int> upscalerMode{0};
+        std::atomic<float> upscalerSharpness{0.5f};
+        UpscaleProgram *getUpscaleProgram(int mode);
+
         void renderingThreadLoop();
         void renderDrawable(Drawable *drawable, int x, int y, bool isWindow);
         EGLBoolean drawFrame();
@@ -90,7 +104,7 @@ class EGLRenderer {
         void destroyEGLSurface();
         void destroyEGLContext();
         void renderCursor();
-        void renderDrawable(GLTexture *texture, int length, float xform[], bool isFromWindow, bool swapColors);
+        void renderDrawable(GLTexture *texture, int length, float xform[], bool isFromWindow, bool swapColors, int srcW = 0, int srcH = 0);
         void init();
         void createEGLSurface(ANativeWindow *window);
         void collectRenderableWindows(Window *window, int x, int y);
@@ -126,4 +140,5 @@ class EGLRenderer {
         void createSurface(ANativeWindow *window);
         void changeSurface(int width, int height);
         void setTextureFilter(int textureFilter);
+        void setUpscaler(int mode, float sharpness);
 };

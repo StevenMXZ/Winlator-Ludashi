@@ -62,11 +62,19 @@ class EffectComposer {
         std::vector<std::unique_ptr<Effect>> effects;
         std::unique_ptr<Effect> copyRgbaEffect;
         std::unique_ptr<Effect> tonemapEffect;
+        std::unique_ptr<Effect> upscaleSgsrEffect;
+        std::unique_ptr<Effect> upscaleFsrEffect;
+        std::unique_ptr<Effect> upscaleLanczosEffect;
+        std::unique_ptr<Effect> upscaleLsrEffect;
         TonemapParams tonemapParams{};
+        int upscalerMode = 0;
+        float upscalerSharpness = 0.5f;
+        VkSampler upscaleSampler = VK_NULL_HANDLE;
 
         bool isAnyEffectEnabledLocked() const;
         bool isSuitableForColorSwapLocked(Drawable *drawable) const;
         void updateFastBypassLocked();
+        Effect *getUpscaleEffectLocked(int mode);
 
         void initializeEffectsLocked(const std::vector<std::string>& names);
         static std::vector<std::string> parseScreenEffects(const std::string& effectsList);
@@ -82,14 +90,15 @@ class EffectComposer {
     public:
         VkDevice device = VK_NULL_HANDLE;
         VkDescriptorSetLayout descriptorSetLayout = VK_NULL_HANDLE;
+        VkDescriptorSetLayout upscaleDescriptorSetLayout = VK_NULL_HANDLE;
 
-        std::unique_ptr<ComposerTexture> createComposerTexture(AHardwareBuffer *buffer, int width, int height, bool forceRgbaOutput = false, bool wantBlitOnly = false);
+        std::unique_ptr<ComposerTexture> createComposerTexture(AHardwareBuffer *buffer, int width, int height, bool forceRgbaOutput = false, bool wantBlitOnly = false, int outWidth = 0, int outHeight = 0);
         std::unique_ptr<ComposerTexture> createComposerTexture(AHardwareBuffer *buffer, int width, int height, EGLRenderer *renderer);
 
         void destroyComposerTexture(std::unique_ptr<ComposerTexture> composerTexture);
         void destroyComposerTexture(std::unique_ptr<ComposerTexture> composerTexture, EGLRenderer *renderer);
 
-        std::pair<VulkanTexture *, int> apply(Drawable *drawable, int syncFd);
+        std::pair<VulkanTexture *, int> apply(Drawable *drawable, int syncFd, int dstWidth = 0, int dstHeight = 0);
         std::pair<GLTexture *, int> apply(Drawable *drawable, EGLRenderer *renderer);
 
         void init(JNIXServer *xServer, WindowManager *wm);
@@ -98,6 +107,7 @@ class EffectComposer {
         void setEffects(const std::string& effectsList);
         void setTonemap(int curve, float brightness, float exposure, float contrast, float saturation, float gamma);
         void setSoftStretch(bool enabled);
+        void setUpscaler(int mode, float sharpness);
         const TonemapParams& getTonemapParams() const { return tonemapParams; }
 
         bool isSuitableForColorSwap(Drawable *drawable);

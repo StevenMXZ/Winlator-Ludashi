@@ -286,7 +286,7 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             layer.revision = revision;
         }
 #ifdef __ANDROID__
-        const bool fxChanged = !cursor && layer.effectRevision != effectRevision;
+        const bool fxChanged = !cursor && (layer.effectRevision != effectRevision || layoutChanged);
         if (changed || fxChanged || !layer.attached || (external && layer.presentation.lock() != external) || ticketChanged) {
             int fence = external && external->fence >= 0 ? dup(external->fence) : -1;
             AHardwareBuffer *targetBuffer = drawable->HardwareBuffer()
@@ -296,13 +296,24 @@ class DisplayXNativeRenderer final : public NativeRenderer {
                                                 ? drawable->HardwareBufferFormat()
                                                 : AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
             if (!cursor && targetBuffer) {
+                const int dstW = std::max(0, destination.right - destination.left);
+                const int dstH = std::max(0, destination.bottom - destination.top);
                 bool consumed = false;
                 auto fx = effectProcessor.Process(drawable->ID(), targetBuffer, imageWidth, imageHeight,
-                                                  cachedFormat, fence, &consumed);
+                                                  cachedFormat, fence, &consumed, true, dstW, dstH);
                 if (fx.buffer) {
                     if (fence >= 0 && !consumed) close(fence);
                     targetBuffer = fx.buffer;
                     fence = fx.fence;
+                    if (fx.width > 0 && fx.height > 0 && (fx.width != imageWidth || fx.height != imageHeight)) {
+                        const float sx = float(fx.width) / float(std::max(1, imageWidth));
+                        const float sy = float(fx.height) / float(std::max(1, imageHeight));
+                        source = {
+                            std::clamp(int(std::floor(source.left * sx)), 0, fx.width),
+                            std::clamp(int(std::floor(source.top * sy)), 0, fx.height),
+                            std::clamp(int(std::ceil(source.right * sx)), 0, fx.width),
+                            std::clamp(int(std::ceil(source.bottom * sy)), 0, fx.height)};
+                    }
                 }
             }
             api->buffer(transaction, layer.control, targetBuffer, fence);
@@ -324,7 +335,12 @@ class DisplayXNativeRenderer final : public NativeRenderer {
         auto sameRect = [](const ARect &a, const ARect &b) {
             return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
         };
-        if (layoutChanged && (!layer.stateValid || !sameRect(layer.source, source) ||
+        const bool needGeom = layoutChanged
+#ifdef __ANDROID__
+            || fxChanged
+#endif
+            ;
+        if (needGeom && (!layer.stateValid || !sameRect(layer.source, source) ||
             !sameRect(layer.destination, destination)))
             api->geometry(transaction, layer.control, source, destination, 0);
         if (!layer.stateValid || layer.order != order)
@@ -640,6 +656,10 @@ class DisplayXNativeRenderer final : public NativeRenderer {
 #endif
             ++layoutRevision;
         }
+#ifdef __ANDROID__
+        effectProcessor.SetUpscaler(options.filter, options.sharpness);
+        ++effectRevision;
+#endif
     }
 #ifdef __ANDROID__
     void SetScreenEffects(const std::string &csv) override {

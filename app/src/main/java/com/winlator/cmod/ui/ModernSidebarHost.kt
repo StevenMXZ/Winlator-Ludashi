@@ -860,10 +860,13 @@ private fun ScreenSidebarPanel(state: ModernSidebarController) {
     SidebarGap()
 
     if (isDisplayX) {
-        // 3a. DisplayX / EGL EffectComposer shaders (non-duplicated chips).
+        // 3a. Upscaler (SGSR / FSR / Lanczos 2 / LSR) for DisplayX and EGL.
+        DisplayXUpscalerCard(activity)
+        SidebarGap()
+        // 3b. DisplayX / EGL EffectComposer shaders (non-duplicated chips).
         ScreenEffectsChipCard(activity)
         SidebarGap()
-        // 3b. Manual Color & Tonemap (direct native calls — no SeekBar fromUser bug).
+        // 3c. Manual Color & Tonemap (direct native calls — no SeekBar fromUser bug).
         ManualTonemapCard(activity)
         SidebarGap()
         // 4. Invert Colors toggle at the bottom.
@@ -979,6 +982,69 @@ private fun ScreenToolButton(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+@Composable
+private fun DisplayXUpscalerCard(activity: XServerDisplayActivity) {
+    val modes = remember {
+        listOf(
+            2 to "SGSR",
+            3 to "FSR",
+            4 to "Lanczos 2",
+            6 to "LSR"
+        )
+    }
+    var selectedMode by remember(activity) { mutableIntStateOf(activity.displayXUpscalerMode) }
+    var sharpness by remember(activity) { mutableFloatStateOf(activity.displayXUpscalerSharpness) }
+
+    fun selectMode(mode: Int) {
+        val next = if (selectedMode == mode) 0 else mode
+        selectedMode = next
+        activity.setDisplayXUpscalerMode(next)
+    }
+
+    SidebarPanelCard {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            SidebarSectionTitle("Upscaler")
+            Spacer(Modifier.weight(1f))
+            if (selectedMode != 0) {
+                Text(
+                    text = "Off",
+                    style = SidebarText.caption().copy(fontWeight = FontWeight.SemiBold),
+                    color = controlAccentColor(),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            selectedMode = 0
+                            activity.setDisplayXUpscalerMode(0)
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        modes.chunked(2).forEachIndexed { rowIdx, pair ->
+            if (rowIdx > 0) Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                pair.forEach { (id, label) ->
+                    ModePill(label, selectedMode == id, true, Modifier.weight(1f)) { selectMode(id) }
+                }
+            }
+        }
+        if (selectedMode != 0 && selectedMode != 4) {
+            Spacer(Modifier.height(10.dp))
+            SidebarSlider(
+                label = uiStr(R.string.sidebar_strength),
+                valueText = "${(sharpness * 100f).roundToInt()}%",
+                value = sharpness,
+                onValueChange = {
+                    sharpness = it
+                    activity.setDisplayXUpscalerSharpness(it)
+                },
+                valueRange = 0f..1f
+            )
+        }
     }
 }
 

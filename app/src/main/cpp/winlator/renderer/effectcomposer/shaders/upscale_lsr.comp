@@ -1,0 +1,140 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+precision mediump float;
+precision highp int;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uTexture;
+layout(set = 0, binding = 1) uniform writeonly image2D dstImage;
+
+layout(push_constant) uniform Registers {
+    int srcWidth;
+    int srcHeight;
+    int dstWidth;
+    int dstHeight;
+    float sharpness;
+    int _pad;
+} pc;
+
+highp float coverage(highp float d, highp vec2 extent) {
+    highp float a = max(extent.x, extent.y), b = min(extent.x, extent.y);
+    if (b < 1e-4) return clamp(0.5 + d / max(a, 1e-4), 0.0, 1.0);
+    highp float x = abs(d), shoulder = 0.5 * (a - b);
+    highp float tail = max(0.5 * (a + b) - x, 0.0);
+    highp float low = x <= shoulder ? 0.5 - x / a : tail * tail / (2.0 * a * b);
+    return d < 0.0 ? low : 1.0 - low;
+}
+
+highp float inverseCoverage(highp float y, highp vec2 extent) {
+    highp float a = max(extent.x, extent.y), b = min(extent.x, extent.y);
+    highp float q = min(y, 1.0 - y);
+    highp float distance = q < b / (2.0 * a) ? 0.5 * (a + b) - sqrt(max(2.0 * a * b * q, 0.0)) : a * (0.5 - q);
+    return y < 0.5 ? -distance : distance;
+}
+
+struct EdgeFit {
+    highp float quality, offset, darkBound, lightBound;
+    highp vec2 darkPixel, lightPixel;
+};
+
+void fitSample(inout EdgeFit fit, float y, highp vec2 p, highp vec2 n) {
+    highp float projected = dot(p, n);
+    if (y <= 0.01 && projected > fit.darkBound) { fit.darkBound = projected; fit.darkPixel = p; }
+    if (y >= 0.99 && projected < fit.lightBound) { fit.lightBound = projected; fit.lightPixel = p; }
+    float quality = y * (1.0 - y);
+    if (quality > fit.quality) {
+        fit.quality = quality;
+        fit.offset = inverseCoverage(y, abs(n)) - projected;
+    }
+}
+
+highp vec2 detailUV(highp vec2 pixel, highp vec2 inv, float amount) {
+    highp vec2 phase = fract(pixel);
+    highp vec2 eased = phase * phase * (3.0 - 2.0 * phase);
+    return (floor(pixel) + mix(phase, eased, 0.5 * amount) + 0.5) * inv;
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    if (coord.x >= pc.dstWidth || coord.y >= pc.dstHeight) return;
+
+    highp vec2 size = max(vec2(pc.srcWidth, pc.srcHeight), vec2(1.0));
+    highp vec2 dstSize = max(vec2(pc.dstWidth, pc.dstHeight), vec2(1.0));
+    highp vec2 uv = (vec2(coord) + 0.5) / dstSize;
+    float strength = clamp(pc.sharpness, 0.0, 1.0);
+    if (strength == 0.0 || (pc.dstWidth <= pc.srcWidth && pc.dstHeight <= pc.srcHeight)) {
+        imageStore(dstImage, coord, vec4(textureLod(uTexture, uv, 0.0).rgb, 1.0));
+        return;
+    }
+
+    highp vec2 pixel = uv * size - 0.5;
+    highp vec2 center = floor(pixel + 0.5), f = pixel - center, inv = 1.0 / size;
+    vec4 nw = textureGather(uTexture, center * inv, 1);
+    vec4 se = textureGather(uTexture, (center + 1.0) * inv, 1);
+    float lo = min(min(min(nw.x, nw.y), min(nw.z, nw.w)), min(min(se.x, se.y), min(se.z, se.w)));
+    float hi = max(max(max(nw.x, nw.y), max(nw.z, nw.w)), max(max(se.x, se.y), max(se.z, se.w)));
+    float contrast = hi - lo;
+    if (contrast < 8.0 / 255.0) {
+        imageStore(dstImage, coord, vec4(textureLod(uTexture, uv, 0.0).rgb, 1.0));
+        return;
+    }
+
+    vec4 ne = textureGather(uTexture, (center + vec2(1.0, 0.0)) * inv, 1);
+    vec4 sw = textureGather(uTexture, (center + vec2(0.0, 1.0)) * inv, 1);
+    lo = min(lo, min(ne.z, sw.x));
+    hi = max(hi, max(ne.z, sw.x));
+    contrast = hi - lo;
+
+    highp vec2 g = vec2(2.0 * (se.z - nw.x) + ne.z + se.y - nw.w - sw.x,
+                        2.0 * (se.x - nw.z) + sw.x + se.y - nw.w - ne.z);
+    highp float magnitude = abs(g.x) + abs(g.y);
+    if (magnitude < contrast) {
+        imageStore(dstImage, coord, vec4(textureLod(uTexture, detailUV(pixel, inv, strength), 0.0).rgb, 1.0));
+        return;
+    }
+
+    highp vec2 n = g / magnitude;
+    vec4 a = clamp((nw - lo) / contrast, 0.0, 1.0);
+    vec4 b = clamp((se - lo) / contrast, 0.0, 1.0);
+    float ur = clamp((ne.z - lo) / contrast, 0.0, 1.0);
+    float dl = clamp((sw.x - lo) / contrast, 0.0, 1.0);
+    EdgeFit fit = EdgeFit(0.0, 0.0, -4.0, 4.0, vec2(0.0), vec2(0.0));
+    fitSample(fit, a.w, vec2(-1, -1), n); fitSample(fit, a.z, vec2(0, -1), n);
+    fitSample(fit, a.x, vec2(-1,  0), n); fitSample(fit, a.y, vec2(0,  0), n);
+    fitSample(fit, b.z, vec2( 1,  0), n); fitSample(fit, b.x, vec2(0,  1), n);
+    fitSample(fit, b.y, vec2( 1,  1), n); fitSample(fit, ur,  vec2(1, -1), n);
+    fitSample(fit, dl,  vec2(-1,  1), n);
+    if (fit.quality == 0.0) fit.offset = -0.5 * (fit.darkBound + fit.lightBound);
+    if (fit.darkBound > fit.lightBound || fit.darkBound <= -4.0 || fit.lightBound >= 4.0) {
+        imageStore(dstImage, coord, vec4(textureLod(uTexture, detailUV(pixel, inv, strength), 0.0).rgb, 1.0));
+        return;
+    }
+
+    highp float error = abs(coverage(fit.offset, abs(n)) - a.y);
+    error += abs(coverage(fit.offset - n.x, abs(n)) - a.x);
+    error += abs(coverage(fit.offset + n.x, abs(n)) - b.z);
+    error += abs(coverage(fit.offset - n.y, abs(n)) - a.z);
+    error += abs(coverage(fit.offset + n.y, abs(n)) - b.x);
+    float trust = (1.0 - smoothstep(0.15, 0.60, error)) * smoothstep(8.0 / 255.0, 32.0 / 255.0, contrast);
+    if (trust == 0.0) {
+        imageStore(dstImage, coord, vec4(textureLod(uTexture, detailUV(pixel, inv, strength), 0.0).rgb, 1.0));
+        return;
+    }
+
+    highp vec2 outputFootprint = size / max(dstSize, size);
+    float alpha = coverage(fit.offset + dot(n, f), abs(n) * outputFootprint);
+    vec4 dark = textureLod(uTexture, (center + fit.darkPixel + 0.5) * inv, 0.0);
+    vec4 light = textureLod(uTexture, (center + fit.lightPixel + 0.5) * inv, 0.0);
+    vec4 reference = textureLod(uTexture, uv, 0.0);
+    float inputAlpha = clamp((reference.g - dark.g) / max(light.g - dark.g, 1.0 / 255.0), 0.0, 1.0);
+    vec3 residual = abs(reference.rgb - mix(dark.rgb, light.rgb, inputAlpha));
+    float detail = max(residual.r, max(residual.g, residual.b));
+    float colourTrust = 1.0 - smoothstep(2.0 / 255.0, 16.0 / 255.0, detail);
+    float amount = trust * colourTrust;
+    if (amount < 0.95) reference = textureLod(uTexture, detailUV(pixel, inv, strength * (1.0 - amount)), 0.0);
+    float contourStrength = 1.0 - (1.0 - strength) * (1.0 - strength);
+    vec3 rgb = mix(reference.rgb, mix(dark.rgb, light.rgb, alpha), contourStrength * amount);
+    imageStore(dstImage, coord, vec4(rgb, 1.0));
+}

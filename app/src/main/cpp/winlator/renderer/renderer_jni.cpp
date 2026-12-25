@@ -787,6 +787,20 @@ Java_com_winlator_cmod_widget_XServerView_nativeSetStretchMode(JNIEnv *env, jobj
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_winlator_cmod_widget_XServerView_nativeSetUpscaler(JNIEnv *env, jobject thiz, jint mode, jfloat sharpness) {
+    (void)env;
+    (void)thiz;
+    if (xserver.isDisplayX()) {
+        effectComposer.setUpscaler(mode, sharpness);
+        displayX.queueWindowEvent([] { displayX.redrawActiveWindows(); });
+    } else {
+        renderer.setUpscaler(mode, sharpness);
+        effectComposer.setUpscaler(0, sharpness);
+        renderer.requestRenderer();
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_winlator_cmod_widget_XServerView_registerNatives(JNIEnv* env, jclass type) {
     const JNINativeMethod methods[] = {
         {"nativePointerMove", "(II)V", reinterpret_cast<void*>(Java_com_winlator_cmod_widget_XServerView_nativePointerMove)},

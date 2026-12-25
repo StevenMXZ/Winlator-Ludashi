@@ -148,6 +148,9 @@ struct ComposerTexture {
     bool sizeChanged = false;
     bool canBlit = false;
     bool blitOnly = false;
+    bool isUpscale = false;
+    int outWidth = 0;
+    int outHeight = 0;
     std::unique_ptr<VulkanTexture> base;
 
     uint32_t currentStaging = 0;
@@ -157,6 +160,8 @@ struct ComposerTexture {
     uint32_t currentOutput = 0;
     std::array<std::unique_ptr<VulkanTexture>, 2> output;
     std::array<VkDescriptorSet, 6> outputSets{};
+    VkDescriptorPool upscalePool = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, 6> upscaleOutputSets{};
 
     std::unordered_map<VulkanTexture *, std::unique_ptr<GLTexture>> glTextureMap;
 
@@ -188,6 +193,15 @@ struct ComposerTexture {
             return outputSets[currentOutput + 2];
         else
             return outputSets[currentOutput + 4];
+    }
+
+    VkDescriptorSet getUpscaleOutputSet(VulkanTexture *src) {
+        if (src == base.get())
+            return upscaleOutputSets[currentOutput];
+        else if (src == staging[0].get())
+            return upscaleOutputSets[currentOutput + 2];
+        else
+            return upscaleOutputSets[currentOutput + 4];
     }
 
     SyncRing ring;

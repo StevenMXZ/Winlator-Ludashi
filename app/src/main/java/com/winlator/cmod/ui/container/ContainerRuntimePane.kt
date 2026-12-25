@@ -186,7 +186,7 @@ internal fun ContainerRuntimePane(
                     renderer = it
                     container.setRendererNative(it == "EGL")
                     container.setUseDisplayX(it == "DisplayX")
-                    if (it == "EGL" && filterMode > 1) { filterMode = 0; container.setRendererFilterMode(0) }
+                    if (it == "EGL" && filterMode == 5) { filterMode = 0; container.setRendererFilterMode(0) }
                     container.saveData()
                 }
                 SettingsDivider()
@@ -229,7 +229,7 @@ internal fun ContainerRuntimePane(
                         }
                     }
                     SettingsDivider()
-                    val filters = if (renderer == "EGL") listOf("Bilinear", "Nearest neighbor") else listOf("Bilinear", "Nearest neighbor", "Snapdragon Super Resolution", "AMD FidelityFX Super Resolution", "Lanczos 2 (16-tap)", "Color Boost", "LSR")
+                    val filters = listOf("Bilinear", "Nearest neighbor", "Snapdragon Super Resolution", "AMD FidelityFX Super Resolution", "Lanczos 2 (16-tap)", "Color Boost", "LSR")
                     SettingChoice(uiStr(R.string.ui_texture_filter), filters.getOrElse(filterMode) { filters.first() }, filters) {
                         filterMode = filters.indexOf(it).coerceAtLeast(0); container.setRendererFilterMode(filterMode); container.saveData()
                     }

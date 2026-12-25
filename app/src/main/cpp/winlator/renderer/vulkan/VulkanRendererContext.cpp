@@ -148,6 +148,7 @@ VulkanRendererContext::~VulkanRendererContext() {
     if (fsr1Pipeline != VK_NULL_HANDLE) vk_.DestroyPipeline(device, fsr1Pipeline, nullptr);
     if (stretchPipeline != VK_NULL_HANDLE) vk_.DestroyPipeline(device, stretchPipeline, nullptr);
     if (postfxPipeline != VK_NULL_HANDLE) vk_.DestroyPipeline(device, postfxPipeline, nullptr);
+    postfxPipelineEffectId = -1;
     vk_.DestroyPipeline(device, pipeline, nullptr);
 #ifdef LUDASHI_NATIVE_X11
     if (opaquePipeline != VK_NULL_HANDLE) vk_.DestroyPipeline(device, opaquePipeline, nullptr);
@@ -906,12 +907,31 @@ void VulkanRendererContext::createStretchPipeline() {
 }
 
 void VulkanRendererContext::createPostFXPipeline() {
-    if (postfxPipeline != VK_NULL_HANDLE) return;
+    const int targetEffectId = (filterMode == 5) ? 21 : postFXMode;
+    if (postfxPipeline != VK_NULL_HANDLE && postfxPipelineEffectId == targetEffectId) return;
+    if (postfxPipeline != VK_NULL_HANDLE) {
+        vk_.DeviceWaitIdle(device);
+#ifdef LUDASHI_NATIVE_X11
+        ++nativeTextureEpoch;
+#endif
+        vk_.DestroyPipeline(device, postfxPipeline, nullptr);
+        postfxPipeline = VK_NULL_HANDLE;
+        postfxPipelineEffectId = -1;
+    }
     auto vert = makeShader(window_vert_code,        sizeof(window_vert_code));
     auto frag = makeShader(window_postfx_frag_code, sizeof(window_postfx_frag_code));
+    VkSpecializationMapEntry specEntry{};
+    specEntry.constantID = 0;
+    specEntry.offset = 0;
+    specEntry.size = sizeof(int);
+    VkSpecializationInfo specInfo{};
+    specInfo.mapEntryCount = 1;
+    specInfo.pMapEntries = &specEntry;
+    specInfo.dataSize = sizeof(int);
+    specInfo.pData = &targetEffectId;
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0].sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; stages[0].stage=VK_SHADER_STAGE_VERTEX_BIT;   stages[0].module=vert; stages[0].pName="main";
-    stages[1].sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; stages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT; stages[1].module=frag; stages[1].pName="main";
+    stages[1].sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; stages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT; stages[1].module=frag; stages[1].pName="main"; stages[1].pSpecializationInfo=&specInfo;
     VkPipelineVertexInputStateCreateInfo   vi{}; vi.sType=VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     VkPipelineInputAssemblyStateCreateInfo ia{}; ia.sType=VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO; ia.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
     VkDynamicState dyn[]={VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR};
@@ -927,8 +947,9 @@ void VulkanRendererContext::createPostFXPipeline() {
     pi.pViewportState=&vp; pi.pRasterizationState=&rast; pi.pMultisampleState=&ms;
     pi.pColorBlendState=&cb; pi.pDynamicState=&ds; pi.layout=pipeLayout; pi.renderPass=renderPass; pi.subpass=0;
     if (createGraphicsPipeline(pi, &postfxPipeline)!=VK_SUCCESS) throw std::runtime_error("postfx_pipeline");
+    postfxPipelineEffectId = targetEffectId;
     vk_.DestroyShaderModule(device,frag,nullptr); vk_.DestroyShaderModule(device,vert,nullptr);
-    RLOG("createPostFXPipeline: done");
+    RLOG("createPostFXPipeline: done (effectId=%d)", targetEffectId);
 }
 
 void VulkanRendererContext::setPostFXMode(int mode) {
@@ -937,8 +958,10 @@ void VulkanRendererContext::setPostFXMode(int mode) {
         RLOG("setPostFXMode: %d -> %d", postFXMode, mode);
         if (postFXMode == mode) return;
         postFXMode = mode;
-        if (mode > 0) {
-            if (filterMode != 2 && filterMode != 3 && postfxPipeline == VK_NULL_HANDLE)
+        const int targetEffectId = (filterMode == 5) ? 21 : postFXMode;
+        if (targetEffectId > 0) {
+            if (filterMode != 2 && filterMode != 3 &&
+                (postfxPipeline == VK_NULL_HANDLE || postfxPipelineEffectId != targetEffectId))
                 createPostFXPipeline();
         } else {
             if (filterMode != 5 && postfxPipeline != VK_NULL_HANDLE) {
@@ -948,6 +971,7 @@ void VulkanRendererContext::setPostFXMode(int mode) {
 #endif
                 vk_.DestroyPipeline(device, postfxPipeline, nullptr);
                 postfxPipeline = VK_NULL_HANDLE;
+                postfxPipelineEffectId = -1;
                 RLOG("setPostFXMode: postfxPipeline destruído");
             }
         }
@@ -2820,7 +2844,9 @@ void VulkanRendererContext::setFilterMode(int mode) {
         if (mode == 2 && sgsrPipeline == VK_NULL_HANDLE) createSgsrPipeline();
         if (mode == 3 && fsr1Pipeline == VK_NULL_HANDLE) createFsr1Pipeline();
         if (mode == 6) createLsrPipelines();
-        if (mode == 5 && postfxPipeline == VK_NULL_HANDLE) createPostFXPipeline();
+        if (mode == 5 && (postfxPipeline == VK_NULL_HANDLE || postfxPipelineEffectId != 21)) createPostFXPipeline();
+        else if (mode != 5 && postFXMode > 0 && mode != 2 && mode != 3 &&
+                 (postfxPipeline == VK_NULL_HANDLE || postfxPipelineEffectId != postFXMode)) createPostFXPipeline();
 #ifdef LUDASHI_NATIVE_X11
         // All filters except nearest share the same linear sampler. The native
         // worker already selected a frame and the filter mode is in its command key.

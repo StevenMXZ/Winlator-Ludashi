@@ -415,10 +415,14 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         }
     }
     @Override public synchronized void setFilterMode(int mode) {
-        filterMode = backend == 2 ? 0 : backend == 1 ? (mode == 1 ? 1 : 0) : Math.max(0, Math.min(6, mode)); applyVisualOptions();
+        final boolean upscale = mode == 2 || mode == 3 || mode == 4 || mode == 6;
+        if (backend == 2) filterMode = upscale ? mode : 0;
+        else if (backend == 1) filterMode = (mode == 1 || upscale) ? mode : 0;
+        else filterMode = Math.max(0, Math.min(6, mode));
+        applyVisualOptions();
     }
     @Override public synchronized void setPostFXMode(int mode) {
-        postFXMode = isVulkanBackend() ? Math.max(0, Math.min(20, mode)) : 0; applyVisualOptions();
+        postFXMode = isVulkanBackend() ? Math.max(0, Math.min(21, mode)) : 0; applyVisualOptions();
     }
     @Override public boolean isIntegerScaling() { return stretchMode == 2; }
     @Override public synchronized void setStretchMode(int mode) {

@@ -1,0 +1,62 @@
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uTexture;
+layout(set = 0, binding = 1) uniform writeonly image2D dstImage;
+
+layout(push_constant) uniform Registers {
+    int srcWidth;
+    int srcHeight;
+    int dstWidth;
+    int dstHeight;
+    float sharpness;
+    int _pad;
+} pc;
+
+const float PI = 3.14159265358979323846;
+
+float sinc(float x) {
+    x = abs(x);
+    if (x < 1e-5) return 1.0;
+    float p = PI * x;
+    return sin(p) / p;
+}
+
+float lanczos2(float x) {
+    x = abs(x);
+    if (x >= 2.0) return 0.0;
+    return sinc(x) * sinc(x * 0.5);
+}
+
+vec4 loadSource(ivec2 p, ivec2 maxCoord) {
+    return texelFetch(uTexture, clamp(p, ivec2(0), maxCoord), 0);
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    if (coord.x >= pc.dstWidth || coord.y >= pc.dstHeight) return;
+
+    vec2 srcSize = max(vec2(pc.srcWidth, pc.srcHeight), vec2(1.0));
+    vec2 dstSize = max(vec2(pc.dstWidth, pc.dstHeight), vec2(1.0));
+    vec2 uv = (vec2(coord) + 0.5) / dstSize;
+    vec2 srcPos = uv * srcSize - vec2(0.5);
+    ivec2 base = ivec2(floor(srcPos));
+    vec2 fracPart = srcPos - floor(srcPos);
+    ivec2 maxCoord = ivec2(max(pc.srcWidth - 1, 0), max(pc.srcHeight - 1, 0));
+
+    vec4 accum = vec4(0.0);
+    float totalWeight = 0.0;
+    for (int y = -1; y <= 2; ++y) {
+        float wy = lanczos2(float(y) - fracPart.y);
+        for (int x = -1; x <= 2; ++x) {
+            float wx = lanczos2(float(x) - fracPart.x);
+            float w = wx * wy;
+            accum += loadSource(base + ivec2(x, y), maxCoord) * w;
+            totalWeight += w;
+        }
+    }
+
+    vec4 color = clamp(accum / max(abs(totalWeight), 1e-6), 0.0, 1.0);
+    imageStore(dstImage, coord, vec4(color.rgb, 1.0));
+}

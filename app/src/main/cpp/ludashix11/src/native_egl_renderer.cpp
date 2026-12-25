@@ -6,10 +6,16 @@
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
+#include <cstdio>
 #include <unordered_set>
 #include <unistd.h>
 #ifdef __ANDROID__
 #include "native_displayx_effects.h"
+#include "../../winlator/renderer/egl_upscale_shaders.hpp"
+#endif
+
+#ifndef EGL_OPENGL_ES3_BIT
+#define EGL_OPENGL_ES3_BIT 0x0040
 #endif
 
 namespace ludashi::x11 {
@@ -40,7 +46,24 @@ class EGLNativeRenderer final : public NativeRenderer {
         GLint sampling{};
         std::weak_ptr<NativeDrawable> owner;
     };
+    struct UpscaleProgram {
+        GLuint program{};
+        GLint rect{-1}, view{-1}, uvMax{-1}, tex{-1};
+        GLint srcSize{-1}, outSize{-1}, sharpness{-1}, swap{-1};
+        bool failed{};
+    };
+    static bool IsUpscalerMode(int m) { return m == 2 || m == 3 || m == 4 || m == 6; }
+    static int UpscalerIndex(int m) {
+        if (m == 2) return 0;
+        if (m == 3) return 1;
+        if (m == 4) return 2;
+        if (m == 6) return 3;
+        return -1;
+    }
     int width, height, outerW{}, outerH{}, filter{};
+    float upscaleSharpness{0.5f};
+    bool gles31{};
+    std::array<UpscaleProgram, 4> upscalePrograms{};
     NativeRendererConfig config;
     ANativeWindow *window{};
     EGLDisplay display{EGL_NO_DISPLAY};
@@ -77,25 +100,27 @@ class EGLNativeRenderer final : public NativeRenderer {
         try {
             Require(display != EGL_NO_DISPLAY && eglInitialize(display, nullptr, nullptr),
                     "Cannot initialize X++ EGL");
-            const EGLint attrs[] = {EGL_SURFACE_TYPE,
-                                    EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
-                                    EGL_RENDERABLE_TYPE,
-                                    EGL_OPENGL_ES2_BIT,
-                                    EGL_RED_SIZE,
-                                    8,
-                                    EGL_GREEN_SIZE,
-                                    8,
-                                    EGL_BLUE_SIZE,
-                                    8,
-                                    EGL_ALPHA_SIZE,
-                                    8,
-                                    EGL_NONE};
+            const EGLint attrs3[] = {EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
+                                     EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+                                     EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+                                     EGL_NONE};
             EGLint count{};
-            Require(eglChooseConfig(display, attrs, &eglConfig, 1, &count) && count,
-                    "No X++ EGL configuration");
-            const EGLint ctx[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
-            context = eglCreateContext(display, eglConfig, EGL_NO_CONTEXT, ctx);
-            Require(context != EGL_NO_CONTEXT, "Cannot create X++ GLES2 context");
+            bool chosen3 = eglChooseConfig(display, attrs3, &eglConfig, 1, &count) && count;
+            if (chosen3) {
+                const EGLint ctx3[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+                context = eglCreateContext(display, eglConfig, EGL_NO_CONTEXT, ctx3);
+            }
+            if (context == EGL_NO_CONTEXT) {
+                const EGLint attrs2[] = {EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
+                                         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                                         EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+                                         EGL_NONE};
+                Require(eglChooseConfig(display, attrs2, &eglConfig, 1, &count) && count,
+                        "No X++ EGL configuration");
+                const EGLint ctx2[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+                context = eglCreateContext(display, eglConfig, EGL_NO_CONTEXT, ctx2);
+                Require(context != EGL_NO_CONTEXT, "Cannot create X++ GLES2 context");
+            }
         } catch (...) {
             if (display != EGL_NO_DISPLAY)
                 eglTerminate(display);
@@ -157,7 +182,74 @@ class EGLNativeRenderer final : public NativeRenderer {
         glGenBuffers(1, &quadBuffer);
         glBindBuffer(GL_ARRAY_BUFFER, quadBuffer);
         glBufferData(GL_ARRAY_BUFFER, sizeof(corners), corners, GL_STATIC_DRAW);
+        if (const char *ver = reinterpret_cast<const char *>(glGetString(GL_VERSION))) {
+            int maj = 0, min = 0;
+            if (const char *es = strstr(ver, "OpenGL ES ")) {
+                if (sscanf(es + 10, "%d.%d", &maj, &min) == 2)
+                    gles31 = (maj > 3) || (maj == 3 && min >= 1);
+            }
+        }
     }
+#ifdef __ANDROID__
+    UpscaleProgram *GetUpscaleProgram(int mode) {
+        if (!gles31) return nullptr;
+        const int idx = UpscalerIndex(mode);
+        if (idx < 0) return nullptr;
+        auto &up = upscalePrograms[idx];
+        if (up.program) return &up;
+        if (up.failed) return nullptr;
+        constexpr const char *vertex310 = R"(#version 310 es
+            precision highp float;
+            layout(location = 0) in vec2 corner;
+            uniform vec4 rect;
+            uniform vec2 view;
+            out highp vec2 vUV;
+            void main() {
+                vec2 p = rect.xy + corner * rect.zw;
+                gl_Position = vec4(p.x / view.x * 2.0 - 1.0, 1.0 - p.y / view.y * 2.0, 0.0, 1.0);
+                vUV = corner;
+            })";
+        const char *fragSrc = nullptr;
+        if (mode == 2) fragSrc = egl_upscale::kSgsrFrag;
+        else if (mode == 3) fragSrc = egl_upscale::kFsrFrag;
+        else if (mode == 4) fragSrc = egl_upscale::kLanczosFrag;
+        else if (mode == 6) fragSrc = egl_upscale::kLsrFrag;
+        if (!fragSrc) { up.failed = true; return nullptr; }
+        GLuint vs = 0, fs = 0;
+        try {
+            vs = Shader(GL_VERTEX_SHADER, vertex310);
+            fs = Shader(GL_FRAGMENT_SHADER, fragSrc);
+        } catch (...) {
+            if (vs) glDeleteShader(vs);
+            if (fs) glDeleteShader(fs);
+            up.failed = true;
+            return nullptr;
+        }
+        GLuint p = glCreateProgram();
+        glAttachShader(p, vs);
+        glAttachShader(p, fs);
+        glLinkProgram(p);
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        GLint linked{};
+        glGetProgramiv(p, GL_LINK_STATUS, &linked);
+        if (!linked) {
+            glDeleteProgram(p);
+            up.failed = true;
+            return nullptr;
+        }
+        up.program = p;
+        up.rect = glGetUniformLocation(p, "rect");
+        up.view = glGetUniformLocation(p, "view");
+        up.uvMax = glGetUniformLocation(p, "uUvMax");
+        up.tex = glGetUniformLocation(p, "uTex");
+        up.srcSize = glGetUniformLocation(p, "uSrcSize");
+        up.outSize = glGetUniformLocation(p, "uOutSize");
+        up.sharpness = glGetUniformLocation(p, "uSharpness");
+        up.swap = glGetUniformLocation(p, "uSwapColors");
+        return &up;
+    }
+#endif
     Texture &Upload(const sp<NativeDrawable> &d, const sp<const std::vector<u8>> &pixels, u64 revision,
                     AHardwareBuffer *overrideBuffer = nullptr) {
         auto *buffer = overrideBuffer ? overrideBuffer : d->HardwareBuffer();
@@ -240,11 +332,34 @@ class EGLNativeRenderer final : public NativeRenderer {
         }
 #endif
         auto &texture = Upload(d, pixels, revision, targetBuffer);
-        glUniform4f(rect, geometry.ox + x * geometry.sx, geometry.oy + y * geometry.sy,
-                    d->GetWidth() * geometry.sx, d->GetHeight() * geometry.sy);
-        glUniform2f(uvMax, float(d->GetWidth()) / texture.width, float(d->GetHeight()) / texture.height);
+        const float dstW = d->GetWidth() * geometry.sx;
+        const float dstH = d->GetHeight() * geometry.sy;
+        const float uMax = float(d->GetWidth()) / texture.width;
+        const float vMax = float(d->GetHeight()) / texture.height;
+        const bool swapFlag = (!texture.buffer) != (config.swapRB && !cursor);
+#ifdef __ANDROID__
+        if (!cursor && IsUpscalerMode(filter) &&
+            (dstW > float(d->GetWidth()) || dstH > float(d->GetHeight()))) {
+            if (auto *up = GetUpscaleProgram(filter)) {
+                glUseProgram(up->program);
+                glUniform4f(up->rect, geometry.ox + x * geometry.sx, geometry.oy + y * geometry.sy, dstW, dstH);
+                glUniform2f(up->view, outerW, outerH);
+                glUniform2f(up->uvMax, uMax, vMax);
+                glUniform1i(up->tex, 0);
+                glUniform2f(up->srcSize, float(d->GetWidth()), float(d->GetHeight()));
+                glUniform2f(up->outSize, dstW, dstH);
+                glUniform1f(up->sharpness, upscaleSharpness);
+                glUniform1i(up->swap, swapFlag ? 1 : 0);
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+                glUseProgram(program);
+                return;
+            }
+        }
+#endif
+        glUniform4f(rect, geometry.ox + x * geometry.sx, geometry.oy + y * geometry.sy, dstW, dstH);
+        glUniform2f(uvMax, uMax, vMax);
         // CPU X11 storage is BGRA. EGLImage imports carry their own AHB format.
-        glUniform1i(swap, (!texture.buffer) != (config.swapRB && !cursor));
+        glUniform1i(swap, swapFlag);
         glUniform1i(alpha, cursor);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
@@ -282,6 +397,9 @@ class EGLNativeRenderer final : public NativeRenderer {
             if (current) {
                 if (program)
                     glDeleteProgram(program);
+                for (auto &up : upscalePrograms) {
+                    if (up.program) { glDeleteProgram(up.program); up.program = 0; }
+                }
                 if (quadBuffer)
                     glDeleteBuffers(1, &quadBuffer);
             }
@@ -430,7 +548,8 @@ class EGLNativeRenderer final : public NativeRenderer {
         zoom = value;
     }
     void VisualOptions(const NativeVisualOptions &options) override {
-        filter = options.filter == 1 ? 1 : 0;
+        filter = (options.filter == 1 || IsUpscalerMode(options.filter)) ? options.filter : 0;
+        upscaleSharpness = std::clamp(options.sharpness, 0.0f, 1.0f);
         const int nextStretch = std::clamp(options.stretch, 0, 2);
         if (stretchMode != nextStretch) {
             stretchMode = nextStretch;

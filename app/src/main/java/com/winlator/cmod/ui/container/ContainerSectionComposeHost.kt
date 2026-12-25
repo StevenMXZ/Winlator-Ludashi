@@ -435,7 +435,7 @@ private fun ContainerSectionScreen(
                             ) {
                                 renderer = it
                                 surfaceFormat = if (it == "DisplayX") "rgba8" else "bgra8"
-                                if (it == "EGL" && filterMode > 1) filterMode = 0
+                                if (it == "EGL" && filterMode == 5) filterMode = 0
                             }
                             GroupDivider()
                             ChoiceSetting(Icons.Outlined.Tune, uiStr(R.string.ui_surface_format),

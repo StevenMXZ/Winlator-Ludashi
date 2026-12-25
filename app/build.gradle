@@ -92,8 +92,8 @@ tasks.register("downloadProton") {
     File staleProtonARM64EC = new File(assetDir, "proton-9.0-arm64ec.tar.zst")
     // Keep the verified bundled Zstandard archive name aligned with wine_entries.
     String protonURL = "https://github.com/stevenmx2/winlator-imagefs-v2/releases/download/up/proton-11.0-7-arm64ec.tar.zst"
-    String protonSHA256 = "c73d8280ddcae2818e7c8a8af5799ae32ec1d694e0ba11fb4f474c0121cda44a"
-    long protonSize = 108435031L
+    String protonSHA256 = "c66a0cc66f9010576d9453c502d2e8e0d80c7d35766a9e6e46ed1baccbd59bb3"
+    long protonSize = 108427229L
 
     def fileSHA256 = { File file ->
         MessageDigest digest = MessageDigest.getInstance("SHA-256")

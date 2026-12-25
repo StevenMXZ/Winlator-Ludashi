@@ -1195,7 +1195,7 @@ private fun LazyListScope.ShortcutCategoryV2(
                     SettingChoice(uiStr(R.string.ui_renderer), s.renderer, listOf("Vulkan", "EGL", "DisplayX")) {
                         s.renderer = it
                         s.surfaceFormat = if (it == "DisplayX") "rgba8" else "bgra8"
-                        if (it == "EGL" && s.filterMode > 1) s.filterMode = 0
+                        if (it == "EGL" && s.filterMode == 5) s.filterMode = 0
                         s.saveRenderer()
                     }
                     if (s.displayServer == "X++" && s.renderer == "Vulkan") {
@@ -1291,8 +1291,7 @@ private fun LazyListScope.ShortcutCategoryV2(
                             }
                         }
                         SettingsDivider()
-                        val filters = if (s.renderer == "EGL") listOf("Bilinear", "Nearest neighbor")
-                        else listOf("Bilinear", "Nearest neighbor", "Snapdragon Super Resolution", "AMD FidelityFX Super Resolution", "Lanczos 2 (16-tap)", "Color Boost", "LSR")
+                        val filters = listOf("Bilinear", "Nearest neighbor", "Snapdragon Super Resolution", "AMD FidelityFX Super Resolution", "Lanczos 2 (16-tap)", "Color Boost", "LSR")
                         SettingChoice(uiStr(R.string.ui_texture_filter), filters.getOrElse(s.filterMode) { filters.first() }, filters) {
                             s.filterMode = filters.indexOf(it).coerceAtLeast(0)
                             s.saveRenderer()

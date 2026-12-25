@@ -62,21 +62,23 @@ vec3 applyCRT(vec3 center, vec2 uv) {
     return mix(fc, vec3(0.0), sx + sy);
 }
 
-vec3 applyHDR(vec3 center, vec2 uv) {
-    vec2 texel = vec2(pc.invSrcW, pc.invSrcH);
-    const float r1 = 0.793, r2 = 0.870;
-    vec3 b1 = vec3(0.0), b2 = vec3(0.0);
-    vec2 offs[8] = vec2[](
-        vec2( 1.5, -1.5), vec2(-1.5, -1.5), vec2( 1.5,  1.5), vec2(-1.5,  1.5),
-        vec2( 0.0, -2.5), vec2( 0.0,  2.5), vec2(-2.5,  0.0), vec2( 2.5,  0.0)
-    );
-    for (int i = 0; i < 8; i++) {
-        b1 += texture(texSampler, uv + offs[i] * r1 * texel).rgb;
-        b2 += texture(texSampler, uv + offs[i] * r2 * texel).rgb;
-    }
-    b1 *= 0.005; b2 *= 0.010;
-    vec3 hdr = (center + (b2 - b1)) * (r2 - r1);
-    return clamp(pow(abs(hdr + center), vec3(1.30)) + hdr, 0.0, 1.0);
+vec3 acesTonemap(vec3 c) {
+    c = max(c, vec3(0.0));
+    const float a = 2.51;
+    const float b = 0.03;
+    const float d = 0.59;
+    const float e = 0.14;
+    const float f = 2.43;
+    return clamp((c * (a * c + b)) / (c * (f * c + d) + e), 0.0, 1.0);
+}
+
+vec3 applyHDR(vec3 center) {
+    vec3 lin = pow(max(center, vec3(0.0)), vec3(2.2));
+    vec3 mapped = acesTonemap(lin * 0.9);
+    vec3 c = pow(max(mix(lin, mapped, 0.72), vec3(0.0)), vec3(1.0 / 2.2));
+    c = clamp((c - 0.5) * 1.05 + 0.5, 0.0, 1.0);
+    float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    return clamp(mix(vec3(y), c, 1.08), 0.0, 1.0);
 }
 
 vec3 applyNatural(vec3 c) {
@@ -94,7 +96,7 @@ vec3 applyNatural(vec3 c) {
 void applyPostFX(inout vec3 rgb, vec2 uv) {
     if      (pc.effectId == 1) rgb = applyDLS    (rgb, uv, pc.sharpness);
     else if (pc.effectId == 2) rgb = applyCRT    (rgb, uv);
-    else if (pc.effectId == 3) rgb = applyHDR    (rgb, uv);
+    else if (pc.effectId == 3) rgb = applyHDR    (rgb);
     else if (pc.effectId == 4) rgb = applyNatural(rgb);
 }
 

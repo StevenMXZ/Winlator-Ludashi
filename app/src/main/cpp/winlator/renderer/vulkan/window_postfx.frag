@@ -1,6 +1,11 @@
 #version 450
 
-layout(binding = 0) uniform sampler2D texSampler;
+precision mediump float;
+precision highp int;
+
+layout(constant_id = 0) const int EFFECT_ID = 0;
+
+layout(binding = 0) uniform mediump sampler2D texSampler;
 
 layout(push_constant) uniform PC {
     float ndcX0, ndcY0, ndcX1, ndcY1;
@@ -10,7 +15,7 @@ layout(push_constant) uniform PC {
     float resH;
 } pc;
 
-layout(location = 0) in  vec2 fragTexCoord;
+layout(location = 0) in  highp vec2 fragTexCoord;
 layout(location = 0) out vec4 outColor;
 
 float luma(vec3 c) {
@@ -120,21 +125,12 @@ vec3 applyCRT(vec2 uv) {
 }
 
 vec3 applyHDR(vec2 uv) {
-    vec2 texel = 1.0 / max(vec2(pc.resW, pc.resH), vec2(1.0));
-    vec3 c     = texture(texSampler, uv).rgb;
-    const float r1 = 0.793, r2 = 0.870;
-    vec3 b1 = vec3(0.0), b2 = vec3(0.0);
-    vec2 offs[8] = vec2[](
-        vec2( 1.5, -1.5), vec2(-1.5, -1.5), vec2( 1.5,  1.5), vec2(-1.5,  1.5),
-        vec2( 0.0, -2.5), vec2( 0.0,  2.5), vec2(-2.5,  0.0), vec2( 2.5,  0.0)
-    );
-    for (int i = 0; i < 8; i++) {
-        b1 += texture(texSampler, uv + offs[i] * r1 * texel).rgb;
-        b2 += texture(texSampler, uv + offs[i] * r2 * texel).rgb;
-    }
-    b1 *= 0.005; b2 *= 0.010;
-    vec3 hdr = (c + (b2 - b1)) * (r2 - r1);
-    return clamp(pow(abs(hdr + c), vec3(1.30)) + hdr, 0.0, 1.0);
+    vec3 texel = texture(texSampler, uv).rgb;
+    vec3 lin = pow(max(texel, vec3(0.0)), vec3(2.2));
+    vec3 mapped = acesTonemap(lin * 0.9);
+    vec3 c = pow(max(mix(lin, mapped, 0.72), vec3(0.0)), vec3(1.0 / 2.2));
+    c = adjustContrast(c, 1.05);
+    return adjustSaturation(c, 1.08);
 }
 
 vec3 applyNatural(vec2 uv) {
@@ -470,37 +466,39 @@ float softStretchCurve(float x, float prof) {
     return mix(sin_shape, quintic, prof);
 }
 
+vec3 runEffect(int fxId, vec2 uv) {
+    if      (fxId == 1)  return applyDLS                   (uv, pc.sharpness);
+    else if (fxId == 2)  return applyCRT                   (uv);
+    else if (fxId == 3)  return applyHDR                   (uv);
+    else if (fxId == 4)  return applyNatural               (uv);
+    else if (fxId == 5)  return applyVibrance              (uv, pc.sharpness);
+    else if (fxId == 6)  return applyCurves                (uv, pc.sharpness);
+    else if (fxId == 7)  return applyCASLite               (uv, pc.sharpness);
+    else if (fxId == 8)  return applyTechnicolor           (uv, pc.sharpness);
+    else if (fxId == 9)  return applyLevels                (uv, pc.sharpness);
+    else if (fxId == 10) return applyGameClarity           (uv, pc.sharpness);
+    else if (fxId == 11) return applyCinematicProfile      (uv, pc.sharpness);
+    else if (fxId == 12) return applyVividProfile          (uv, pc.sharpness);
+    else if (fxId == 13) return applyCompetitiveProfile    (uv, pc.sharpness);
+    else if (fxId == 14) return applyAdaptiveSharpenProfile(uv, pc.sharpness);
+    else if (fxId == 15) return applyFilmicProfile         (uv, pc.sharpness);
+    else if (fxId == 16) return applyArcadeProfile         (uv, pc.sharpness);
+    else if (fxId == 17) return applyRetroCRTProfile       (uv, pc.sharpness);
+    else if (fxId == 18) return applyUpscaleSharp          (uv, pc.sharpness);
+    else if (fxId == 19) return applyPixelClean            (uv, pc.sharpness);
+    else if (fxId == 20) return applyAnimeEdge             (uv, pc.sharpness);
+    else if (fxId == 21) return applyColorBoost            (uv, pc.sharpness);
+    else                 return texture(texSampler, uv).rgb;
+}
+
 void main() {
     vec2 uv = fragTexCoord;
-    int fxId = pc.effectId & 0xFFFF;
     if ((pc.effectId & 0x10000) != 0) {
         float x = uv.x * 2.0 - 1.0;
         float curved = softStretchCurve(x, 0.5);
         float warped = mix(x, curved, 0.5);
         uv.x = clamp(0.5 * warped + 0.5, 0.0, 1.0);
     }
-    vec3 rgb;
-    if      (fxId == 1)  rgb = applyDLS                   (uv, pc.sharpness);
-    else if (fxId == 2)  rgb = applyCRT                   (uv);
-    else if (fxId == 3)  rgb = applyHDR                   (uv);
-    else if (fxId == 4)  rgb = applyNatural               (uv);
-    else if (fxId == 5)  rgb = applyVibrance              (uv, pc.sharpness);
-    else if (fxId == 6)  rgb = applyCurves                (uv, pc.sharpness);
-    else if (fxId == 7)  rgb = applyCASLite               (uv, pc.sharpness);
-    else if (fxId == 8)  rgb = applyTechnicolor           (uv, pc.sharpness);
-    else if (fxId == 9)  rgb = applyLevels                (uv, pc.sharpness);
-    else if (fxId == 10) rgb = applyGameClarity           (uv, pc.sharpness);
-    else if (fxId == 11) rgb = applyCinematicProfile      (uv, pc.sharpness);
-    else if (fxId == 12) rgb = applyVividProfile          (uv, pc.sharpness);
-    else if (fxId == 13) rgb = applyCompetitiveProfile    (uv, pc.sharpness);
-    else if (fxId == 14) rgb = applyAdaptiveSharpenProfile(uv, pc.sharpness);
-    else if (fxId == 15) rgb = applyFilmicProfile         (uv, pc.sharpness);
-    else if (fxId == 16) rgb = applyArcadeProfile         (uv, pc.sharpness);
-    else if (fxId == 17) rgb = applyRetroCRTProfile       (uv, pc.sharpness);
-    else if (fxId == 18) rgb = applyUpscaleSharp          (uv, pc.sharpness);
-    else if (fxId == 19) rgb = applyPixelClean            (uv, pc.sharpness);
-    else if (fxId == 20) rgb = applyAnimeEdge             (uv, pc.sharpness);
-    else if (fxId == 21) rgb = applyColorBoost            (uv, pc.sharpness);
-    else                 rgb = texture(texSampler, uv).rgb;
+    vec3 rgb = (EFFECT_ID != 0) ? runEffect(EFFECT_ID, uv) : runEffect(pc.effectId & 0xFFFF, uv);
     outColor = vec4(rgb, 1.0);
 }
