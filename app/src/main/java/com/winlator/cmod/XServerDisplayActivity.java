@@ -2152,13 +2152,31 @@ public class XServerDisplayActivity extends AppCompatActivity {
         return false;
     }
 
+    private String displayXScreenEffectsSessionCsv = null;
+
     public String getSidebarScreenEffectsCsv() {
-        return preferences.getString("displayx_screen_effects", "");
+        if (displayXScreenEffectsSessionCsv != null) return displayXScreenEffectsSessionCsv;
+        String fallback = container != null ? container.getExtra("screenEffects", "") : "";
+        return shortcut != null ? shortcut.getExtra("screenEffects", fallback) : fallback;
     }
 
     public void setSidebarScreenEffectsCsv(String csv) {
+        setSidebarScreenEffectsCsv(csv, true);
+    }
+
+    private void setSidebarScreenEffectsCsv(String csv, boolean persist) {
         String safe = csv != null ? csv : "";
-        preferences.edit().putString("displayx_screen_effects", safe).apply();
+        displayXScreenEffectsSessionCsv = safe;
+        if (persist) {
+            preferences.edit().putString("displayx_screen_effects", safe).apply();
+            if (shortcut != null) {
+                shortcut.putExtra("screenEffects", safe);
+                shortcut.saveData();
+            } else if (container != null) {
+                container.putExtra("screenEffects", safe);
+                container.saveData();
+            }
+        }
         if (xServerView instanceof XServerView) {
             ((XServerView) xServerView).nativeSetScreenEffects(safe);
         } else if (xServerView instanceof com.winlator.cmod.widget.NativeX11View) {
@@ -2167,6 +2185,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
     }
 
     private int displayXUpscalerSessionMode = -1;
+    private float displayXUpscalerSessionSharpness = -1f;
 
     public int getDisplayXUpscalerMode() {
         if (displayXUpscalerSessionMode >= 0) return displayXUpscalerSessionMode;
@@ -2176,22 +2195,35 @@ public class XServerDisplayActivity extends AppCompatActivity {
     }
 
     public float getDisplayXUpscalerSharpness() {
-        float fallback = 0.5f;
+        if (displayXUpscalerSessionSharpness >= 0f) return displayXUpscalerSessionSharpness;
         try {
             String saved = getGraphicsPreference("graphicsSharpness");
             if (!saved.isEmpty()) {
                 float v = Float.parseFloat(saved);
-                if (Float.isFinite(v)) fallback = Math.max(0f, Math.min(1f, v / 100f));
+                if (Float.isFinite(v)) return Math.max(0f, Math.min(1f, v / 100f));
             }
         } catch (NumberFormatException ignored) {}
-        float value = preferences.getFloat("displayx_upscaler_sharpness", fallback);
+        float value = preferences.getFloat("displayx_upscaler_sharpness", 0.5f);
         return Float.isFinite(value) ? Math.max(0f, Math.min(1f, value)) : 0.5f;
     }
 
     public void setDisplayXUpscalerMode(int mode) {
+        setDisplayXUpscalerMode(mode, true);
+    }
+
+    private void setDisplayXUpscalerMode(int mode, boolean persist) {
         int safe = (mode == 2 || mode == 3 || mode == 4 || mode == 6) ? mode : 0;
         displayXUpscalerSessionMode = safe;
-        preferences.edit().putInt("displayx_upscaler_mode", safe).apply();
+        if (persist) {
+            preferences.edit().putInt("displayx_upscaler_mode", safe).apply();
+            if (shortcut != null) {
+                shortcut.setRendererFilterMode(safe);
+                shortcut.saveData();
+            } else if (container != null) {
+                container.setRendererFilterMode(safe);
+                container.saveData();
+            }
+        }
         float sharp = getDisplayXUpscalerSharpness();
         if (xServerView instanceof XServerView) {
             ((XServerView) xServerView).nativeSetUpscaler(safe, sharp);
@@ -2205,7 +2237,16 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
     public void setDisplayXUpscalerSharpness(float sharpness) {
         float safe = Float.isFinite(sharpness) ? Math.max(0f, Math.min(1f, sharpness)) : 0.5f;
+        displayXUpscalerSessionSharpness = safe;
         preferences.edit().putFloat("displayx_upscaler_sharpness", safe).apply();
+        String pct = String.valueOf(Math.round(safe * 100f));
+        if (shortcut != null) {
+            shortcut.putExtra("graphicsSharpness", pct);
+            shortcut.saveData();
+        } else if (container != null) {
+            container.putExtra("graphicsSharpness", pct);
+            container.saveData();
+        }
         int mode = getDisplayXUpscalerMode();
         if (xServerView instanceof XServerView) {
             ((XServerView) xServerView).nativeSetUpscaler(mode, safe);
@@ -2824,9 +2865,9 @@ public class XServerDisplayActivity extends AppCompatActivity {
         // ModernSidebarHost renders the cohesive Compose Screen panel directly; here we only
         // push persisted values to the native EffectComposer on session start.
         final String savedCsv = getSidebarScreenEffectsCsv();
-        if (!savedCsv.isEmpty()) setSidebarScreenEffectsCsv(savedCsv);
+        if (!savedCsv.isEmpty()) setSidebarScreenEffectsCsv(savedCsv, false);
         final int savedUpscaler = getDisplayXUpscalerMode();
-        if (savedUpscaler != 0) setDisplayXUpscalerMode(savedUpscaler);
+        if (savedUpscaler != 0) setDisplayXUpscalerMode(savedUpscaler, false);
         applyTonemapValues(
                 getTonemapCurve(),
                 getTonemapBrightness(),
