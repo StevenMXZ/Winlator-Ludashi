@@ -79,7 +79,7 @@ public class FEXCorePresetManager {
             envVars.put("FEX_SMCCHECKS", "none");
         }
         else if (id.equals(FEXCorePreset.DENUVO)) {
-            envVars.put("FEX_TSOENABLED", "0");
+            envVars.put("FEX_TSOENABLED", "1");
             envVars.put("FEX_VECTORTSOENABLED", "0");
             envVars.put("FEX_MEMCPYSETTSOENABLED", "0");
             envVars.put("FEX_HALFBARRIERTSOENABLED", "0");
