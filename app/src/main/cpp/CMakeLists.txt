@@ -19,7 +19,6 @@ FetchContent_Declare(
     zerofg
     URL https://github.com/ZeroFGLabs/ZeroFG/archive/1e4b887c535d68d94051a9603026d04f60994e0b.tar.gz
     URL_HASH SHA256=a7431054a0e3d9333b984c805c7008fcfe2d5bf156404b5cd5d542498f990f2a
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 FetchContent_MakeAvailable(zerofg)
 set_target_properties(zerofg PROPERTIES POSITION_INDEPENDENT_CODE ON)
