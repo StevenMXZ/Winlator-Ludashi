@@ -951,9 +951,12 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
     if (!impl->EnsureInitializedLocked()) return {};
     impl->RebuildEffectsLocked();
 
-    const PipelineObj *upscalerPipe = wantUpscale ? impl->GetUpscalerPipelineLocked(impl->upscalerMode) : nullptr;
+    const bool isSameSize = (dstWidth == srcWidth && dstHeight == srcHeight);
+    const bool fsrRcasOnly = (wantUpscale && impl->upscalerMode == 3 && isSameSize);
+    const PipelineObj *upscalerPipe = wantUpscale
+        ? impl->GetUpscalerPipelineLocked(fsrRcasOnly ? 100 : impl->upscalerMode) : nullptr;
     const bool doUpscale = (upscalerPipe != nullptr);
-    const PipelineObj *rcasPipe = (doUpscale && impl->upscalerMode == 3)
+    const PipelineObj *rcasPipe = (doUpscale && impl->upscalerMode == 3 && !fsrRcasOnly)
         ? impl->GetUpscalerPipelineLocked(100) : nullptr;
     const bool doTwoPassFsr = (rcasPipe != nullptr);
     const int targetOutW = doUpscale ? dstWidth : srcWidth;

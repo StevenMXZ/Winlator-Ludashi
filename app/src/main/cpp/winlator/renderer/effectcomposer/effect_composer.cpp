@@ -824,9 +824,11 @@ std::pair<VulkanTexture *, int> EffectComposer::apply(Drawable *drawable, int sy
                              isUpscalerMode(upscalerMode) &&
                              dstWidth > 0 && dstHeight > 0 &&
                              dstWidth >= drawable->width && dstHeight >= drawable->height;
-    Effect *upscaler = wantUpscale ? getUpscaleEffectLocked(upscalerMode) : nullptr;
+    const bool isSameSize = (dstWidth == drawable->width && dstHeight == drawable->height);
+    const bool fsrRcasOnly = (wantUpscale && upscalerMode == 3 && isSameSize);
+    Effect *upscaler = wantUpscale ? getUpscaleEffectLocked(fsrRcasOnly ? 100 : upscalerMode) : nullptr;
     const bool doUpscale = (upscaler != nullptr);
-    Effect *rcasEffect = (doUpscale && upscalerMode == 3) ? getUpscaleEffectLocked(100) : nullptr;
+    Effect *rcasEffect = (doUpscale && upscalerMode == 3 && !fsrRcasOnly) ? getUpscaleEffectLocked(100) : nullptr;
     const bool doTwoPassFsr = (rcasEffect != nullptr);
     const int targetOutW = doUpscale ? dstWidth : drawable->width;
     const int targetOutH = doUpscale ? dstHeight : drawable->height;
