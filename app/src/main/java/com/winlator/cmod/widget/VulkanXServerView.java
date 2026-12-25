@@ -75,7 +75,7 @@ public class VulkanXServerView extends XServerRendererView implements SurfaceHol
     private volatile boolean pendingFrameGenEnabled = false;
     private volatile boolean effectiveFrameGenEnabled = false;
     private volatile Runnable frameGenerationStateListener = null;
-    private String pendingFrameGenEngine = "lsfg";
+    private String pendingFrameGenEngine = "zerofg";
     private String  pendingFrameGenCache = null;
     private int     pendingFrameGenMultiplier = 2;
     private int     pendingFrameGenTargetRate = -1;

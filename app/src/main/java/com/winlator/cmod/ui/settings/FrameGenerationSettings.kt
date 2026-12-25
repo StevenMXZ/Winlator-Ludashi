@@ -96,7 +96,7 @@ fun FrameGenerationSettings(
                 "wfg" -> "WFG"
                 else -> "LSFG"
             }
-            SettingChoice(uiStr(R.string.ui_frame_generation_engine), currentLabel, listOf("LSFG", "WFG", "ZeroFG")) { selected ->
+            SettingChoice(uiStr(R.string.ui_frame_generation_engine), currentLabel, listOf("ZeroFG", "LSFG", "WFG")) { selected ->
                 enableAfterImport = false
                 val nextId = when (selected) {
                     "ZeroFG" -> "zerofg"

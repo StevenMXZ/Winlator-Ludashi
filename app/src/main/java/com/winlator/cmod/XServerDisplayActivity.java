@@ -1643,11 +1643,11 @@ public class XServerDisplayActivity extends AppCompatActivity {
                 vkRenderer.setFilterMode(shortcut != null ? shortcut.getRendererFilterMode()
                         : (container != null ? container.getRendererFilterMode() : 0));
 
-                String containerEngine = container != null ? container.getExtra("frameGenEngine", "lsfg") : "lsfg";
+                String containerEngine = container != null ? container.getExtra("frameGenEngine", "zerofg") : "zerofg";
                 String frameGenEngine = shortcut != null
                         ? shortcut.getExtra("frameGenEngine", containerEngine) : containerEngine;
-                String resolvedEngine = "zerofg".equals(frameGenEngine) ? "zerofg"
-                        : "wfg".equals(frameGenEngine) ? "wfg" : "lsfg";
+                String resolvedEngine = "lsfg".equals(frameGenEngine) ? "lsfg"
+                        : "wfg".equals(frameGenEngine) ? "wfg" : "zerofg";
                 boolean noCacheNeeded = "wfg".equals(resolvedEngine) || "zerofg".equals(resolvedEngine);
                 vkRenderer.setFrameGenerationEngine(resolvedEngine);
                 File frameGenCache = frameGenRequested && !noCacheNeeded
@@ -3058,8 +3058,8 @@ public class XServerDisplayActivity extends AppCompatActivity {
                 if (!fgControls.isFrameGenerationRequested()) return 0;
                 if (!isVulkanRenderer) return 1; // DisplayX: 0=Off, 1=ZeroFG
                 String eng = fgControls.getFrameGenerationEngine();
-                if ("zerofg".equals(eng)) return 3;
-                if ("wfg".equals(eng)) return 2;
+                if ("wfg".equals(eng)) return 3;
+                if ("lsfg".equals(eng)) return 2;
                 return 1;
             };
 
@@ -3191,7 +3191,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
                 if (spFrameGenEngine != null) {
                     String[] engineLabels = isVulkanRenderer
-                        ? new String[]{getString(R.string.ui_off), "LSFG", "WFG", "ZeroFG"}
+                        ? new String[]{getString(R.string.ui_off), "ZeroFG", "LSFG", "WFG"}
                         : new String[]{getString(R.string.ui_off), "ZeroFG"};
                     ArrayAdapter<String> adapter = createSidebarSpinnerAdapter(engineLabels);
                     adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
@@ -3213,7 +3213,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
                                 saveSidebarFrameGenerationEngine("zerofg", fgControls.isFrameGenerationRequested());
                                 return;
                             }
-                            String next = pos == 3 ? "zerofg" : pos == 2 ? "wfg" : "lsfg";
+                            String next = pos == 3 ? "wfg" : pos == 2 ? "lsfg" : "zerofg";
                             if (next.equals(fgControls.getFrameGenerationEngine())) {
                                 swEnableFrameGen.setChecked(true);
                                 return;

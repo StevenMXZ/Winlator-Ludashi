@@ -208,10 +208,10 @@ private class ShortcutEditorStateV2(val shortcut: Shortcut) {
     var fpsLimit by mutableStateOf(com.winlator.cmod.widget.FpsLimitSettings.read(container, shortcut))
     var framePacing by mutableStateOf(com.winlator.cmod.core.VulkanPacer.isEnabled(container, shortcut))
     var frameGenEngine by mutableStateOf(
-        when (shortcut.getExtra("frameGenEngine", container.getExtra("frameGenEngine", "lsfg"))) {
+        when (shortcut.getExtra("frameGenEngine", container.getExtra("frameGenEngine", "zerofg"))) {
+            "lsfg" -> "lsfg"
             "wfg" -> "wfg"
-            "zerofg" -> "zerofg"
-            else -> "lsfg"
+            else -> "zerofg"
         }
     )
     var frameGenEnabled by mutableStateOf(

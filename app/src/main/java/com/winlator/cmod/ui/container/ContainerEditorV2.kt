@@ -231,10 +231,10 @@ private class ContainerEditorStateV2(
     var fpsLimit by mutableStateOf(com.winlator.cmod.widget.FpsLimitSettings.read(editing, null))
     var framePacing by mutableStateOf(com.winlator.cmod.core.VulkanPacer.isEnabled(editing, null))
     var frameGenEngine by mutableStateOf(
-        when (editing?.getExtra("frameGenEngine", "lsfg")) {
+        when (editing?.getExtra("frameGenEngine", "zerofg")) {
+            "lsfg" -> "lsfg"
             "wfg" -> "wfg"
-            "zerofg" -> "zerofg"
-            else -> "lsfg"
+            else -> "zerofg"
         }
     )
     var frameGenEnabled by mutableStateOf((editing?.getExtra("frameGen", "0") ?: "0") == "1")

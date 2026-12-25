@@ -32,7 +32,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     private float sharpness = .5f;
     private boolean frameGenRequested, frameGenEnabled, paused;
     private String frameGenCache;
-    private String frameGenEngine = "lsfg";
+    private String frameGenEngine = "zerofg";
     private int frameGenMultiplier = 2, frameGenTargetRate = -1, frameGenFlowScale = 70;
     private float frameGenRefresh = 60f;
     private long visualRevision, generatedFrames;

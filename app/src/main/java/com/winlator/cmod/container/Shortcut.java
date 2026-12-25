@@ -219,7 +219,7 @@ public class Shortcut {
             {"graphicsSharpness", container.getExtra("graphicsSharpness", "50")},
             {"graphicsPostFXMode", container.getExtra("graphicsPostFXMode", "0")},
             {"graphicsColorMode", container.getExtra("graphicsColorMode", "0")},
-            {"frameGenEngine", container.getExtra("frameGenEngine", "lsfg")},
+            {"frameGenEngine", container.getExtra("frameGenEngine", "zerofg")},
             {"frameGen", container.getExtra("frameGen", "0")},
             {"frameGenMultiplier", container.getExtra("frameGenMultiplier", "2")},
             {"frameGenTargetRate", container.getExtra("frameGenTargetRate", "-1")},
