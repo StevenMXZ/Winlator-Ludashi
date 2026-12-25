@@ -68,6 +68,14 @@ int main() {
         (temp / 'android/log.h').write_text(
             '#define ANDROID_LOG_DEBUG 3\n#define ANDROID_LOG_ERROR 6\n'
             'static inline int __android_log_print(int,const char*,const char*,...) {return 0;}\n')
+        (temp / 'zerofg').mkdir()
+        (temp / 'zerofg/backend_capabilities.h').write_text(
+            '#pragma once\nnamespace zerofg { struct Capabilities {}; }\n')
+        (temp / 'zerofg/inline_pacer.h').write_text(
+            '#pragma once\nnamespace zerofg { struct InlinePacer { static constexpr uint32_t kMaxOutputs = 4; struct Output { float phase = 0.5f; }; }; }\n')
+        (temp / 'zerofg/zerofg.h').write_text(
+            '#pragma once\n#include "zerofg/backend_capabilities.h"\n'
+            'namespace zerofg { enum class Status { kSuccess }; enum class Mode { kReallyZero }; struct Image {}; struct Interpolator { ~Interpolator() {} }; struct RefreshMeter {}; }\n')
         (temp / 'context_public.h').write_text(
             (root / 'VulkanRendererContext.h').read_text().replace('private:', 'public:'))
         code, binary = temp / 'snapshot.cpp', temp / 'snapshot'

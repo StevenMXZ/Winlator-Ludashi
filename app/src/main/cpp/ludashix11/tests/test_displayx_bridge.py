@@ -83,6 +83,7 @@ def run(binary):
                 client.send(8, payload=struct.pack('<I', window)); client.barrier()
                 assert completion(peer) == (104, 0)
                 peer.sendall(struct.pack('<IB', 2, 7))
+                assert struct.unpack('<IB', peer.recv(65536)) == (7, 7)
                 swapchain(peer, window, 1)
                 for serial in range(200, 218):
                     present(peer, serial % 3, serial)

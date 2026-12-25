@@ -27,7 +27,9 @@ harness = r'''
 #include <android/hardware_buffer.h>
 #include "displayx_present_queue.hpp"
 #include "displayx_protocol.hpp"
-struct Drawable { int id{},width{},height{},stride{},format{},sync_fence{}; bool isDisplayX{},isDirectContent{};void* drawableObj{};AHardwareBuffer* ahb{}; };
+struct ComposerTex {};
+struct Drawable { int id{},width{},height{},stride{},format{},sync_fence{}; bool isDisplayX{},isDirectContent{};void* drawableObj{};AHardwareBuffer* ahb{}; std::unique_ptr<ComposerTex> composerTexture; };
+struct ComposerAPI { void destroyComposerTexture(std::unique_ptr<ComposerTex>) {} };
 struct Window { int id{},width{32},height{32}; uint64_t generation{1}; Window* parent{},*surface{}; Drawable* externalContent{};void* windowObj{}; };
 struct WindowManager { std::map<int,Window*> windows;Window* getWindow(int id){auto i=windows.find(id);return i==windows.end()?nullptr:i->second;} };
 struct JNIEnv { template<class...T> void CallVoidMethod(T...){} };
@@ -42,15 +44,20 @@ struct DisplayX {
   std::vector<std::unique_ptr<Drawable>> images;
   ~DisplayXSwapchain(){for(auto& image:images)if(image->ahb)AHardwareBuffer_release(image->ahb);}
  };
- struct OnCompleteContext {std::vector<std::unique_ptr<PresentRequest>> requests;};
+ struct OnCompleteContext {DisplayX* self{}; std::vector<std::unique_ptr<PresentRequest>> requests;};
  struct Lock {std::mutex mutex;auto lock(){return std::unique_lock<std::mutex>(mutex);}void notify(){}} windowLock;
  int serverFd{-1},epollFd{-1},stopFd{eventfd(0,EFD_CLOEXEC)};
  std::atomic_bool stopped{false},presentRR{false};
  WindowManager* windowManager{};Cache cacheValue,*cache{&cacheValue};Server server,*xServer{&server};
+ ComposerAPI composerValue,*effectComposer{&composerValue};
  DisplayXPresentQueue presentRequests;
  std::unordered_map<uint64_t,std::unique_ptr<DisplayXSwapchain>> clientSwapchains;
+ std::mutex hintMutex, completeMutex; std::condition_variable completeCv; int pendingCompletions{};
+ void* performanceHintSession{}; std::atomic<bool> perfMode{false}; int64_t hintPrevReport{};
+ int64_t getCurrentTimeNanos(){return 0;}
  void networkThreadLoop();static void onCompleteCallback(void*,ASurfaceTransactionStats*);
 };
+static inline void pfnAPerformanceHintReportActualWorkDuration(void*,int64_t){}
 constexpr int VK_PRESENT_MODE_FIFO_KHR=2;
 static int connectPeer(){
  sockaddr_un a{};a.sun_family=AF_UNIX;memcpy(a.sun_path+1,"displayx",8);

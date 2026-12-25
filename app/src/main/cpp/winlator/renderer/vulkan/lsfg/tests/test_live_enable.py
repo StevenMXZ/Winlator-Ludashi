@@ -23,6 +23,8 @@ def main():
             'java/com/winlator/cmod/widget/VulkanXServerView.java')
     source = path.read_text()
     methods = '\n'.join(method(source, signature) for signature in [
+        'private static int frameGenEngineId(',
+        'private static boolean frameGenEngineNeedsCache(',
         'public void setFrameGenerationConfig(',
         'public boolean setFrameGenerationEnabled(',
         'private void applyPendingFrameGeneration('])

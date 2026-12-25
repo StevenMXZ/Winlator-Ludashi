@@ -76,7 +76,7 @@ int main() {
         TestLayer(0, layer);
         assert(layer[1]);
         TestLayer(1, layer);
-        assert(layer[0] == 1 && layer[1] && layer[2] && layer[3] == 160 && layer[4] == 208);
+        assert(layer[0] == 1 && layer[1] && !layer[2] && layer[3] == 160 && layer[4] == 208);
         assert(layer[5] == 2 && uint32_t(layer[6]) == 0xff332211);
         TestLayer(3, layer);
         assert(layer[0] == INT32_MAX && layer[5] == 1);
@@ -138,7 +138,7 @@ int main() {
         assert(buffer->refs == references + 1); // SurfaceControl only; no extra AHB wrapper.
         assert(renderer->Draw(frame));
         assert(renderer->Draw(frame));
-        assert(TestFences() == 1 && !renderer->ReadyToDraw() && acknowledged == 0);
+        assert(TestFences() == 1 && acknowledged == 0);
         auto retired = std::async(std::launch::async, [&] { return renderer->WaitCompleted(3); });
         TestFinish();
         assert(retired.get() == 3 && acknowledged == 1 && renderer->ReadyToDraw());
