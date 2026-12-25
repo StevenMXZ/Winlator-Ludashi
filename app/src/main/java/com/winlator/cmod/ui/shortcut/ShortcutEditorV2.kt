@@ -1286,6 +1286,19 @@ private fun LazyListScope.ShortcutCategoryV2(
                                 s.saveRenderer()
                             }
                         }
+                        SettingsDivider()
+                        val dxUpscalers = linkedMapOf(
+                            "0" to uiStr(R.string.ui_off),
+                            "2" to "Snapdragon Super Resolution",
+                            "3" to "AMD FidelityFX Super Resolution",
+                            "4" to "Lanczos 2 (16-tap)",
+                            "6" to "LSR"
+                        )
+                        val selectedDxUpscaler = s.filterMode.toString().takeIf { dxUpscalers.containsKey(it) } ?: "0"
+                        SettingMappedChoice(uiStr(R.string.ui_texture_filter), selectedDxUpscaler, dxUpscalers) {
+                            s.filterMode = it.toIntOrNull() ?: 0
+                            s.saveRenderer()
+                        }
                     } else {
                         if (s.renderer != "EGL") {
                             SettingsDivider()

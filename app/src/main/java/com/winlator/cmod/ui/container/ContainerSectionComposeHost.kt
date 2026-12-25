@@ -471,6 +471,19 @@ private fun ContainerSectionScreen(
                                             if (idx >= 0) rendererDriverId = rendererDriverIds[idx]
                                         }
                                     }
+                                    val dxUpscalerIds = intArrayOf(0, 2, 3, 4, 6)
+                                    val dxUpscalerEntries = arrayOf(
+                                        uiStr(R.string.ui_off),
+                                        "Snapdragon Super Resolution",
+                                        "AMD FidelityFX Super Resolution",
+                                        "Lanczos 2 (16-tap)",
+                                        "LSR"
+                                    )
+                                    val selectedDxIdx = dxUpscalerIds.indexOf(filterMode).coerceAtLeast(0)
+                                    InlineChoice(uiStr(R.string.ui_texture_filter), dxUpscalerEntries[selectedDxIdx], dxUpscalerEntries) { label ->
+                                        val idx = dxUpscalerEntries.indexOf(label)
+                                        if (idx >= 0) filterMode = dxUpscalerIds[idx]
+                                    }
                                 }
                             } else if (rendererOptionsExpanded) {
                                 RendererOptionsPanel(
