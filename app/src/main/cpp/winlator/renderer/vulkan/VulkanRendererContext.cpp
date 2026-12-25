@@ -2210,10 +2210,7 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
                 frameGenCapacity(), MAX_FRAMEGEN_GENERATIONS});
             if (!vkr_wfg_needs_history(wfg)) useFrameGeneration = false;
         } else if (useFrameGeneration && frameGenEngine == 2) {
-            const uint32_t extraAvail = swapchainImages.size() > zeroFgSwapchainMinImages
-                ? static_cast<uint32_t>(swapchainImages.size() - zeroFgSwapchainMinImages)
-                : 0u;
-            const uint32_t freeImages = std::min(extraAvail + 1u, frameGenCapacity() + 1u);
+            const uint32_t freeImages = frameGenCapacity() + 1u;
             generatedCount = std::min({
                 vkr_zerofg_plan(zeroFg, swapchain, freeImages,
                     frameGenSourceFrames.load(std::memory_order_relaxed),

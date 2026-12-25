@@ -95,11 +95,11 @@ private:
     uint32_t nextContext_ = 0;
 
     mutable std::mutex pacingMutex_;
-    zerofg::InlinePacer pacer_;
-    zerofg::InlineReadiness readiness_;
     zerofg::RefreshMeter refreshMeter_;
     uint64_t lastPairIssueNs_ = 0;
+    uint64_t lastScheduledNs_ = 0;
     double emaIntervalNs_ = 0.0;
+    double outputCredit_ = 0.0;
     uint32_t warmPairs_ = 0;
 };
 
