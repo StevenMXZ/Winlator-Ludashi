@@ -265,6 +265,10 @@ struct DisplayXEffectProcessor::Impl {
     DisplayXTonemapParams tonemapParams{};
     int upscalerMode = 0;
     float upscalerSharpness = 0.5f;
+    int lastLoggedUpscalerMode = -1;
+    int lastLoggedSrcW = 0, lastLoggedSrcH = 0;
+    int lastLoggedDstW = 0, lastLoggedDstH = 0;
+    float lastLoggedUpscalerSharp = -1.0f;
     bool effectsDirty = false;
 
     std::unordered_map<uint64_t, std::unique_ptr<Entry>> cache;
@@ -911,6 +915,20 @@ DisplayXEffectResult DisplayXEffectProcessor::Process(uint64_t drawableId,
     const bool doUpscale = (upscalerPipe != nullptr);
     const int targetOutW = doUpscale ? dstWidth : srcWidth;
     const int targetOutH = doUpscale ? dstHeight : srcHeight;
+    const int activeLogMode = doUpscale ? impl->upscalerMode : 0;
+    if (activeLogMode != impl->lastLoggedUpscalerMode ||
+        srcWidth != impl->lastLoggedSrcW || srcHeight != impl->lastLoggedSrcH ||
+        targetOutW != impl->lastLoggedDstW || targetOutH != impl->lastLoggedDstH ||
+        (doUpscale && impl->upscalerSharpness != impl->lastLoggedUpscalerSharp)) {
+        impl->lastLoggedUpscalerMode = activeLogMode;
+        impl->lastLoggedSrcW = srcWidth;
+        impl->lastLoggedSrcH = srcHeight;
+        impl->lastLoggedDstW = targetOutW;
+        impl->lastLoggedDstH = targetOutH;
+        impl->lastLoggedUpscalerSharp = impl->upscalerSharpness;
+        XPP_FX_LOG("upscaler=%d src=%dx%d dst=%dx%d sharp=%.2f",
+                   activeLogMode, srcWidth, srcHeight, targetOutW, targetOutH, impl->upscalerSharpness);
+    }
 
     std::array<const PipelineObj *, 32> chain{};
     size_t chainCount = 0;
