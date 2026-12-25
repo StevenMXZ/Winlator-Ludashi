@@ -100,6 +100,14 @@ jobs:
     needs: native-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: cmod,    appId: com.winlator.cmod,     suffix: "" }
+          - { name: vanilla, appId: com.winlator.vanilla,  suffix: "-vanilla" }
+          - { name: ludashi, appId: com.ludashi.benchmark, suffix: "-ludashi" }
+          - { name: pubg,    appId: com.tencent.ig,        suffix: "-pubg" }
     steps:
       - name: Checkout the test branch
         uses: actions/checkout@v4
@@ -159,29 +167,34 @@ jobs:
         run: bash .github/scripts/prepare-steam-launcher.sh
 
       - name: Test native Steam client
+        if: matrix.name == 'cmod'
         run: cargo test --locked --manifest-path app/src/main/cpp/ludashi-steam-client/rust/Cargo.toml
 
       - name: Download verified Gradle distribution with fallback
         run: bash .github/scripts/prepare-gradle.sh
 
       - name: Test content-aware delta generator
+        if: matrix.name == 'cmod'
         run: python3 app/src/main/scripts/test_content_apk_delta.py
 
       - name: Restore Robolectric SDK cache
+        if: matrix.name == 'cmod'
         id: robolectric-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository/org/robolectric/android-all-instrumented
           key: robolectric-sdk-${{ runner.os }}-${{ hashFiles('.github/scripts/prepare-robolectric.sh', 'app/build.gradle') }}
       - name: Prepare Robolectric SDK
+        if: matrix.name == 'cmod'
         run: bash .github/scripts/prepare-robolectric.sh
       - name: Save Robolectric SDK cache
-        if: steps.robolectric-cache.outputs.cache-hit != 'true'
+        if: matrix.name == 'cmod' && steps.robolectric-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.m2/repository/org/robolectric/android-all-instrumented
           key: robolectric-sdk-${{ runner.os }}-${{ hashFiles('.github/scripts/prepare-robolectric.sh', 'app/build.gradle') }}
       - name: Run Android tests
+        if: matrix.name == 'cmod'
         run: >-
           bash gradlew testDebugUnitTest --no-daemon --max-workers=2
           -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
@@ -191,6 +204,7 @@ jobs:
       - name: Build signed release APK
         run: >-
           bash gradlew assembleRelease --no-daemon --max-workers=2
+          -PappId=${{ matrix.appId }}
           -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
           -Pkotlin.compiler.execution.strategy=in-process
           --no-configuration-cache --stacktrace
@@ -212,27 +226,30 @@ jobs:
           python3 -c 'import zipfile; z = zipfile.ZipFile("app/build/outputs/apk/release/app-release.apk"); assert not any(n.lower().endswith((".p12", ".pfx", ".jks", ".keystore")) or n.rsplit("/", 1)[-1].lower() == "password.txt" for n in z.namelist()), "Signing files must not be packaged"; assert "lib/arm64-v8a/libludashisteam.so" in z.namelist(); assert b"libludashisteam.so" not in z.read("lib/arm64-v8a/libwinlator.so"), "Steam must not be a dependency of the emulator core"'
 
       - name: Verify release identity and package
+        env:
+          EXPECTED_APP_ID: ${{ matrix.appId }}
         run: |
           set -euo pipefail
           apk=app/build/outputs/apk/release/app-release.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/release-cert.txt"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | awk 'NR == 1' > "$RUNNER_TEMP/release-package.txt"
           python3 - "$RUNNER_TEMP" <<'PYVERIFY'
-          import pathlib, re, sys
+          import os, pathlib, re, sys
           root = pathlib.Path(sys.argv[1])
+          expected_app_id = os.environ['EXPECTED_APP_ID']
           certificate = re.search(r'Signer #1 certificate SHA-256 digest: (\S+)', (root / 'release-cert.txt').read_text()).group(1)
           assert certificate == 'e870d1c67cd197d13c52bc187632b9bbeff233d5abe0fb81a2833bf8f74a55ef', 'Release signing identity changed'
           package = (root / 'release-package.txt').read_text()
-          assert re.search(r"name='([^']+)'", package).group(1) == 'com.winlator.cmod', 'Application ID changed'
+          assert re.search(r"name='([^']+)'", package).group(1) == expected_app_id, f'Application ID mismatch (expected {expected_app_id})'
           assert int(re.search(r"versionCode='(\d+)'", package).group(1)) > 29, 'Release versionCode must increase'
           assert re.search(r"versionName='([^']+)'", package).group(1) == '5.0', 'Unexpected release version'
-          print('Release identity and package verified')
+          print('Release identity and package verified:', expected_app_id)
           PYVERIFY
 
       - name: Upload signed release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Winlator-Ludashi-5.0-${{ github.run_number }}-r${{ github.run_attempt }}
+          name: Winlator-Ludashi-5.0-${{ github.run_number }}-r${{ github.run_attempt }}${{ matrix.suffix }}
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
@@ -244,12 +261,15 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+          VARIANT_SUFFIX: ${{ matrix.suffix }}
         run: |
           set -euo pipefail
           old_run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml --branch "$GITHUB_REF_NAME" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
           if [ -z "$old_run" ]; then exit 0; fi
+          old_name=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$old_run/artifacts?per_page=100" | jq -r --arg sfx "$VARIANT_SUFFIX" '[.artifacts[] | select(.expired == false and (.name | test("^Winlator-Ludashi-5\\.0-[0-9]+-r[0-9]+" + $sfx + "$"))) | .name] | first // empty')
+          if [ -z "$old_name" ]; then exit 0; fi
           mkdir -p "$RUNNER_TEMP/old-apk" "$RUNNER_TEMP/delta"
-          gh run download "$old_run" --repo "$GITHUB_REPOSITORY" --pattern 'Winlator-Ludashi-5.0-*' --dir "$RUNNER_TEMP/old-apk"
+          gh run download "$old_run" --repo "$GITHUB_REPOSITORY" --name "$old_name" --dir "$RUNNER_TEMP/old-apk"
           old=$(find "$RUNNER_TEMP/old-apk" -name app-release.apk -type f -print -quit)
           test -n "$old"
           new=app/build/outputs/apk/release/app-release.apk
@@ -273,7 +293,7 @@ jobs:
         if: steps.delta.outputs.base != ''
         uses: actions/upload-artifact@v4
         with:
-          name: Ludashi-Delta-${{ github.run_number }}-r${{ github.run_attempt }}
+          name: Ludashi-Delta-${{ github.run_number }}-r${{ github.run_attempt }}${{ matrix.suffix }}
           path: ${{ runner.temp }}/delta/update.ldu
           if-no-files-found: error
           retention-days: 14

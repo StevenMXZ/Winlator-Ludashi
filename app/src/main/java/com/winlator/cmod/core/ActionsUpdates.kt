@@ -76,8 +76,15 @@ internal object ActionsUpdates {
         return Build(branch, sha, number, attempt)
     }
 
-    internal fun parseArtifact(entry: JSONObject, run: JSONObject, build: Build): Artifact? {
-        val expectedName = "Winlator-Ludashi-5.0-" + build.number + "-r" + build.attempt
+    internal fun variantSuffix(packageName: String?): String = when (packageName) {
+        "com.winlator.vanilla" -> "-vanilla"
+        "com.ludashi.benchmark" -> "-ludashi"
+        "com.tencent.ig" -> "-pubg"
+        else -> ""
+    }
+
+    internal fun parseArtifact(entry: JSONObject, run: JSONObject, build: Build, expectedNameOverride: String? = null): Artifact? {
+        val expectedName = expectedNameOverride ?: ("Winlator-Ludashi-5.0-" + build.number + "-r" + build.attempt)
         val origin = entry.optJSONObject("workflow_run") ?: return null
         if (entry.optString("name") != expectedName || entry.optBoolean("expired", true) ||
             origin.optLong("id") != run.optLong("id") ||
@@ -120,14 +127,25 @@ internal object ActionsUpdates {
         return records.singleOrNull() == expected
     }
 
-    private fun compactDeltaMatches(run: JSONObject, build: Build, delta: Delta, installedHash: String): Boolean {
+    private fun variantJobName(packageName: String?): String = when (packageName) {
+        "com.winlator.vanilla" -> "android-apk (vanilla)"
+        "com.ludashi.benchmark" -> "android-apk (ludashi)"
+        "com.tencent.ig" -> "android-apk (pubg)"
+        else -> "android-apk (cmod)"
+    }
+
+    private fun compactDeltaMatches(run: JSONObject, build: Build, delta: Delta, installedHash: String, packageName: String? = null): Boolean {
         // Metadata is a public check annotation, not another downloadable artifact.
         // Missing, ambiguous or unavailable metadata must fall back to the full APK.
         return runCatching {
             val runId = run.getLong("id")
+            val expectedJob = variantJobName(packageName)
+            val allowLegacyJob = variantSuffix(packageName).isEmpty()
             val jobs = json("actions/runs/$runId/attempts/${build.attempt}/jobs?per_page=100").getJSONArray("jobs")
             val job = (0 until jobs.length()).mapNotNull { jobs.optJSONObject(it) }.singleOrNull {
-                it.optString("name") == "android-apk" && it.optLong("run_id") == runId &&
+                val jobName = it.optString("name")
+                (jobName == expectedJob || (allowLegacyJob && jobName == "android-apk")) &&
+                    it.optLong("run_id") == runId &&
                     it.optString("head_sha") == build.sha && it.optString("conclusion") == "success"
             } ?: return@runCatching false
             val prefix = "https://api.github.com/repos/$REPO/check-runs/"
@@ -144,8 +162,9 @@ internal object ActionsUpdates {
         }.getOrDefault(false)
     }
 
-    fun latest(current: Build?, installedHash: String? = null): Artifact? {
+    fun latest(current: Build?, installedHash: String? = null, packageName: String? = null): Artifact? {
         val branch = sourceBranch(current)
+        val suffix = variantSuffix(packageName)
         val encodedBranch = java.net.URLEncoder.encode(branch, "UTF-8")
         val runs = json("actions/workflows/build.yml/runs?branch=" + encodedBranch +
             "&status=success&per_page=10").getJSONArray("workflow_runs")
@@ -157,24 +176,27 @@ internal object ActionsUpdates {
         for ((run, build) in candidates) {
             if (current != null && !build.newerThan(current)) continue
             val entries = json("actions/runs/" + run.getLong("id") + "/artifacts?per_page=100").getJSONArray("artifacts")
-            val matches = (0 until entries.length()).mapNotNull { parseArtifact(entries.getJSONObject(it), run, build) }
+            val baseName = "Winlator-Ludashi-5.0-" + build.number + "-r" + build.attempt
+            val expectedName = baseName + suffix
+            val matches = (0 until entries.length()).mapNotNull {
+                parseArtifact(entries.getJSONObject(it), run, build, expectedName)
+            }
             if (matches.size == 1) {
                 val full = matches.single()
-                val name = "Ludashi-Delta-" + build.number + "-r" + build.attempt
+                val name = "Ludashi-Delta-" + build.number + "-r" + build.attempt + suffix
                 val delta = if (installedHash != null && digestPattern.matches(installedHash)) {
                     fun findDelta(artifactName: String): Delta? =
                         (0 until entries.length()).mapNotNull { i ->
                             val e = entries.getJSONObject(i)
                             if (e.optString("name") != artifactName) null else {
-                                val copy = JSONObject(e.toString()).put("name",
-                                    "Winlator-Ludashi-5.0-" + build.number + "-r" + build.attempt)
-                                parseArtifact(copy, run, build)?.takeIf { it.size < full.size }
+                                val copy = JSONObject(e.toString()).put("name", expectedName)
+                                parseArtifact(copy, run, build, expectedName)?.takeIf { it.size < full.size }
                                     ?.let { Delta(it.id, it.size, it.digest) }
                             }
                         }.singleOrNull()
                     // Older builds encoded the full base hash in the artifact name.
                     findDelta("$name-$installedHash") ?: findDelta(name)?.takeIf {
-                        compactDeltaMatches(run, build, it, installedHash)
+                        compactDeltaMatches(run, build, it, installedHash, packageName)
                     }
                 } else null
                 return full.copy(delta = delta)

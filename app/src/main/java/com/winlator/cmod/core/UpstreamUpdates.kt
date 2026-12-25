@@ -54,17 +54,46 @@ object UpstreamUpdates {
             ?: "stable:" + manifest?.optLong("versionCode") + ":" + manifest?.optString("sha256")
     }
 
+    internal fun resolveManifestForPackage(raw: JSONObject, packageName: String): JSONObject? {
+        val urlObj = raw.optJSONObject("apkUrl")
+        if (urlObj == null) {
+            return if (raw.optString("packageName") == packageName) raw else null
+        }
+        val apkUrl = urlObj.optString(packageName)
+        if (!apkUrl.startsWith("https://")) return null
+        val shaMap = raw.optJSONObject("apkSha256") ?: raw.optJSONObject("sha256")
+        val sizeMap = raw.optJSONObject("size")
+        val sha = shaMap?.optString(packageName).orEmpty().ifBlank { raw.optString("sha256") }
+        val size = sizeMap?.optLong(packageName, 0L) ?: raw.optLong("size", 0L)
+        if (size <= 0L || sha.isBlank()) return null
+        val resolved = JSONObject(raw.toString())
+        resolved.put("packageName", packageName)
+        resolved.put("apkUrl", apkUrl)
+        resolved.put("sha256", sha)
+        resolved.put("size", size)
+        raw.optJSONObject("patches")?.let { patches ->
+            val scoped = patches.optJSONObject(packageName)
+            if (scoped != null && !scoped.has("url")) resolved.put("patches", scoped)
+        }
+        return resolved
+    }
+
     internal suspend fun available(activity: Activity, development: Boolean): AvailableUpdate? =
         withContext(Dispatchers.IO) {
             if (development) {
                 val installed = ActionsUpdates.installedBuild(activity)
                 // A CI build can update in place; non-CI builds need a higher versionCode.
-                val next = ActionsUpdates.latest(installed, installed?.let { ApkPatcher.sha256(File(activity.applicationInfo.sourceDir)) })
+                val next = ActionsUpdates.latest(
+                    installed,
+                    installed?.let { ApkPatcher.sha256(File(activity.applicationInfo.sourceDir)) },
+                    activity.packageName
+                )
                 next?.let { AvailableUpdate(true, artifact = it) }
             } else {
-                val next = JSONObject(ComponentDownloads.downloadString(MANIFEST) ?: error("Could not check for updates"))
+                val raw = JSONObject(ComponentDownloads.downloadString(MANIFEST) ?: error("Could not check for updates"))
+                val next = resolveManifestForPackage(raw, activity.packageName)
+                    ?: error("No update available for ${activity.packageName}")
                 val current = activity.packageManager.getPackageInfo(activity.packageName, 0).longVersionCode
-                check(next.getString("packageName") == activity.packageName)
                 if (next.getLong("versionCode") > current && next.optString("apkUrl").startsWith("https://"))
                     AvailableUpdate(false, manifest = next, patch = next.optJSONObject("patches")
                         ?.optJSONObject(ApkPatcher.sha256(File(activity.applicationInfo.sourceDir)))
