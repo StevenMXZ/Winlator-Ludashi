@@ -701,10 +701,6 @@ void VulkanRendererContext::createSwapchain() {
 
     zeroFgSwapchainMinImages = caps.minImageCount;
     uint32_t imgCount=caps.minImageCount+1;
-    if (wantsFrameGen && frameGenEngine == 2) {
-        const uint32_t desiredImages = std::max(caps.minImageCount + 2u, 5u);
-        imgCount = std::max(imgCount, desiredImages);
-    }
     if (caps.maxImageCount>0&&imgCount>caps.maxImageCount) imgCount=caps.maxImageCount;
 
     uint32_t pmCount=0;
@@ -2385,29 +2381,6 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
         nativeMetrics.bypassEffects += useFrameGeneration;
     }
 #endif
-    if (useFrameGeneration && frameGenEngine == 2 && generatedCount > 0) {
-        constexpr uint64_t kZeroFgAcquireTimeoutNs = 4ull * 1000 * 1000;
-        for (uint32_t g = 0; g < generatedCount && g < MAX_FRAMEGEN_GENERATIONS; ++g) {
-            uint32_t nextIdx = 0;
-            const VkResult acq = vk_.AcquireNextImageKHR(
-                device, swapchain, kZeroFgAcquireTimeoutNs,
-                frameGenAcquireSems[currentFrame][g], VK_NULL_HANDLE, &nextIdx);
-            if (acq == VK_ERROR_OUT_OF_DATE_KHR || acq == VK_ERROR_SURFACE_LOST_KHR) {
-                fbResized.store(true);
-                break;
-            }
-            if ((acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) || nextIdx >= swapchainImages.size()) {
-                break;
-            }
-            if (imgInFlight[nextIdx] != VK_NULL_HANDLE &&
-                imgInFlight[nextIdx] != inFlightFences[currentFrame] &&
-                (!vk_.GetFenceStatus || vk_.GetFenceStatus(device, imgInFlight[nextIdx]) == VK_NOT_READY)) {
-                vk_.WaitForFences(device, 1, &imgInFlight[nextIdx], VK_TRUE, UINT64_MAX);
-            }
-            imgInFlight[nextIdx] = inFlightFences[currentFrame];
-            zeroFgAcquiredImages[zeroFgAcquiredCount++] = nextIdx;
-        }
-    }
     if (!reuseCommand) {
 #ifdef LUDASHI_NATIVE_X11
         vk_.ResetCommandBuffer(selectedCommand, 0);
@@ -2425,36 +2398,18 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
     if (nativeTrace) nativeMetrics.RecordStage(NativeVulkanMetrics::Record, nativeRecordStart);
 #endif
 
-    VkSemaphore waitSems[1 + MAX_FRAMEGEN_GENERATIONS];
-    VkPipelineStageFlags waitStages[1 + MAX_FRAMEGEN_GENERATIONS];
-    VkSemaphore signalSems[1 + MAX_FRAMEGEN_GENERATIONS];
-    uint32_t waitCount = 1;
-    uint32_t signalCount = 1;
-    waitSems[0] = imgAvailSems[currentFrame];
+    VkSemaphore wSem[] = {imgAvailSems[currentFrame]};
+    VkSemaphore sSem[] = {useFrameGeneration ? frameGenRenderDoneSems[imgIdx] : renderDoneSems[imgIdx]};
     VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     if (useFrameGeneration) {
         waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
         if (frameGenSwapchainStorage || frameGenEngine == 2) waitStage |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     }
-    waitStages[0] = waitStage;
-    if (useFrameGeneration && frameGenEngine == 2) {
-        for (uint32_t g = 0; g < zeroFgAcquiredCount; ++g) {
-            waitSems[waitCount] = frameGenAcquireSems[currentFrame][g];
-            waitStages[waitCount] = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-            ++waitCount;
-        }
-        signalCount = 0;
-        for (uint32_t g = 0; g < zeroFgAcquiredCount; ++g) {
-            signalSems[signalCount++] = frameGenRenderDoneSems[zeroFgAcquiredImages[g]];
-        }
-        signalSems[signalCount++] = renderDoneSems[imgIdx];
-    } else {
-        signalSems[0] = useFrameGeneration ? frameGenRenderDoneSems[imgIdx] : renderDoneSems[imgIdx];
-    }
+    VkPipelineStageFlags wStage[] = {waitStage};
     VkSubmitInfo si{}; si.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    si.waitSemaphoreCount=waitCount; si.pWaitSemaphores=waitSems; si.pWaitDstStageMask=waitStages;
+    si.waitSemaphoreCount=1; si.pWaitSemaphores=wSem; si.pWaitDstStageMask=wStage;
     si.commandBufferCount=1; si.pCommandBuffers=&selectedCommand;
-    si.signalSemaphoreCount=signalCount; si.pSignalSemaphores=signalSems;
+    si.signalSemaphoreCount=1; si.pSignalSemaphores=sSem;
 
     vk_.ResetFences(device,1,&inFlightFences[currentFrame]);
 #ifdef LUDASHI_NATIVE_X11
@@ -2499,50 +2454,9 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
         }
     }
 
-    if (useFrameGeneration && frameGenEngine == 2 && zeroFg) {
-        ludashi::zerofg_host::VkPresentJob job{};
-        job.queue = graphicsQueue;
-        job.swapchain = swapchain;
-        job.fence = inFlightFences[currentFrame];
-        job.issueNs = zeroFgIssueNs;
-        for (uint32_t g = 0; g < zeroFgAcquiredCount && job.count < ludashi::zerofg_host::VkPresentJob::kMaxOutputs - 1; ++g) {
-            const uint64_t desiredNs = g < zeroFgActivePlan.generatedCount
-                ? zeroFgActivePlan.outputs[g].present_ns : 0ull;
-            auto& o = job.outputs[job.count++];
-            o.imageIndex = zeroFgAcquiredImages[g];
-            o.waitSemaphore = frameGenRenderDoneSems[o.imageIndex];
-            o.desiredNs = desiredNs;
-            o.presentId = displayTimingSupported ? vkr_zerofg_alloc_present_id(zeroFg, desiredNs, false) : 0u;
-            o.isReal = false;
-        }
-        const uint64_t realDesiredNs = zeroFgActivePlan.totalOutputs > 0
-            ? zeroFgActivePlan.outputs[zeroFgActivePlan.totalOutputs - 1].present_ns : 0ull;
-        auto& realOut = job.outputs[job.count++];
-        realOut.imageIndex = imgIdx;
-        realOut.waitSemaphore = renderDoneSems[imgIdx];
-        realOut.desiredNs = realDesiredNs;
-        realOut.presentId = displayTimingSupported ? vkr_zerofg_alloc_present_id(zeroFg, realDesiredNs, true) : 0u;
-        realOut.isReal = true;
-
-        vkr_zerofg_push_present(zeroFg, job);
-#ifdef LUDASHI_NATIVE_X11
-        pipelinePresented = true;
-        if (nativeTrace) {
-            ++nativeMetrics.frames;
-            reportNativeMetrics();
-        }
-#endif
-        currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
-        return;
-    }
-
-    if (zeroFg && frameGenEngine == 2) {
-        vkr_zerofg_flush(zeroFg);
-    }
-
     VkSwapchainKHR scs[]={swapchain};
     VkPresentInfoKHR pi{}; pi.sType=VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-    pi.waitSemaphoreCount=1; pi.pWaitSemaphores=signalSems; pi.swapchainCount=1; pi.pSwapchains=scs; pi.pImageIndices=&imgIdx;
+    pi.waitSemaphoreCount=1; pi.pWaitSemaphores=sSem; pi.swapchainCount=1; pi.pSwapchains=scs; pi.pImageIndices=&imgIdx;
 
 #ifdef LUDASHI_NATIVE_X11
     const auto nativePresentStart = nativeTrace ? NativeClock::now() : NativeClock::time_point{};
@@ -2620,9 +2534,11 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
             recordFrameGenOutputCmd(presentCmd, output, generatedCount, nextIndex);
 
             VkPipelineStageFlags waitStage =
-                frameGenSwapchainStorage && output < generatedCount
-                    ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
-                    : VK_PIPELINE_STAGE_TRANSFER_BIT;
+                (frameGenEngine == 2 && output < generatedCount)
+                    ? (VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT)
+                    : (frameGenSwapchainStorage && output < generatedCount
+                        ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+                        : VK_PIPELINE_STAGE_TRANSFER_BIT);
             VkSemaphore waitSemaphore = frameGenAcquireSems[currentFrame][slot];
             VkSemaphore signalSemaphore = frameGenRenderDoneSems[nextIndex];
             VkSubmitInfo presentSubmit{};

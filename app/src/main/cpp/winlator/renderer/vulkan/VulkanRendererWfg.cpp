@@ -30,9 +30,16 @@ void VulkanRendererContext::generateFrameGeneration(VkCommandBuffer cb, uint32_t
         const VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
             VK_IMAGE_USAGE_TRANSFER_DST_BIT |
             (frameGenSwapchainStorage ? VK_IMAGE_USAGE_STORAGE_BIT : 0u);
-        vkr_zerofg_generate_into(zeroFg, cb, generation, phase, image, view,
-                                 swapchainFmt, usage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                 swapchainExt.width, swapchainExt.height);
+        if (!vkr_zerofg_generate_into(zeroFg, cb, generation, phase, image, view,
+                                      swapchainFmt, usage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                      swapchainExt.width, swapchainExt.height)) {
+            VkImageCopy copy{};
+            copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            copy.extent = {swapchainExt.width, swapchainExt.height, 1};
+            vk_.CmdCopyImage(cb, frameGenTargets[currentFrame].image, VK_IMAGE_LAYOUT_GENERAL,
+                             image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        }
     } else if (frameGenEngine == 1)
         vkr_wfg_generate_into(wfg, cb, generation, image, view, swapchainExt.width, swapchainExt.height);
     else
