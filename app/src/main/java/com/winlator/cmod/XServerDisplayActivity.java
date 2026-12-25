@@ -2166,11 +2166,12 @@ public class XServerDisplayActivity extends AppCompatActivity {
         }
     }
 
+    private int displayXUpscalerSessionMode = -1;
+
     public int getDisplayXUpscalerMode() {
-        int fallback = shortcut != null ? shortcut.getRendererFilterMode()
+        if (displayXUpscalerSessionMode >= 0) return displayXUpscalerSessionMode;
+        int mode = shortcut != null ? shortcut.getRendererFilterMode()
                 : (container != null ? container.getRendererFilterMode() : 0);
-        if (fallback != 2 && fallback != 3 && fallback != 4 && fallback != 6) fallback = 0;
-        int mode = preferences.getInt("displayx_upscaler_mode", fallback);
         return (mode == 2 || mode == 3 || mode == 4 || mode == 6) ? mode : 0;
     }
 
@@ -2189,6 +2190,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
     public void setDisplayXUpscalerMode(int mode) {
         int safe = (mode == 2 || mode == 3 || mode == 4 || mode == 6) ? mode : 0;
+        displayXUpscalerSessionMode = safe;
         preferences.edit().putInt("displayx_upscaler_mode", safe).apply();
         float sharp = getDisplayXUpscalerSharpness();
         if (xServerView instanceof XServerView) {
