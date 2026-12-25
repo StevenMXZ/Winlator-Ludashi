@@ -11,6 +11,7 @@
 #endif
 #ifdef __ANDROID__
 #include "native_displayx_effects.h"
+#include "zerofg/displayx_zerofg.hpp"
 #endif
 
 namespace ludashi::x11 {
@@ -141,6 +142,7 @@ class DisplayXNativeRenderer final : public NativeRenderer {
     APerformanceHintSession *hint{};
 #ifdef __ANDROID__
     DisplayXEffectProcessor effectProcessor;
+    ludashi::zerofg_host::DisplayXZeroFgSession zeroFgSession;
     u64 effectRevision{1};
 #endif
     std::unordered_map<u64, Layer> layers;
@@ -229,10 +231,11 @@ class DisplayXNativeRenderer final : public NativeRenderer {
         AHardwareBuffer_unlock(buffer, nullptr);
         return result;
     }
-    void SetLayer(ASurfaceTransaction *transaction, u64 key, const sp<NativeDrawable> &drawable,
+    bool SetLayer(ASurfaceTransaction *transaction, u64 key, const sp<NativeDrawable> &drawable,
                   const sp<const std::vector<u8>> &pixels, u64 revision, int x, int y, int w, int h,
                   int order, bool opaque, bool cursor, const sp<NativeExternalFrame> &external = {},
                   const sp<PresentTicket> &ticket = {}) {
+        bool deferredExternal = false;
         auto &layer = layers[key];
         layer.seen = sceneSerial;
         if (!layer.control) {
@@ -272,7 +275,7 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             // scanout candidate. Do not allocate/copy offscreen pixel snapshots.
             if (layer.attached) api->buffer(transaction, layer.control, nullptr, -1);
             layer.attached = false;
-            return;
+            return false;
         }
         const bool ticketChanged = ticket && layer.ticket.lock() != ticket;
         const bool changed = layer.drawable != drawable->ID() || layer.revision != revision ||
@@ -292,7 +295,9 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             AHardwareBuffer *targetBuffer = drawable->HardwareBuffer()
                                                 ? drawable->HardwareBuffer()
                                                 : layer.image->value;
-            const uint32_t cachedFormat = drawable->HardwareBuffer()
+            int targetW = imageWidth;
+            int targetH = imageHeight;
+            uint32_t cachedFormat = drawable->HardwareBuffer()
                                                 ? drawable->HardwareBufferFormat()
                                                 : AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
             if (!cursor && targetBuffer) {
@@ -305,6 +310,11 @@ class DisplayXNativeRenderer final : public NativeRenderer {
                     if (fence >= 0 && !consumed) close(fence);
                     targetBuffer = fx.buffer;
                     fence = fx.fence;
+                    cachedFormat = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+                    if (fx.width > 0 && fx.height > 0) {
+                        targetW = fx.width;
+                        targetH = fx.height;
+                    }
                     if (fx.width > 0 && fx.height > 0 && (fx.width != imageWidth || fx.height != imageHeight)) {
                         const float sx = float(fx.width) / float(std::max(1, imageWidth));
                         const float sy = float(fx.height) / float(std::max(1, imageHeight));
@@ -316,7 +326,30 @@ class DisplayXNativeRenderer final : public NativeRenderer {
                     }
                 }
             }
-            api->buffer(transaction, layer.control, targetBuffer, fence);
+            bool handledByZeroFg = false;
+            if (!cursor && targetBuffer && zeroFgSession.IsActive()) {
+                ludashi::zerofg_host::DisplayXZeroFgSubmitParams zparams{};
+                zparams.control = layer.control;
+                zparams.srcBuffer = targetBuffer;
+                zparams.srcWidth = targetW;
+                zparams.srcHeight = targetH;
+                zparams.srcAhbFormat = cachedFormat;
+                zparams.acquireFenceFd = fence;
+                zparams.sourceRect = source;
+                zparams.destinationRect = destination;
+                zparams.applyGeometry = true;
+                if (external) {
+                    auto extRef = external;
+                    zparams.onRealFrameComplete = [extRef]() { extRef->Complete(); };
+                }
+                handledByZeroFg = zeroFgSession.SubmitFrame(std::move(zparams));
+                if (handledByZeroFg) {
+                    deferredExternal = (external != nullptr);
+                }
+            }
+            if (!handledByZeroFg) {
+                api->buffer(transaction, layer.control, targetBuffer, fence);
+            }
             layer.presentation = external;
             layer.ticket = ticket;
             layer.effectRevision = effectRevision;
@@ -377,11 +410,16 @@ class DisplayXNativeRenderer final : public NativeRenderer {
         layer.opaque = opaque;
         layer.backPressure = backPressure;
         layer.stateValid = true;
+        return deferredExternal;
     }
 
   public:
     DisplayXNativeRenderer(int w, int h, const NativeRendererConfig &options)
-        : config(options), width(w), height(h) {}
+        : config(options), width(w), height(h) {
+#ifdef __ANDROID__
+        zeroFgSession.SetDriverInfo(config.driverPath, config.libraryName, config.nativeLibDir);
+#endif
+    }
     ~DisplayXNativeRenderer() override {
         try {
             PrepareSurfaceChange();
@@ -392,6 +430,9 @@ class DisplayXNativeRenderer final : public NativeRenderer {
         if (reusableTransaction) api->destroy(reusableTransaction);
     }
     void PrepareSurfaceChange() override {
+#ifdef __ANDROID__
+        zeroFgSession.Flush();
+#endif
         if (!root)
             return;
         auto *transaction = api->transaction();
@@ -406,6 +447,9 @@ class DisplayXNativeRenderer final : public NativeRenderer {
         api->destroy(transaction);
     }
     void Surface(ANativeWindow *next) override {
+#ifdef __ANDROID__
+        zeroFgSession.Flush();
+#endif
         if (root) {
             auto *transaction = api->transaction();
             for (auto &[key, layer] : layers) {
@@ -416,6 +460,7 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             layers.clear();
 #ifdef __ANDROID__
             effectProcessor.Reset();
+            zeroFgSession.Reset();
 #endif
             api->visibility(transaction, root, ASURFACE_TRANSACTION_VISIBILITY_HIDE);
             api->reparent(transaction, root, nullptr);
@@ -524,11 +569,11 @@ class DisplayXNativeRenderer final : public NativeRenderer {
         int order{};
         for (const auto &entry : frame.entries) {
             const u64 key = entry.window ? entry.window : entry.drawable->ID();
-            SetLayer(transaction, key, entry.drawable, entry.pixels, entry.revision, entry.x, entry.y,
+            const bool deferred = SetLayer(transaction, key, entry.drawable, entry.pixels, entry.revision, entry.x, entry.y,
                      entry.windowWidth ? entry.windowWidth : entry.drawable->GetWidth(),
                      entry.windowHeight ? entry.windowHeight : entry.drawable->GetHeight(), ++order, entry.opaque, false,
                      entry.external, entry.ticket);
-            if (entry.external)
+            if (entry.external && !deferred)
                 submission->external.push_back(entry.external);
         }
         constexpr u64 cursorKey = UINT64_MAX;
@@ -555,6 +600,9 @@ class DisplayXNativeRenderer final : public NativeRenderer {
                 ++i;
                 continue;
             }
+#ifdef __ANDROID__
+            if (!erasedLayer && zeroFgSession.IsActive()) zeroFgSession.Flush();
+#endif
             api->buffer(transaction, i->second.control, nullptr, -1);
             api->reparent(transaction, i->second.control, nullptr);
             api->release(i->second.control);
@@ -659,6 +707,13 @@ class DisplayXNativeRenderer final : public NativeRenderer {
 #ifdef __ANDROID__
         effectProcessor.SetUpscaler(options.filter, options.sharpness);
         ++effectRevision;
+        ludashi::zerofg_host::DisplayXZeroFgConfig zcfg{};
+        zcfg.enabled = options.frameGen && options.frameGenEngine == 2;
+        zcfg.multiplier = options.multiplier;
+        zcfg.targetRate = options.targetRate;
+        zcfg.flowScale = options.flowScale;
+        zcfg.refreshRate = options.refresh > 0.f ? options.refresh : refresh;
+        zeroFgSession.Configure(zcfg);
 #endif
     }
 #ifdef __ANDROID__
@@ -672,7 +727,12 @@ class DisplayXNativeRenderer final : public NativeRenderer {
     }
 #endif
     NativeVisualState VisualState() const override {
+#ifdef __ANDROID__
+        return {root != nullptr, zeroFgSession.IsSupported(), zeroFgSession.IsActive(),
+                zeroFgSession.GetGeneratedFrameCount()};
+#else
         return {root != nullptr, false, false, 0};
+#endif
     }
 };
 } // namespace

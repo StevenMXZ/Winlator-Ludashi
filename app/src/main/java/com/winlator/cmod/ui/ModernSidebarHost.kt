@@ -484,6 +484,10 @@ private fun SidebarPanel(state: ModernSidebarController, panel: Int) {
         if (index > 0) SidebarGap()
         key(entry.key) { SidebarEntry(entry, refresh, inputState) }
     }
+    if (panel == R.id.LLSubGraphics && state.activity.isDisplayXEffectComposerActive) {
+        if (entries.isNotEmpty()) SidebarGap()
+        DisplayXUpscalerCard(state.activity)
+    }
 }
 
 @Composable
@@ -860,13 +864,10 @@ private fun ScreenSidebarPanel(state: ModernSidebarController) {
     SidebarGap()
 
     if (isDisplayX) {
-        // 3a. Upscaler (SGSR / FSR / Lanczos 2 / LSR) for DisplayX and EGL.
-        DisplayXUpscalerCard(activity)
-        SidebarGap()
-        // 3b. DisplayX / EGL EffectComposer shaders (non-duplicated chips).
+        // 3a. DisplayX / EGL EffectComposer shaders (non-duplicated chips).
         ScreenEffectsChipCard(activity)
         SidebarGap()
-        // 3c. Manual Color & Tonemap (direct native calls — no SeekBar fromUser bug).
+        // 3b. Manual Color & Tonemap (direct native calls — no SeekBar fromUser bug).
         ManualTonemapCard(activity)
         SidebarGap()
         // 4. Invert Colors toggle at the bottom.

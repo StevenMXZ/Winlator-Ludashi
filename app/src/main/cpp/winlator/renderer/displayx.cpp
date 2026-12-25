@@ -511,13 +511,50 @@ void DisplayX::windowThreadLoop() {
                     window->displayXSrcW = (bufW != drawable->width || bufH != drawable->height) ? bufW : 0;
                     window->displayXSrcH = (bufW != drawable->width || bufH != drawable->height) ? bufH : 0;
                 }
-                pfnASurfaceTransactionSetBuffer(windowTransaction, window->control.get(), buffer, presentFence);
+                bool handledByZeroFg = false;
+                if (zeroFgSession && zeroFgSession->IsActive() && buffer) {
+                    AHardwareBuffer_Desc bdesc{};
+                    AHardwareBuffer_describe(buffer, &bdesc);
+                    ludashi::zerofg_host::DisplayXZeroFgSubmitParams zparams{};
+                    zparams.control = window->control.get();
+                    zparams.srcBuffer = buffer;
+                    zparams.srcWidth = bufW;
+                    zparams.srcHeight = bufH;
+                    zparams.srcAhbFormat = bdesc.format;
+                    zparams.acquireFenceFd = presentFence;
+                    zparams.sourceRect = ARect{0, 0, bufW, bufH};
+                    zparams.destinationRect = ARect{window->x, window->y, window->x + window->width, window->y + window->height};
+                    zparams.applyGeometry = true;
+                    if (drawable->isDisplayX && request->clientFd >= 0 && request->peer) {
+                        auto peer = request->peer;
+                        const uint64_t swapchainId = request->swapchainId;
+                        const uint64_t presentId = request->presentId;
+                        const uint32_t imageIndex = request->imageIndex;
+                        const uint32_t presentMode = request->presentMode;
+                        zparams.onRealFrameComplete = [peer, swapchainId, presentId, imageIndex, presentMode]() {
+                            if (!peer || (presentId == UINT64_MAX && presentMode != 2)) return;
+                            std::lock_guard lock(peer->outputLock);
+                            if (peer->connected &&
+                                !displayx_wire::sendSingleCompletion(peer->fd, swapchainId, presentId, imageIndex)) {
+                                peer->connected = false;
+                                shutdown(peer->fd, SHUT_RDWR);
+                            }
+                        };
+                    }
+                    handledByZeroFg = zeroFgSession->SubmitFrame(std::move(zparams));
+                }
+                if (!handledByZeroFg) {
+                    pfnASurfaceTransactionSetBuffer(windowTransaction, window->control.get(), buffer, presentFence);
+                }
                 if (request->clientFd >= 0 && pfnASurfaceTransactionSetEnableBackPressure) {
                     const bool fifo = request->presentMode == VK_PRESENT_MODE_FIFO_KHR;
                     if (window->backPressureEnabled != fifo) {
                         pfnASurfaceTransactionSetEnableBackPressure(windowTransaction, window->control.get(), fifo);
                         window->backPressureEnabled = fifo;
                     }
+                }
+                if (handledByZeroFg) {
+                    continue;
                 }
             }
             if (drawable->isDisplayX && request->clientFd >= 0) complete->requests.push_back(std::move(request));
@@ -769,6 +806,7 @@ void DisplayX::stop() {
     }
     if (stopFd >= 0) close(stopFd);
     stopFd = -1;
+    if (zeroFgSession) zeroFgSession->Reset();
     destroyRootCursorControl();
     destroyRootWindowControl();
     presentRequests.clear();
@@ -920,6 +958,7 @@ void DisplayX::releaseWindowControls(Window* window) {
     if (window->drawable && window->drawable->composerTexture)
         effectComposer->destroyComposerTexture(std::move(window->drawable->composerTexture));
     if (window->control) {
+        if (zeroFgSession && zeroFgSession->IsActive()) zeroFgSession->Flush();
         pfnASurfaceTransactionSetBuffer(windowTransaction, window->control.get(), nullptr, -1);
         pfnASurfaceTransactionReparent(windowTransaction, window->control.get(), nullptr);
         window->control.reset();
@@ -1051,6 +1090,7 @@ void DisplayX::createRootWindowControl() {
 }
 
 void DisplayX::destroyRootWindowControl() {
+    if (zeroFgSession) zeroFgSession->Flush();
     auto rootWindow = windowManager->getRootWindow();
     if (rootWindow && rootWindow->control) {
         rootWindow->control.reset();
@@ -1222,4 +1262,36 @@ void DisplayX::setPerformanceMode(bool perfMode) {
 void DisplayX::setPresentRR(bool presentRR) {
     this->defaultRR = presentRR;
     this->presentRR.store(this->defaultRR.load());
+}
+
+void DisplayX::setZeroFgDriver(const std::string& driverPath, const std::string& libraryName, const std::string& nativeLibDir) {
+    if (!zeroFgSession) zeroFgSession = std::make_unique<ludashi::zerofg_host::DisplayXZeroFgSession>();
+    zeroFgSession->SetDriverInfo(driverPath, libraryName, nativeLibDir);
+}
+
+bool DisplayX::configureZeroFg(bool enabled, int multiplier, int targetRate, int flowScale, float refreshRate) {
+    if (!zeroFgSession) {
+        if (!enabled) return false;
+        zeroFgSession = std::make_unique<ludashi::zerofg_host::DisplayXZeroFgSession>();
+    }
+    ludashi::zerofg_host::DisplayXZeroFgConfig cfg{};
+    cfg.enabled = enabled;
+    cfg.multiplier = multiplier;
+    cfg.targetRate = targetRate;
+    cfg.flowScale = flowScale;
+    cfg.refreshRate = refreshRate > 0.f ? refreshRate : (xServer ? xServer->refreshRate : 60.f);
+    zeroFgSession->Configure(cfg);
+    return zeroFgSession->IsActive();
+}
+
+bool DisplayX::isZeroFgSupported() const {
+    return !zeroFgSession || zeroFgSession->IsSupported();
+}
+
+bool DisplayX::isZeroFgActive() const {
+    return zeroFgSession && zeroFgSession->IsActive();
+}
+
+uint64_t DisplayX::getZeroFgGeneratedFrames() const {
+    return zeroFgSession ? zeroFgSession->GetGeneratedFrameCount() : 0ull;
 }

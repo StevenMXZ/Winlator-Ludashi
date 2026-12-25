@@ -377,7 +377,109 @@ public class XServerView extends XServerRendererView implements SurfaceHolder.Ca
 
     public native void nativeSetStretchMode(int mode);
 
+    private boolean displayXFrameGenRequested = false;
+    private boolean displayXFrameGenEnabled = false;
+    private int displayXFrameGenMultiplier = 2;
+    private int displayXFrameGenTargetRate = -1;
+    private int displayXFrameGenFlowScale = 70;
+    private float displayXFrameGenRefresh = 60f;
+
+    public void setDisplayXRendererDriver(String driverPath, String libraryName, String nativeLibDir) {
+        nativeSetRendererDriver(driverPath != null ? driverPath : "",
+                libraryName != null ? libraryName : "",
+                nativeLibDir != null ? nativeLibDir : "");
+    }
+
+    public boolean configureDisplayXFrameGeneration(boolean enabled, int multiplier, int targetRate,
+                                                    int flowScalePercent, float refreshRate) {
+        displayXFrameGenRequested = enabled;
+        displayXFrameGenMultiplier = Math.max(2, Math.min(4, multiplier));
+        displayXFrameGenTargetRate = Math.max(-1, targetRate);
+        displayXFrameGenFlowScale = Math.max(25, Math.min(100, flowScalePercent));
+        displayXFrameGenRefresh = refreshRate >= 1f ? refreshRate : 60f;
+        boolean active = nativeConfigureFrameGeneration(displayXFrameGenRequested,
+                displayXFrameGenMultiplier, displayXFrameGenTargetRate,
+                displayXFrameGenFlowScale, displayXFrameGenRefresh);
+        displayXFrameGenEnabled = enabled && active;
+        if (enabled && !active) displayXFrameGenRequested = false;
+        return !enabled || displayXFrameGenEnabled;
+    }
+
+    public boolean setDisplayXFrameGenerationEnabled(boolean enabled) {
+        return configureDisplayXFrameGeneration(enabled, displayXFrameGenMultiplier,
+                displayXFrameGenTargetRate, displayXFrameGenFlowScale, displayXFrameGenRefresh);
+    }
+
+    public void setDisplayXFrameGenerationSettings(int multiplier, int targetRate, int flowScalePercent) {
+        configureDisplayXFrameGeneration(displayXFrameGenRequested, multiplier, targetRate,
+                flowScalePercent, displayXFrameGenRefresh);
+    }
+
+    private Runnable displayXFrameGenStateListener;
+    private VulkanRendererControls displayXFrameGenControls;
+
+    public VulkanRendererControls getDisplayXFrameGenControls() {
+        if (displayXFrameGenControls == null) {
+            displayXFrameGenControls = new VulkanRendererControls() {
+                @Override public void setFilterMode(int mode) {}
+                @Override public void setPostFXMode(int mode) {}
+                @Override public void setStretchMode(int mode) {}
+                @Override public void setSharpness(float sharpness) {}
+                @Override public void setFpsLimit(int fps) {}
+                @Override public void setFrameGenerationEngine(String engine) {}
+                @Override public String getFrameGenerationEngine() { return "zerofg"; }
+                @Override public void setFrameGenerationConfig(boolean enabled, String cachePath, int multiplier,
+                        int targetRate, int flowScalePercent, float refreshRate) {
+                    configureDisplayXFrameGeneration(enabled, multiplier, targetRate, flowScalePercent, refreshRate);
+                    notifyDisplayXFrameGenState();
+                }
+                @Override public boolean setFrameGenerationEnabled(boolean enabled) {
+                    boolean ok = setDisplayXFrameGenerationEnabled(enabled);
+                    notifyDisplayXFrameGenState();
+                    return ok;
+                }
+                @Override public void setFrameGenerationSettings(int multiplier, int targetRate, int flowScalePercent) {
+                    setDisplayXFrameGenerationSettings(multiplier, targetRate, flowScalePercent);
+                    notifyDisplayXFrameGenState();
+                }
+                @Override public int getFrameGenerationMultiplier() { return getDisplayXFrameGenerationMultiplier(); }
+                @Override public int getFrameGenerationTargetRate() { return getDisplayXFrameGenerationTargetRate(); }
+                @Override public int getFrameGenerationFlowScale() { return getDisplayXFrameGenerationFlowScale(); }
+                @Override public boolean isFrameGenerationEnabled() { return isDisplayXFrameGenerationEnabled(); }
+                @Override public boolean isFrameGenerationRequested() { return isDisplayXFrameGenerationRequested(); }
+                @Override public long getGeneratedFrameCount() { return getDisplayXGeneratedFrameCount(); }
+                @Override public void setOnFrameGenerationStateChangedListener(Runnable listener) {
+                    displayXFrameGenStateListener = listener;
+                    notifyDisplayXFrameGenState();
+                }
+            };
+        }
+        return displayXFrameGenControls;
+    }
+
+    private void notifyDisplayXFrameGenState() {
+        Runnable l = displayXFrameGenStateListener;
+        if (l != null) post(l);
+    }
+
+    public boolean isDisplayXFrameGenerationRequested() { return displayXFrameGenRequested; }
+    public boolean isDisplayXFrameGenerationEnabled() { return displayXFrameGenEnabled && nativeIsFrameGenerationEnabled(); }
+    public int getDisplayXFrameGenerationMultiplier() { return displayXFrameGenMultiplier; }
+    public int getDisplayXFrameGenerationTargetRate() { return displayXFrameGenTargetRate; }
+    public int getDisplayXFrameGenerationFlowScale() { return displayXFrameGenFlowScale; }
+    public long getDisplayXGeneratedFrameCount() { return nativeGetGeneratedFrameCount(); }
+
     public native void nativeSetUpscaler(int mode, float sharpness);
+
+    public native void nativeSetRendererDriver(String driverPath, String libraryName, String nativeLibDir);
+
+    public native boolean nativeConfigureFrameGeneration(boolean enabled, int multiplier, int targetRate, int flowScale, float refreshRate);
+
+    public native boolean nativeIsFrameGenerationSupported();
+
+    public native boolean nativeIsFrameGenerationEnabled();
+
+    public native long nativeGetGeneratedFrameCount();
     @Override
     public void nativeCompositeRedirect(int srcDrawableId, int dstDrawableId, short dstX, short dstY) {
         criticalCompositeRedirect(srcDrawableId, dstDrawableId, dstX, dstY);

@@ -208,7 +208,11 @@ private class ShortcutEditorStateV2(val shortcut: Shortcut) {
     var fpsLimit by mutableStateOf(com.winlator.cmod.widget.FpsLimitSettings.read(container, shortcut))
     var framePacing by mutableStateOf(com.winlator.cmod.core.VulkanPacer.isEnabled(container, shortcut))
     var frameGenEngine by mutableStateOf(
-        if (shortcut.getExtra("frameGenEngine", container.getExtra("frameGenEngine", "lsfg")) == "wfg") "wfg" else "lsfg"
+        when (shortcut.getExtra("frameGenEngine", container.getExtra("frameGenEngine", "lsfg"))) {
+            "wfg" -> "wfg"
+            "zerofg" -> "zerofg"
+            else -> "lsfg"
+        }
     )
     var frameGenEnabled by mutableStateOf(
         shortcut.getExtra("frameGen", container.getExtra("frameGen", "0")) == "1"
@@ -1275,6 +1279,13 @@ private fun LazyListScope.ShortcutCategoryV2(
                                 s.saveRenderer()
                             }
                         }
+                        catalog?.let { c ->
+                            SettingsDivider()
+                            SettingMappedChoice(uiStr(R.string.ui_renderer_driver), s.rendererDriver, c.rendererDrivers) {
+                                s.rendererDriver = it
+                                s.saveRenderer()
+                            }
+                        }
                     } else {
                         if (s.renderer != "EGL") {
                             SettingsDivider()
@@ -1299,7 +1310,7 @@ private fun LazyListScope.ShortcutCategoryV2(
                     }
                 }
             }
-            if (s.renderer == "Vulkan") {
+            if (s.renderer == "Vulkan" || s.renderer == "DisplayX") {
                 item(key = "video-1") {
                     FrameGenerationSettings(
                         engine = s.frameGenEngine,
@@ -1327,6 +1338,7 @@ private fun LazyListScope.ShortcutCategoryV2(
                             s.frameGenFlowScale = it
                             s.extra("frameGenFlowScale", it.toString())
                         },
+                        isDisplayX = s.renderer == "DisplayX",
                     )
                 }
             }

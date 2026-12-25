@@ -13,6 +13,8 @@
 #include "vk_dispatch.h"
 #include "lsfg/vkr_lsfg.h"
 #include "wfg/vkr_wfg.h"
+#include "zerofg/vkr_zerofg.h"
+#include "../zerofg/zerofg_caps.hpp"
 #include "window_vert.h"
 #include "window_frag.h"
 #include "window_sgsr_frag.h"
@@ -132,6 +134,7 @@ VulkanRendererContext::~VulkanRendererContext() {
     dirtyCV.notify_all();
     if (renderThread.joinable()) renderThread.join();
     std::lock_guard<std::mutex> lk(renderMutex);
+    if (zeroFg) vkr_zerofg_flush(zeroFg);
     vk_.DeviceWaitIdle(device);
     for (auto& [id, wt] : texMap) destroyWinTex(wt);
     texMap.clear();
@@ -287,6 +290,10 @@ void VulkanRendererContext::loadDeviceDispatch() {
 
     vk_.GetAndroidHardwareBufferPropertiesANDROID =
         (PFN_vkGetAndroidHardwareBufferPropertiesANDROID)d("vkGetAndroidHardwareBufferPropertiesANDROID");
+    vk_.GetRefreshCycleDurationGOOGLE =
+        (PFN_vkGetRefreshCycleDurationGOOGLE)d("vkGetRefreshCycleDurationGOOGLE");
+    vk_.GetPastPresentationTimingGOOGLE =
+        (PFN_vkGetPastPresentationTimingGOOGLE)d("vkGetPastPresentationTimingGOOGLE");
 }
 
 void VulkanRendererContext::createInstance() {
@@ -462,11 +469,20 @@ void VulkanRendererContext::createLogicalDevice() {
         throw std::runtime_error("reading Vulkan device extensions");
 
     bool hasForeignQueue = false;
+    bool hasDisplayTiming = false;
+    bool hasFilterCubicExt = false;
+    bool hasFilterCubicImg = false;
     for (const auto& ext : availableExts) {
         RLOG("Available Vulkan device extension: %s (specVersion=%u)",
              ext.extensionName, ext.specVersion);
         if (strcmp(ext.extensionName, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME) == 0)
             hasForeignQueue = true;
+        else if (strcmp(ext.extensionName, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME) == 0)
+            hasDisplayTiming = true;
+        else if (strcmp(ext.extensionName, VK_EXT_FILTER_CUBIC_EXTENSION_NAME) == 0)
+            hasFilterCubicExt = true;
+        else if (strcmp(ext.extensionName, VK_IMG_FILTER_CUBIC_EXTENSION_NAME) == 0)
+            hasFilterCubicImg = true;
     }
     if (!hasForeignQueue) {
         RLOG_E("AHB requires VK_EXT_queue_family_foreign, but the selected Vulkan device does not advertise it");
@@ -478,11 +494,32 @@ void VulkanRendererContext::createLogicalDevice() {
         VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME,
         VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME
     };
+    if (hasDisplayTiming) {
+        extList.push_back(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
+        displayTimingSupported = true;
+    }
+    bool filterCubicEnabled = false;
+    if (hasFilterCubicExt) {
+        extList.push_back(VK_EXT_FILTER_CUBIC_EXTENSION_NAME);
+        filterCubicEnabled = true;
+    } else if (hasFilterCubicImg) {
+        extList.push_back(VK_IMG_FILTER_CUBIC_EXTENSION_NAME);
+        filterCubicEnabled = true;
+    }
     for (const char* ext : extList)
         RLOG("Enabled Vulkan device extension: %s", ext);
 
     VkPhysicalDeviceProperties props{};
     vk_.GetPhysicalDeviceProperties(physicalDevice, &props);
+
+    uint32_t instApiVer = VK_API_VERSION_1_3;
+    auto enumInstVer = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
+        gipa(nullptr, "vkEnumerateInstanceVersion"));
+    uint32_t loaderVer = VK_API_VERSION_1_0;
+    if (enumInstVer && enumInstVer(&loaderVer) == VK_SUCCESS)
+        instApiVer = std::min(instApiVer, loaderVer);
+    const auto zfgProbe = ludashi::zerofg_host::ProbeZeroFgFeatures(
+        gipa, instance, physicalDevice, instApiVer);
 
     VkPhysicalDeviceShaderFloat16Int8Features float16Probe{};
     float16Probe.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES;
@@ -531,27 +568,60 @@ void VulkanRendererContext::createLogicalDevice() {
         frameGenCompositeFormatSupported &&
         featureProbe.features.shaderStorageImageExtendedFormats == VK_TRUE;
 
+    zeroFgDeviceSupported = graphicsQueueSupportsCompute && frameGenCompositeFormatSupported &&
+        zfgProbe.meetsMinimumRequirements();
+
     VkPhysicalDeviceFeatures enabledFeatures{};
-    if (wfgDeviceSupported)
+    if (wfgDeviceSupported || zeroFgDeviceSupported)
         enabledFeatures.shaderStorageImageExtendedFormats = VK_TRUE;
     VkPhysicalDeviceVulkanMemoryModelFeatures memoryModelEnable{};
     memoryModelEnable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES;
     VkPhysicalDeviceShaderFloat16Int8Features float16Enable{};
     float16Enable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES;
+    VkPhysicalDeviceVulkan13Features vk13Enable{};
+    vk13Enable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
     void* featureChain = nullptr;
+    bool float16Enabled = false;
+    bool sync2Enabled = false;
+    bool maint4Enabled = false;
+    bool sscEnabled = false;
+    bool fullSgEnabled = false;
     if (frameGenDeviceSupported) {
         enabledFeatures.shaderStorageImageWriteWithoutFormat = VK_TRUE;
         enabledFeatures.shaderStorageImageExtendedFormats = VK_TRUE;
         memoryModelEnable.vulkanMemoryModel = VK_TRUE;
         memoryModelEnable.pNext = featureChain;
         featureChain = &memoryModelEnable;
-        if (float16Probe.shaderFloat16 == VK_TRUE) {
-            float16Enable.shaderFloat16 = VK_TRUE;
-            float16Enable.pNext = featureChain;
-            featureChain = &float16Enable;
-            frameGenShaderFloat16 = true;
-        }
     }
+    if ((frameGenDeviceSupported || zeroFgDeviceSupported) &&
+        (float16Probe.shaderFloat16 == VK_TRUE || zfgProbe.float16Supported)) {
+        float16Enable.shaderFloat16 = VK_TRUE;
+        float16Enable.pNext = featureChain;
+        featureChain = &float16Enable;
+        frameGenShaderFloat16 = true;
+        float16Enabled = true;
+    }
+    if (zeroFgDeviceSupported) {
+        vk13Enable.synchronization2 = VK_TRUE;
+        sync2Enabled = true;
+        if (zfgProbe.maintenance4Supported) {
+            vk13Enable.maintenance4 = VK_TRUE;
+            maint4Enabled = true;
+        }
+        if (zfgProbe.subgroupSizeControlSupported) {
+            vk13Enable.subgroupSizeControl = VK_TRUE;
+            sscEnabled = true;
+        }
+        if (zfgProbe.computeFullSubgroupsSupported) {
+            vk13Enable.computeFullSubgroups = VK_TRUE;
+            fullSgEnabled = true;
+        }
+        vk13Enable.pNext = featureChain;
+        featureChain = &vk13Enable;
+    }
+    zeroFgCaps = ludashi::zerofg_host::BuildZeroFgCapabilities(
+        zfgProbe, sync2Enabled, enabledFeatures.shaderStorageImageExtendedFormats == VK_TRUE,
+        float16Enabled, maint4Enabled, sscEnabled, fullSgEnabled, filterCubicEnabled);
 
     VkDeviceCreateInfo ci{}; ci.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     ci.pQueueCreateInfos=&qi; ci.queueCreateInfoCount=1;
@@ -629,7 +699,12 @@ void VulkanRendererContext::createSwapchain() {
                                frameGenCompositeFormatSupported;
     const bool wantsFrameGen = frameGenRequested && frameGenerationDeviceSupported() && frameGenSurfaceSupported;
 
+    zeroFgSwapchainMinImages = caps.minImageCount;
     uint32_t imgCount=caps.minImageCount+1;
+    if (wantsFrameGen && frameGenEngine == 2) {
+        const uint32_t desiredImages = std::max(caps.minImageCount + 2u, 5u);
+        imgCount = std::max(imgCount, desiredImages);
+    }
     if (caps.maxImageCount>0&&imgCount>caps.maxImageCount) imgCount=caps.maxImageCount;
 
     uint32_t pmCount=0;
@@ -1077,6 +1152,7 @@ void VulkanRendererContext::createSyncObjects() {
 }
 
 void VulkanRendererContext::cleanupSwapchain() {
+    if (zeroFg) vkr_zerofg_flush(zeroFg);
 #ifdef LUDASHI_NATIVE_X11
     // All callers drain GPU work before destroying the swapchain.
     nativeCommands.Clear([&](VkCommandBuffer cb) { vk_.FreeCommandBuffers(device, cmdPool, 1, &cb); });
@@ -1132,7 +1208,9 @@ uint32_t VulkanRendererContext::frameGenCapacity() const {
 
 bool VulkanRendererContext::frameGenerationActive() const {
     if (!frameGenRequested || !frameGenerationDeviceSupported() || !frameGenSurfaceSupported ||
-        !frameGenPrepared || (frameGenEngine == 1 ? !wfg : !frameGen) || frameGenCapacity() == 0 ||
+        !frameGenPrepared ||
+        (frameGenEngine == 2 ? !zeroFg : (frameGenEngine == 1 ? !wfg : !frameGen)) ||
+        frameGenCapacity() == 0 ||
         frameGenRenderDoneSems.size() != swapchainImages.size()) {
         return false;
     }
@@ -1140,7 +1218,7 @@ bool VulkanRendererContext::frameGenerationActive() const {
         for (uint32_t i = 0; i < frameGenCapacity(); ++i)
             if (buffers[i] == VK_NULL_HANDLE) return false;
     const uint32_t requiredTargets = MAX_FRAMES_IN_FLIGHT +
-        (frameGenSwapchainStorage ? 0u : frameGenCapacity());
+        ((frameGenSwapchainStorage || frameGenEngine == 2) ? 0u : frameGenCapacity());
     return frameGenTargets.size() >= requiredTargets;
 }
 
@@ -1225,6 +1303,7 @@ bool VulkanRendererContext::createFrameGenTargets(uint32_t count) {
 void VulkanRendererContext::destroyFrameGenTargets() {
     if (frameGen) vkr_lsfg_forget_targets(frameGen);
     if (wfg) vkr_wfg_forget_targets(wfg);
+    if (zeroFg) vkr_zerofg_forget_targets(zeroFg);
     for (FrameGenTarget& target : frameGenTargets) {
         if (target.framebuffer != VK_NULL_HANDLE)
             vk_.DestroyFramebuffer(device, target.framebuffer, nullptr);
@@ -1247,6 +1326,7 @@ void VulkanRendererContext::destroyFrameGeneration() {
     }
     frameGenPrepared = false;
     if (wfg) { vkr_wfg_destroy(wfg); wfg = nullptr; }
+    if (zeroFg) { vkr_zerofg_destroy(zeroFg); zeroFg = nullptr; }
     frameGenGeneratedFrames.store(0, std::memory_order_relaxed);
 }
 
@@ -1255,6 +1335,22 @@ bool VulkanRendererContext::ensureFrameGenerationResources() {
         (frameGenEngine == 0 && frameGenCachePath.empty()) || frameGenCapacity() == 0) {
         frameGenPrepared = false;
         return false;
+    }
+
+    if (frameGenEngine == 2) {
+        if (!zeroFg) {
+            zeroFg = vkr_zerofg_create(gipa, instance, physicalDevice, device,
+                                       zeroFgCaps, &queueMutex, displayTimingSupported,
+                                       &frameGenGeneratedFrames);
+        }
+        if (!zeroFg) return false;
+        vkr_zerofg_configure(zeroFg, frameGenMultiplier, frameGenTargetRate,
+                             static_cast<uint32_t>(std::lround(frameGenFlowScale * 100.f)),
+                             frameGenRefreshRate);
+        if (!createFrameGenTargets(MAX_FRAMES_IN_FLIGHT)) return false;
+        vkr_zerofg_forget_targets(zeroFg);
+        frameGenPrepared = vkr_zerofg_prepare(zeroFg, swapchainExt.width, swapchainExt.height, swapchainFmt);
+        return frameGenPrepared;
     }
 
     if (frameGenEngine == 1) {
@@ -1960,7 +2056,11 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
     if (surfaceDetached.load(std::memory_order_acquire)) return;
     if (surfaceWidth==0||surfaceHeight==0) { swapchainRetryPending.store(true); return; }
 
+    if (zeroFg && frameGenEngine == 2 && vkr_zerofg_take_swapchain_error(zeroFg)) {
+        fbResized.store(true);
+    }
     if (fbResized.load()) {
+        if (zeroFg) vkr_zerofg_flush(zeroFg);
         for (auto& f:inFlightFences) vk_.WaitForFences(device,1,&f,VK_TRUE,UINT64_MAX);
         vk_.DeviceWaitIdle(device);
         cleanupSwapchain();
@@ -1996,6 +2096,9 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
         fbResized.store(true);
         swapchainRetryPending.store(true);
         return;
+    }
+    if (zeroFg && frameGenEngine == 2) {
+        vkr_zerofg_wait_pending(zeroFg, MAX_FRAMES_IN_FLIGHT - 1);
     }
     bool currentFenceWaited = false;
 #ifdef LUDASHI_NATIVE_X11
@@ -2096,16 +2199,31 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
     framePendingAHB.clear();
     framePendingTex.clear();
 
+    uint64_t zeroFgIssueNs = 0;
+    zeroFgActivePlan = {};
+    zeroFgAcquiredCount = 0;
+
     {
         std::lock_guard<std::mutex> lk(renderMutex);
 
-        // WFG samples the committed source count under the same lock as the
+        // WFG and ZeroFG sample the committed source count under the same lock as the
         // textures. Java publishes it with content; X++ has finished late latch.
         if (useFrameGeneration && frameGenEngine == 1) {
             generatedCount = std::min({vkr_wfg_plan(wfg, frameGenCapacity(),
                 frameGenSourceFrames.load(std::memory_order_relaxed), frameGenRefreshRate),
                 frameGenCapacity(), MAX_FRAMEGEN_GENERATIONS});
             if (!vkr_wfg_needs_history(wfg)) useFrameGeneration = false;
+        } else if (useFrameGeneration && frameGenEngine == 2) {
+            const uint32_t extraAvail = swapchainImages.size() > zeroFgSwapchainMinImages
+                ? static_cast<uint32_t>(swapchainImages.size() - zeroFgSwapchainMinImages)
+                : 0u;
+            const uint32_t freeImages = std::min(extraAvail + 1u, frameGenCapacity() + 1u);
+            generatedCount = std::min({
+                vkr_zerofg_plan(zeroFg, swapchain, freeImages,
+                    frameGenSourceFrames.load(std::memory_order_relaxed),
+                    frameGenRefreshRate, &zeroFgActivePlan, &zeroFgIssueNs),
+                frameGenCapacity(), MAX_FRAMEGEN_GENERATIONS});
+            if (!vkr_zerofg_needs_history(zeroFg)) useFrameGeneration = false;
         }
 
         // Pin the draw list before releasing renderMutex: removeWindow may run
@@ -2267,6 +2385,29 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
         nativeMetrics.bypassEffects += useFrameGeneration;
     }
 #endif
+    if (useFrameGeneration && frameGenEngine == 2 && generatedCount > 0) {
+        constexpr uint64_t kZeroFgAcquireTimeoutNs = 4ull * 1000 * 1000;
+        for (uint32_t g = 0; g < generatedCount && g < MAX_FRAMEGEN_GENERATIONS; ++g) {
+            uint32_t nextIdx = 0;
+            const VkResult acq = vk_.AcquireNextImageKHR(
+                device, swapchain, kZeroFgAcquireTimeoutNs,
+                frameGenAcquireSems[currentFrame][g], VK_NULL_HANDLE, &nextIdx);
+            if (acq == VK_ERROR_OUT_OF_DATE_KHR || acq == VK_ERROR_SURFACE_LOST_KHR) {
+                fbResized.store(true);
+                break;
+            }
+            if ((acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) || nextIdx >= swapchainImages.size()) {
+                break;
+            }
+            if (imgInFlight[nextIdx] != VK_NULL_HANDLE &&
+                imgInFlight[nextIdx] != inFlightFences[currentFrame] &&
+                (!vk_.GetFenceStatus || vk_.GetFenceStatus(device, imgInFlight[nextIdx]) == VK_NOT_READY)) {
+                vk_.WaitForFences(device, 1, &imgInFlight[nextIdx], VK_TRUE, UINT64_MAX);
+            }
+            imgInFlight[nextIdx] = inFlightFences[currentFrame];
+            zeroFgAcquiredImages[zeroFgAcquiredCount++] = nextIdx;
+        }
+    }
     if (!reuseCommand) {
 #ifdef LUDASHI_NATIVE_X11
         vk_.ResetCommandBuffer(selectedCommand, 0);
@@ -2284,24 +2425,46 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
     if (nativeTrace) nativeMetrics.RecordStage(NativeVulkanMetrics::Record, nativeRecordStart);
 #endif
 
-    VkSemaphore wSem[]={imgAvailSems[currentFrame]};
-    VkSemaphore sSem[]={useFrameGeneration ? frameGenRenderDoneSems[imgIdx] : renderDoneSems[imgIdx]};
-    VkPipelineStageFlags waitStage=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    VkSemaphore waitSems[1 + MAX_FRAMEGEN_GENERATIONS];
+    VkPipelineStageFlags waitStages[1 + MAX_FRAMEGEN_GENERATIONS];
+    VkSemaphore signalSems[1 + MAX_FRAMEGEN_GENERATIONS];
+    uint32_t waitCount = 1;
+    uint32_t signalCount = 1;
+    waitSems[0] = imgAvailSems[currentFrame];
+    VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     if (useFrameGeneration) {
-        waitStage=VK_PIPELINE_STAGE_TRANSFER_BIT;
-        if (frameGenSwapchainStorage) waitStage|=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        if (frameGenSwapchainStorage || frameGenEngine == 2) waitStage |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     }
-    VkPipelineStageFlags wStage[]={waitStage};
+    waitStages[0] = waitStage;
+    if (useFrameGeneration && frameGenEngine == 2) {
+        for (uint32_t g = 0; g < zeroFgAcquiredCount; ++g) {
+            waitSems[waitCount] = frameGenAcquireSems[currentFrame][g];
+            waitStages[waitCount] = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+            ++waitCount;
+        }
+        signalCount = 0;
+        for (uint32_t g = 0; g < zeroFgAcquiredCount; ++g) {
+            signalSems[signalCount++] = frameGenRenderDoneSems[zeroFgAcquiredImages[g]];
+        }
+        signalSems[signalCount++] = renderDoneSems[imgIdx];
+    } else {
+        signalSems[0] = useFrameGeneration ? frameGenRenderDoneSems[imgIdx] : renderDoneSems[imgIdx];
+    }
     VkSubmitInfo si{}; si.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    si.waitSemaphoreCount=1; si.pWaitSemaphores=wSem; si.pWaitDstStageMask=wStage;
+    si.waitSemaphoreCount=waitCount; si.pWaitSemaphores=waitSems; si.pWaitDstStageMask=waitStages;
     si.commandBufferCount=1; si.pCommandBuffers=&selectedCommand;
-    si.signalSemaphoreCount=1; si.pSignalSemaphores=sSem;
+    si.signalSemaphoreCount=signalCount; si.pSignalSemaphores=signalSems;
 
     vk_.ResetFences(device,1,&inFlightFences[currentFrame]);
 #ifdef LUDASHI_NATIVE_X11
     const auto nativeSubmitStart = nativeTrace ? NativeClock::now() : NativeClock::time_point{};
 #endif
-    const VkResult submitResult = vk_.QueueSubmit(graphicsQueue,1,&si,inFlightFences[currentFrame]);
+    VkResult submitResult = VK_SUCCESS;
+    {
+        std::lock_guard<std::mutex> qlk(queueMutex);
+        submitResult = vk_.QueueSubmit(graphicsQueue,1,&si,inFlightFences[currentFrame]);
+    }
 #ifdef LUDASHI_NATIVE_X11
     if (nativeTrace) nativeMetrics.RecordStage(NativeVulkanMetrics::Submit, nativeSubmitStart);
 #endif
@@ -2335,14 +2498,59 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
                 it->second.needsTransition=false;
         }
     }
+
+    if (useFrameGeneration && frameGenEngine == 2 && zeroFg) {
+        ludashi::zerofg_host::VkPresentJob job{};
+        job.queue = graphicsQueue;
+        job.swapchain = swapchain;
+        job.fence = inFlightFences[currentFrame];
+        job.issueNs = zeroFgIssueNs;
+        for (uint32_t g = 0; g < zeroFgAcquiredCount && job.count < ludashi::zerofg_host::VkPresentJob::kMaxOutputs - 1; ++g) {
+            const uint64_t desiredNs = g < zeroFgActivePlan.generatedCount
+                ? zeroFgActivePlan.outputs[g].present_ns : 0ull;
+            auto& o = job.outputs[job.count++];
+            o.imageIndex = zeroFgAcquiredImages[g];
+            o.waitSemaphore = frameGenRenderDoneSems[o.imageIndex];
+            o.desiredNs = desiredNs;
+            o.presentId = displayTimingSupported ? vkr_zerofg_alloc_present_id(zeroFg, desiredNs, false) : 0u;
+            o.isReal = false;
+        }
+        const uint64_t realDesiredNs = zeroFgActivePlan.totalOutputs > 0
+            ? zeroFgActivePlan.outputs[zeroFgActivePlan.totalOutputs - 1].present_ns : 0ull;
+        auto& realOut = job.outputs[job.count++];
+        realOut.imageIndex = imgIdx;
+        realOut.waitSemaphore = renderDoneSems[imgIdx];
+        realOut.desiredNs = realDesiredNs;
+        realOut.presentId = displayTimingSupported ? vkr_zerofg_alloc_present_id(zeroFg, realDesiredNs, true) : 0u;
+        realOut.isReal = true;
+
+        vkr_zerofg_push_present(zeroFg, job);
+#ifdef LUDASHI_NATIVE_X11
+        pipelinePresented = true;
+        if (nativeTrace) {
+            ++nativeMetrics.frames;
+            reportNativeMetrics();
+        }
+#endif
+        currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
+        return;
+    }
+
+    if (zeroFg && frameGenEngine == 2) {
+        vkr_zerofg_flush(zeroFg);
+    }
+
     VkSwapchainKHR scs[]={swapchain};
     VkPresentInfoKHR pi{}; pi.sType=VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-    pi.waitSemaphoreCount=1; pi.pWaitSemaphores=sSem; pi.swapchainCount=1; pi.pSwapchains=scs; pi.pImageIndices=&imgIdx;
+    pi.waitSemaphoreCount=1; pi.pWaitSemaphores=signalSems; pi.swapchainCount=1; pi.pSwapchains=scs; pi.pImageIndices=&imgIdx;
 
 #ifdef LUDASHI_NATIVE_X11
     const auto nativePresentStart = nativeTrace ? NativeClock::now() : NativeClock::time_point{};
 #endif
-    res = vk_.QueuePresentKHR(graphicsQueue, &pi);
+    {
+        std::lock_guard<std::mutex> qlk(queueMutex);
+        res = vk_.QueuePresentKHR(graphicsQueue, &pi);
+    }
 #ifdef LUDASHI_NATIVE_X11
     if (nativeTrace) {
         nativeMetrics.RecordStage(NativeVulkanMetrics::Present, nativePresentStart);
@@ -2463,6 +2671,7 @@ void VulkanRendererContext::detachSurface() {
     surfaceDetached.store(true, std::memory_order_release);
     dirtyCV.notify_all();
     { std::unique_lock<std::shared_mutex> frameLock(frameMutex); }
+    if (zeroFg) vkr_zerofg_flush(zeroFg);
     vk_.DeviceWaitIdle(device);
     cleanupSwapchain();
     if (surface != VK_NULL_HANDLE) {
@@ -2559,7 +2768,7 @@ void VulkanRendererContext::updateWindowContent(int64_t id, void* px, short w, s
         auto it=texMap.find(id);
         if (it!=texMap.end()) it->second.dirty=true;
 #ifndef LUDASHI_NATIVE_X11
-        if (frameGenRequested && frameGenEngine == 1)
+        if (frameGenRequested && (frameGenEngine == 1 || frameGenEngine == 2))
             frameGenSourceFrames.store(wfgPendingSourceFrames.load(std::memory_order_relaxed),
                                        std::memory_order_relaxed);
 #endif
@@ -2601,7 +2810,7 @@ void VulkanRendererContext::updateWindowContentAHB(int64_t id, AHardwareBuffer* 
     wt.isAHB = true; wt.ahb  = ahb; wt.w = src.w; wt.h = src.h;
     wt.needsTransition = false; // The first-use layout belongs to the cached VkImage.
 #ifndef LUDASHI_NATIVE_X11
-        if (frameGenRequested && frameGenEngine == 1)
+        if (frameGenRequested && (frameGenEngine == 1 || frameGenEngine == 2))
             frameGenSourceFrames.store(wfgPendingSourceFrames.load(std::memory_order_relaxed),
                                        std::memory_order_relaxed);
 #endif
@@ -2947,6 +3156,7 @@ void VulkanRendererContext::configureFrameGeneration(bool enabled, const char* c
     // Disabled settings are only pending CPU state; no GPU drain or repaint.
     if ((!enabled && !requestChanged) || device == VK_NULL_HANDLE) return;
 
+    if (zeroFg) vkr_zerofg_flush(zeroFg);
     vk_.DeviceWaitIdle(device);
     if (!enabled || cacheChanged) destroyFrameGeneration();
 
@@ -3004,7 +3214,7 @@ void VulkanRendererContext::setFrameGenerationSourceCount(uint64_t count) {
 #ifndef LUDASHI_NATIVE_X11
     // Java sends its count immediately before the content JNI call. Do not
     // expose that count to WFG until the matching image is installed.
-    if (frameGenEngine == 1) {
+    if (frameGenEngine == 1 || frameGenEngine == 2) {
         wfgPendingSourceFrames.store(count, std::memory_order_relaxed);
         return;
     }

@@ -111,6 +111,8 @@ struct VkTable {
     PFN_vkCmdWriteTimestamp CmdWriteTimestamp;
 #endif
     PFN_vkGetAndroidHardwareBufferPropertiesANDROID GetAndroidHardwareBufferPropertiesANDROID;
+    PFN_vkGetRefreshCycleDurationGOOGLE GetRefreshCycleDurationGOOGLE;
+    PFN_vkGetPastPresentationTimingGOOGLE GetPastPresentationTimingGOOGLE;
 };
 
 #include <android/log.h>
@@ -134,6 +136,9 @@ struct VkTable {
 #include <shared_mutex>
 #include <condition_variable>
 
+#include "zerofg/backend_capabilities.h"
+#include "../zerofg/zerofg_engine.hpp"
+
 static constexpr uint32_t MAX_FRAMES_IN_FLIGHT = 2;
 static constexpr uint32_t MAX_FRAMEGEN_GENERATIONS = 3;
 static constexpr uint32_t MAX_FRAMEGEN_TARGETS =
@@ -141,6 +146,7 @@ static constexpr uint32_t MAX_FRAMEGEN_TARGETS =
 
 struct VkrLsfg;
 struct VkrWfg;
+struct VkrZeroFg;
 
 struct WindowPushConstants      { float ndcX0, ndcY0, ndcX1, ndcY1; int useTexAlpha;
                                   float _pad[7];
@@ -268,6 +274,7 @@ public:
     // Engine is selected before enabling and stays fixed for this session.
     void setFrameGenerationEngine(int engine);
     bool frameGenerationDeviceSupported() const {
+        if (frameGenEngine == 2) return zeroFgDeviceSupported;
         return frameGenEngine == 1 ? wfgDeviceSupported : frameGenDeviceSupported;
     }
     void processFrameGeneration(VkCommandBuffer cb, VkImage source, uint32_t generatedCount);
@@ -485,9 +492,18 @@ public:
     std::vector<FrameGenTarget> frameGenTargets;
     VkrLsfg* frameGen = nullptr;
     VkrWfg* wfg = nullptr;
-    int frameGenEngine = 0; // 0 = existing LSFG, 1 = WFG
+    VkrZeroFg* zeroFg = nullptr;
+    int frameGenEngine = 0; // 0 = existing LSFG, 1 = WFG, 2 = ZeroFG
     bool wfgDeviceSupported = false;
     bool wfgDispatchReady = false;
+    bool zeroFgDeviceSupported = false;
+    bool displayTimingSupported = false;
+    zerofg::Capabilities zeroFgCaps{};
+    ludashi::zerofg_host::ZeroFgPlan zeroFgActivePlan{};
+    uint32_t zeroFgAcquiredImages[MAX_FRAMEGEN_GENERATIONS] = {};
+    uint32_t zeroFgAcquiredCount = 0;
+    uint32_t zeroFgSwapchainMinImages = 0;
+    std::mutex queueMutex;
     std::string frameGenCachePath;
     bool frameGenDispatchReady = false;
     bool frameGenDeviceSupported = false;

@@ -230,7 +230,13 @@ private class ContainerEditorStateV2(
     var displayXPrecisePresentation by mutableStateOf(editing?.getDisplayXPrecisePresentation() ?: false)
     var fpsLimit by mutableStateOf(com.winlator.cmod.widget.FpsLimitSettings.read(editing, null))
     var framePacing by mutableStateOf(com.winlator.cmod.core.VulkanPacer.isEnabled(editing, null))
-    var frameGenEngine by mutableStateOf(if (editing?.getExtra("frameGenEngine", "lsfg") == "wfg") "wfg" else "lsfg")
+    var frameGenEngine by mutableStateOf(
+        when (editing?.getExtra("frameGenEngine", "lsfg")) {
+            "wfg" -> "wfg"
+            "zerofg" -> "zerofg"
+            else -> "lsfg"
+        }
+    )
     var frameGenEnabled by mutableStateOf((editing?.getExtra("frameGen", "0") ?: "0") == "1")
     var frameGenMultiplier by mutableIntStateOf(
         (editing?.getExtra("frameGenMultiplier", "2") ?: "2").toIntOrNull()?.coerceIn(2, 4) ?: 2
@@ -1077,6 +1083,11 @@ private fun LazyListScope.ContainerCategoryV2(
                                 s.displayXDynamicRange = it.lowercase()
                             }
                         }
+                        val dxRendererDrivers = catalog?.rendererDrivers ?: mapOf("system" to "System")
+                        SettingsDivider()
+                        SettingMappedChoice(uiStr(R.string.ui_renderer_driver), s.rendererDriver, dxRendererDrivers) {
+                            s.rendererDriver = it
+                        }
                     } else {
                         if (s.renderer != "EGL") {
                             SettingsDivider()
@@ -1104,7 +1115,7 @@ private fun LazyListScope.ContainerCategoryV2(
                     }
                 }
             }
-            if (s.renderer == "Vulkan") {
+            if (s.renderer == "Vulkan" || s.renderer == "DisplayX") {
                 item(key = "video-1") {
                     FrameGenerationSettings(
                         engine = s.frameGenEngine,
@@ -1117,6 +1128,7 @@ private fun LazyListScope.ContainerCategoryV2(
                         onMultiplierChanged = { s.frameGenMultiplier = it },
                         onTargetRateChanged = { s.frameGenTargetRate = it },
                         onFlowScaleChanged = { s.frameGenFlowScale = it },
+                        isDisplayX = s.renderer == "DisplayX",
                     )
                 }
             }

@@ -1,6 +1,7 @@
 #include "VulkanRendererContext.h"
 #include "VulkanRendererPipelineOpt.h"
 #include "lsfg/vkr_lsfg.h"
+#include "zerofg/vkr_zerofg.h"
 
 #include <algorithm>
 #include <cmath>
@@ -442,25 +443,58 @@ void VulkanRendererContext::recordCmdBuf(VkCommandBuffer cb, uint32_t imgIdx,
 
     if (useFrameGeneration) {
         FrameGenTarget& realTarget = frameGenTargets[currentFrame];
-        processFrameGeneration(cb, realTarget.image, generatedCount);
-        if (frameGenSwapchainStorage && generatedCount > 0) {
-            generateFrameGeneration(cb, 0, 0, swapchainImages[imgIdx], swapchainViews[imgIdx]);
-            transitionGeneratedSwapchainImage(cb, swapchainImages[imgIdx]);
-        } else {
-            for (uint32_t generation = 0; generation < generatedCount; generation++) {
-                const uint32_t targetIndex = MAX_FRAMES_IN_FLIGHT + generation;
-                FrameGenTarget& generatedTarget = frameGenTargets[targetIndex];
-                generateFrameGeneration(cb, generation, targetIndex,
-                                        generatedTarget.image, generatedTarget.view);
+        if (frameGenEngine == 2) {
+            processFrameGeneration(cb, realTarget.image, zeroFgAcquiredCount);
+            const VkImageUsageFlags scUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                (frameGenSwapchainStorage ? VK_IMAGE_USAGE_STORAGE_BIT : 0u);
+            for (uint32_t g = 0; g < zeroFgAcquiredCount; ++g) {
+                const uint32_t scIdx = zeroFgAcquiredImages[g];
+                const float phase = g < zeroFgActivePlan.generatedCount
+                    ? zeroFgActivePlan.outputs[g].phase : 0.5f;
+                transition(cb, swapchainImages[scIdx],
+                           VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                           VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+                if (!vkr_zerofg_generate_into(zeroFg, cb, g, phase,
+                                              swapchainImages[scIdx], swapchainViews[scIdx],
+                                              swapchainFmt, scUsage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                              swapchainExt.width, swapchainExt.height)) {
+                    VkImageCopy copy{};
+                    copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                    copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                    copy.extent = {swapchainExt.width, swapchainExt.height, 1};
+                    vk_.CmdCopyImage(cb, realTarget.image, VK_IMAGE_LAYOUT_GENERAL,
+                                     swapchainImages[scIdx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+                }
+                transition(cb, swapchainImages[scIdx],
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                           VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, 0,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                           VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
             }
-            const FrameGenTarget& firstOutput = generatedCount > 0
-                ? frameGenTargets[MAX_FRAMES_IN_FLIGHT]
-                : realTarget;
-            if (frameGenEngine == 1 && generatedCount > 0)
-                transition(cb, firstOutput.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                    VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-            copyFrameGenTarget(cb, firstOutput, swapchainImages[imgIdx]);
+            copyFrameGenTarget(cb, realTarget, swapchainImages[imgIdx]);
+        } else {
+            processFrameGeneration(cb, realTarget.image, generatedCount);
+            if (frameGenSwapchainStorage && generatedCount > 0) {
+                generateFrameGeneration(cb, 0, 0, swapchainImages[imgIdx], swapchainViews[imgIdx]);
+                transitionGeneratedSwapchainImage(cb, swapchainImages[imgIdx]);
+            } else {
+                for (uint32_t generation = 0; generation < generatedCount; generation++) {
+                    const uint32_t targetIndex = MAX_FRAMES_IN_FLIGHT + generation;
+                    FrameGenTarget& generatedTarget = frameGenTargets[targetIndex];
+                    generateFrameGeneration(cb, generation, targetIndex,
+                                            generatedTarget.image, generatedTarget.view);
+                }
+                const FrameGenTarget& firstOutput = generatedCount > 0
+                    ? frameGenTargets[MAX_FRAMES_IN_FLIGHT]
+                    : realTarget;
+                if (frameGenEngine == 1 && generatedCount > 0)
+                    transition(cb, firstOutput.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                        VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+                copyFrameGenTarget(cb, firstOutput, swapchainImages[imgIdx]);
+            }
         }
     }
 

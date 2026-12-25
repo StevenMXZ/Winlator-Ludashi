@@ -8,6 +8,45 @@ add_subdirectory(OpenXR-SDK)
 add_subdirectory(patchelf)
 add_subdirectory(adrenotools)
 
+include(FetchContent)
+if(DEFINED ENV{VULKAN_HEADERS} AND EXISTS "$ENV{VULKAN_HEADERS}/vulkan/vulkan.h")
+    set(ZEROFG_VULKAN_HEADERS_DIR "$ENV{VULKAN_HEADERS}" CACHE PATH "" FORCE)
+elseif(CMAKE_SYSROOT AND EXISTS "${CMAKE_SYSROOT}/usr/include/vulkan/vulkan.h")
+    set(ZEROFG_VULKAN_HEADERS_DIR "${CMAKE_SYSROOT}/usr/include" CACHE PATH "" FORCE)
+endif()
+set(ZEROFG_PREBUILT_SHADERS "ON" CACHE STRING "" FORCE)
+FetchContent_Declare(
+    zerofg
+    URL https://github.com/ZeroFGLabs/ZeroFG/archive/1e4b887c535d68d94051a9603026d04f60994e0b.tar.gz
+    URL_HASH SHA256=a7431054a0e3d9333b984c805c7008fcfe2d5bf156404b5cd5d542498f990f2a
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+FetchContent_MakeAvailable(zerofg)
+set_target_properties(zerofg PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+add_library(zerofg_host STATIC
+    winlator/renderer/zerofg/zerofg_engine.cpp
+    winlator/renderer/zerofg/zerofg_present_thread.cpp
+    winlator/renderer/zerofg/zerofg_displayx_pacer.cpp
+    winlator/renderer/zerofg/displayx_zerofg.cpp
+)
+set_target_properties(zerofg_host PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+)
+target_compile_options(zerofg_host PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -fvisibility=hidden)
+target_include_directories(zerofg_host PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/winlator/renderer
+)
+target_link_libraries(zerofg_host PUBLIC
+    zerofg::zerofg
+    adrenotools
+    log
+    android
+    dl
+)
+
 add_library(gpuusage SHARED gpuusage/kgsl_busy.c)
 
 # Shaders for Winlator Labs' offscreen rotating 3D cube benchmark.
@@ -89,7 +128,7 @@ add_library(winlator SHARED
 add_dependencies(winlator labs_cube_shaders effectcomposer_shaders)
 target_include_directories(winlator PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_options(winlator PRIVATE -Wall -Wextra)
-target_compile_features(winlator PRIVATE cxx_std_17)
+target_compile_features(winlator PRIVATE cxx_std_20)
 target_include_directories(winlator PRIVATE winlator/renderer winlator/renderer/effectcomposer winlator/renderer/effectcomposer/effects winlator/include)
 
 target_link_libraries(winlator
@@ -103,6 +142,7 @@ target_link_libraries(winlator
         GLESv3
         adrenotools
         vulkan
+        zerofg_host
 )
 
 # Add Fake Input library for controller emulation (loaded via LD_PRELOAD)
@@ -289,6 +329,7 @@ add_library(vulkan_renderer SHARED
         ${CMAKE_CURRENT_BINARY_DIR}/window_lsr_frag.h
         winlator/renderer/vulkan/VulkanRendererFilters.cpp
         winlator/renderer/vulkan/VulkanRendererWfg.cpp
+        winlator/renderer/vulkan/zerofg/vkr_zerofg.cpp
         winlator/renderer/vulkan/VulkanRendererPipelineOpt.cpp
         winlator/renderer/vulkan/vk_dispatch.c
 
@@ -319,7 +360,7 @@ add_library(vulkan_renderer SHARED
 )
 
 set_target_properties(vulkan_renderer PROPERTIES
-        CXX_STANDARD 17
+        CXX_STANDARD 20
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF
 )
@@ -333,6 +374,7 @@ target_compile_definitions(vulkan_renderer PRIVATE LSFG_DXBC_TRANSLATION=1)
 target_link_libraries(vulkan_renderer
         lsfg_dxbc
         wfg
+        zerofg_host
         log
         android
         vulkan

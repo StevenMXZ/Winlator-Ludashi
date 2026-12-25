@@ -801,6 +801,62 @@ Java_com_winlator_cmod_widget_XServerView_nativeSetUpscaler(JNIEnv *env, jobject
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_winlator_cmod_widget_XServerView_nativeSetRendererDriver(JNIEnv *env, jobject thiz,
+                                                                   jstring driverPath, jstring libraryName,
+                                                                   jstring nativeLibDir) {
+    (void)thiz;
+    std::string dp, lib, nld;
+    if (driverPath) {
+        const char *s = env->GetStringUTFChars(driverPath, nullptr);
+        if (s) { dp = s; env->ReleaseStringUTFChars(driverPath, s); }
+    }
+    if (libraryName) {
+        const char *s = env->GetStringUTFChars(libraryName, nullptr);
+        if (s) { lib = s; env->ReleaseStringUTFChars(libraryName, s); }
+    }
+    if (nativeLibDir) {
+        const char *s = env->GetStringUTFChars(nativeLibDir, nullptr);
+        if (s) { nld = s; env->ReleaseStringUTFChars(nativeLibDir, s); }
+    }
+    if (xserver.isDisplayX()) {
+        displayX.setZeroFgDriver(dp, lib, nld);
+    }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_winlator_cmod_widget_XServerView_nativeConfigureFrameGeneration(JNIEnv *env, jobject thiz,
+                                                                         jboolean enabled, jint multiplier,
+                                                                         jint targetRate, jint flowScale,
+                                                                         jfloat refreshRate) {
+    (void)env;
+    (void)thiz;
+    if (!xserver.isDisplayX()) return JNI_FALSE;
+    return displayX.configureZeroFg(enabled == JNI_TRUE, multiplier, targetRate, flowScale, refreshRate)
+        ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_winlator_cmod_widget_XServerView_nativeIsFrameGenerationSupported(JNIEnv *env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    return (xserver.isDisplayX() && displayX.isZeroFgSupported()) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_winlator_cmod_widget_XServerView_nativeIsFrameGenerationEnabled(JNIEnv *env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    return (xserver.isDisplayX() && displayX.isZeroFgActive()) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_winlator_cmod_widget_XServerView_nativeGetGeneratedFrameCount(JNIEnv *env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    return xserver.isDisplayX() ? static_cast<jlong>(displayX.getZeroFgGeneratedFrames()) : 0L;
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_winlator_cmod_widget_XServerView_registerNatives(JNIEnv* env, jclass type) {
     const JNINativeMethod methods[] = {
         {"nativePointerMove", "(II)V", reinterpret_cast<void*>(Java_com_winlator_cmod_widget_XServerView_nativePointerMove)},

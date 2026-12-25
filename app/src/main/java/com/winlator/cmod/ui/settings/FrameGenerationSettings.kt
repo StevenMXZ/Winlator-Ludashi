@@ -41,6 +41,7 @@ fun FrameGenerationSettings(
     onMultiplierChanged: (Int) -> Unit,
     onTargetRateChanged: (Int) -> Unit,
     onFlowScaleChanged: (Int) -> Unit,
+    isDisplayX: Boolean = false,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -80,19 +81,46 @@ fun FrameGenerationSettings(
     }
 
     SettingsCard {
-        val useWfg = engine == "wfg"
-        SettingChoice(uiStr(R.string.ui_frame_generation_engine), if (useWfg) "WFG" else "LSFG", listOf("LSFG", "WFG")) { selected ->
-            enableAfterImport = false
-            onEngineChanged(if (selected == "WFG") "wfg" else "lsfg")
-            // Switching to LSFG must not arm it without its imported shaders.
-            if (selected == "LSFG" && enabled && !refreshStatus()) onEnabledChanged(false)
+        val effectiveEngine = if (isDisplayX) "zerofg" else when (engine) {
+            "wfg" -> "wfg"
+            "zerofg" -> "zerofg"
+            else -> "lsfg"
         }
-        SettingsDivider()
-        SettingToggle(if (useWfg) uiStr(R.string.ui_enable_wfg_frame_generation) else uiStr(R.string.ui_enable_lsfg_frame_generation), enabled) { requested ->
+        val useWfg = effectiveEngine == "wfg"
+        val useZeroFg = effectiveEngine == "zerofg"
+        val needsLosslessDll = !useWfg && !useZeroFg
+
+        if (!isDisplayX) {
+            val currentLabel = when (effectiveEngine) {
+                "zerofg" -> "ZeroFG"
+                "wfg" -> "WFG"
+                else -> "LSFG"
+            }
+            SettingChoice(uiStr(R.string.ui_frame_generation_engine), currentLabel, listOf("LSFG", "WFG", "ZeroFG")) { selected ->
+                enableAfterImport = false
+                val nextId = when (selected) {
+                    "ZeroFG" -> "zerofg"
+                    "WFG" -> "wfg"
+                    else -> "lsfg"
+                }
+                onEngineChanged(nextId)
+                // Switching to LSFG must not arm it without its imported shaders.
+                if (nextId == "lsfg" && enabled && !refreshStatus()) onEnabledChanged(false)
+            }
+            SettingsDivider()
+        }
+
+        val toggleLabel = when {
+            useZeroFg -> "ZeroFG Frame Generation"
+            useWfg -> uiStr(R.string.ui_enable_wfg_frame_generation)
+            else -> uiStr(R.string.ui_enable_lsfg_frame_generation)
+        }
+        SettingToggle(toggleLabel, enabled) { requested ->
             if (!requested) {
                 enableAfterImport = false
                 onEnabledChanged(false)
-            } else if (useWfg || refreshStatus()) {
+            } else if (!needsLosslessDll || refreshStatus()) {
+                if (isDisplayX && engine != "zerofg") onEngineChanged("zerofg")
                 onEnabledChanged(true)
             } else {
                 enableAfterImport = true
@@ -129,7 +157,7 @@ fun FrameGenerationSettings(
             }
         }
 
-        if (!useWfg) {
+        if (needsLosslessDll) {
             SettingsDivider()
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),

@@ -215,6 +215,12 @@ internal fun ContainerRuntimePane(
                     if (displayXBypass) {
                     SettingChoice(uiStr(R.string.ui_dynamic_range), displayXRange.uppercase(), listOf("SDR", "HDR")) { displayXRange = it.lowercase(); container.setDisplayXDynamicRange(displayXRange); container.saveData() }
                     }
+                    catalog?.let { c ->
+                        SettingsDivider()
+                        SettingMappedChoice(uiStr(R.string.ui_renderer_driver), rendererDriverId, c.rendererDrivers) {
+                            rendererDriverId = it; container.setRendererDriverId(it); container.saveData()
+                        }
+                    }
                 } else {
                     if (renderer == "Vulkan") {
                         SettingsDivider()

@@ -128,7 +128,7 @@ u64 NativeScreen::SetVisualOptions(NativeVisualOptions options) {
     options.targetRate = std::clamp(options.targetRate, -1, 1000);
     options.flowScale = std::clamp(options.flowScale, 25, 100);
     options.refresh = std::isfinite(options.refresh) ? std::clamp(options.refresh, 24.f, 240.f) : 60.f;
-    options.frameGen = options.frameGen && (options.frameGenEngine == 1 || !options.frameGenCache.empty());
+    options.frameGen = options.frameGen && (options.frameGenEngine == 1 || options.frameGenEngine == 2 || !options.frameGenCache.empty());
     std::lock_guard lock(state);
     if (options == visualOptions) return visualRevision;
     visualOptions = std::move(options);
@@ -369,7 +369,7 @@ void NativeScreen::PostInvalidate(sp<PresentTicket> present) {
         }
         if (present) frame.requests.push_back(std::move(present));
     }
-    if (frameGenRequested.load(std::memory_order_relaxed) && visualOptions.frameGenEngine == 1)
+    if (frameGenRequested.load(std::memory_order_relaxed) && (visualOptions.frameGenEngine == 1 || visualOptions.frameGenEngine == 2))
         frame.frameGenSourceFrames = frameGenSources.load(std::memory_order_relaxed);
     latest = std::move(frame);
     sceneCurrent = true;
@@ -412,7 +412,7 @@ bool NativeScreen::PatchPresent(const sp<PresentTicket>& ticket, const sp<Presen
     } else if (!latest.requests.empty()) {
         latest.requests.clear();
     }
-    if (frameGenRequested.load(std::memory_order_relaxed) && visualOptions.frameGenEngine == 1)
+    if (frameGenRequested.load(std::memory_order_relaxed) && (visualOptions.frameGenEngine == 1 || visualOptions.frameGenEngine == 2))
         latest.frameGenSourceFrames = frameGenSources.load(std::memory_order_relaxed);
     // Do not wake a slot-blocked worker for every producer Present. It will
     // consume the newest snapshot after retirement notifies cv, or after Draw.
@@ -915,7 +915,7 @@ void NativeScreen::Worker() {
             // Select the scene under the lock returned by wait. No second slot
             // check or mutex round trip is required before claiming the frame.
             if (!recycled.empty()) { frame = std::move(recycled.back()); recycled.pop_back(); }
-            sampleFrameGenSources = visualOptions.frameGen && visualOptions.frameGenEngine != 1;
+            sampleFrameGenSources = visualOptions.frameGen && visualOptions.frameGenEngine == 0;
             frame.frameGenSourceFrames = latest.frameGenSourceFrames;
             frame.entries = latest.entries;
             frame.requests.swap(latest.requests);

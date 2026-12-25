@@ -268,7 +268,7 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeVisualOptions)(JNIEnv* env, jc
     options.filter = filter; options.postFX = postFX; options.stretch = stretch; options.sharpness = sharpness;
     options.frameGen = frameGen; options.multiplier = multiplier; options.targetRate = targetRate;
     options.flowScale = flowScale; options.refresh = refresh;
-    options.frameGenEngine = engine == 1 ? 1 : 0;
+    options.frameGenEngine = (engine == 1 || engine == 2) ? engine : 0;
     if (cache) {
         JavaString path(env, cache);
         if (!path.text) return 0;

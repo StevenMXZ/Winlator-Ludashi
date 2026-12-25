@@ -76,7 +76,7 @@ public:
         context->setStretchMode(options.stretch == 1 ? 1 : 0);
         if (changed) UpdateTransform();
         context->setSharpness(options.sharpness);
-        wfgSelected = options.frameGenEngine == 1;
+        wfgSelected = options.frameGenEngine == 1 || options.frameGenEngine == 2;
         context->setFrameGenerationEngine(options.frameGenEngine);
         const int target = options.targetRate == -1 ? int(std::round(options.refresh)) : options.targetRate;
         context->configureFrameGeneration(options.frameGen && context->isFrameGenerationSupported(), options.frameGenCache.c_str(),

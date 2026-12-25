@@ -464,6 +464,13 @@ private fun ContainerSectionScreen(
                                     if (displayXBypass) {
                                     InlineChoice(uiStr(R.string.ui_dynamic_range), displayXRange.uppercase(), arrayOf("SDR", "HDR")) { displayXRange = it.lowercase() }
                                     }
+                                    if (rendererDriverEntries.isNotEmpty() && rendererDriverIds.size == rendererDriverEntries.size) {
+                                        val selectedIdx = rendererDriverIds.indexOf(rendererDriverId).coerceAtLeast(0)
+                                        InlineChoice(uiStr(R.string.ui_renderer_driver), rendererDriverEntries[selectedIdx], rendererDriverEntries) { label ->
+                                            val idx = rendererDriverEntries.indexOf(label)
+                                            if (idx >= 0) rendererDriverId = rendererDriverIds[idx]
+                                        }
+                                    }
                                 }
                             } else if (rendererOptionsExpanded) {
                                 RendererOptionsPanel(

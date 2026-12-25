@@ -21,6 +21,7 @@
 #include "view_transformation.hpp"
 #include "window.hpp"
 #include "effect_composer.hpp"
+#include "zerofg/displayx_zerofg.hpp"
 #include "cursor.hpp"
 #include "displayx_present_queue.hpp"
 #include "displayx_protocol.hpp"
@@ -172,6 +173,7 @@ class DisplayX {
         JNIXServer *xServer;
         JNICache *cache;
         EffectComposer *effectComposer;
+        std::unique_ptr<ludashi::zerofg_host::DisplayXZeroFgSession> zeroFgSession;
         
         bool cursorVisible = false;
         
@@ -205,4 +207,10 @@ class DisplayX {
         void setPerformanceMode(bool perfMode);
         void setPresentRR(bool presentRR);
         void setPrecisePresentation(bool) {}
+
+        void setZeroFgDriver(const std::string& driverPath, const std::string& libraryName, const std::string& nativeLibDir);
+        bool configureZeroFg(bool enabled, int multiplier, int targetRate, int flowScale, float refreshRate);
+        bool isZeroFgSupported() const;
+        bool isZeroFgActive() const;
+        uint64_t getZeroFgGeneratedFrames() const;
 };

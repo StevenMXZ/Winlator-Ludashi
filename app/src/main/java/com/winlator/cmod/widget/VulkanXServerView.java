@@ -700,12 +700,22 @@ public class VulkanXServerView extends XServerRendererView implements SurfaceHol
         synchronized (lock) { if (nativeHandle != 0) nativeSetPresentMode(nativeHandle, mode); }
     }
 
+    private static int frameGenEngineId(String engine) {
+        if ("zerofg".equals(engine)) return 2;
+        if ("wfg".equals(engine)) return 1;
+        return 0;
+    }
+
+    private static boolean frameGenEngineNeedsCache(String engine) {
+        return !"wfg".equals(engine) && !"zerofg".equals(engine);
+    }
+
     private void applyPendingFrameGeneration() {
         if (nativeHandle == 0) {
             effectiveFrameGenEnabled = false;
             return;
         }
-        nativeSetFrameGenerationEngine(nativeHandle, "wfg".equals(pendingFrameGenEngine) ? 1 : 0);
+        nativeSetFrameGenerationEngine(nativeHandle, frameGenEngineId(pendingFrameGenEngine));
         final boolean wasRequested = pendingFrameGenEnabled;
         final boolean supported = nativeIsFrameGenerationSupported(nativeHandle);
         final boolean shouldEnable = wasRequested && supported;
@@ -739,8 +749,10 @@ public class VulkanXServerView extends XServerRendererView implements SurfaceHol
 
     @Override public void setFrameGenerationEngine(String engine) {
         synchronized (lock) {
-            if (!pendingFrameGenEnabled && !effectiveFrameGenEnabled)
-                pendingFrameGenEngine = "wfg".equals(engine) ? "wfg" : "lsfg";
+            if (!pendingFrameGenEnabled && !effectiveFrameGenEnabled) {
+                pendingFrameGenEngine = "zerofg".equals(engine) ? "zerofg"
+                    : "wfg".equals(engine) ? "wfg" : "lsfg";
+            }
         }
     }
     @Override public String getFrameGenerationEngine() { return pendingFrameGenEngine; }
@@ -749,7 +761,7 @@ public class VulkanXServerView extends XServerRendererView implements SurfaceHol
                                          int multiplier, int targetRate,
                                          int flowScalePercent, float refreshRate) {
         synchronized (lock) {
-            pendingFrameGenEnabled = enabled && ("wfg".equals(pendingFrameGenEngine) ||
+            pendingFrameGenEnabled = enabled && (!frameGenEngineNeedsCache(pendingFrameGenEngine) ||
                 (cachePath != null && !cachePath.isEmpty()));
             if (nativeHandle == 0) effectiveFrameGenEnabled = false;
             pendingFrameGenCache = cachePath;
@@ -763,7 +775,8 @@ public class VulkanXServerView extends XServerRendererView implements SurfaceHol
 
     public boolean setFrameGenerationEnabled(boolean enabled) {
         synchronized (lock) {
-            if (enabled && !"wfg".equals(pendingFrameGenEngine) && (pendingFrameGenCache == null || pendingFrameGenCache.isEmpty() ||
+            if (enabled && frameGenEngineNeedsCache(pendingFrameGenEngine) &&
+                    (pendingFrameGenCache == null || pendingFrameGenCache.isEmpty() ||
                     !new java.io.File(pendingFrameGenCache).isFile())) {
                 // A disabled launch intentionally skips cache lookup. Resolve
                 // it here so the sidebar can enable LSFG later in the session.
@@ -771,11 +784,14 @@ public class VulkanXServerView extends XServerRendererView implements SurfaceHol
                 if (cache == null) return false;
                 pendingFrameGenCache = cache.getAbsolutePath();
             }
-            if (enabled && nativeHandle != 0 && !nativeIsFrameGenerationSupported(nativeHandle)) {
-                pendingFrameGenEnabled = false;
-                effectiveFrameGenEnabled = false;
-                notifyFrameGenerationStateChanged();
-                return false;
+            if (enabled && nativeHandle != 0) {
+                nativeSetFrameGenerationEngine(nativeHandle, frameGenEngineId(pendingFrameGenEngine));
+                if (!nativeIsFrameGenerationSupported(nativeHandle)) {
+                    pendingFrameGenEnabled = false;
+                    effectiveFrameGenEnabled = false;
+                    notifyFrameGenerationStateChanged();
+                    return false;
+                }
             }
             pendingFrameGenEnabled = enabled;
             applyPendingFrameGeneration();

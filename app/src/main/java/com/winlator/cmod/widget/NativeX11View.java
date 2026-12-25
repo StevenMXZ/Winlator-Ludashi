@@ -404,11 +404,19 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         if (hudMode != 0) return hudFrames;
         return (handle != 0 && !destroyed) ? nativePresentedFrames(handle) : -1L;
     }
+    public boolean isDisplayXBackend() { return backend == 2; }
+    private boolean supportsFrameGen() { return isVulkanBackend() || isDisplayXBackend(); }
+    private int resolveEngineId() {
+        if (isDisplayXBackend()) return 2;
+        if ("zerofg".equals(frameGenEngine)) return 2;
+        if ("wfg".equals(frameGenEngine)) return 1;
+        return 0;
+    }
     private void applyVisualOptions() {
         if (handle == 0 || destroyed) return;
         visualRevision = nativeVisualOptions(handle, filterMode, postFXMode, stretchMode, sharpness,
                 frameGenRequested, frameGenCache, frameGenMultiplier, frameGenTargetRate,
-                frameGenFlowScale, frameGenRefresh, "wfg".equals(frameGenEngine) ? 1 : 0);
+                frameGenFlowScale, frameGenRefresh, resolveEngineId());
         if (frameGenRequested || frameGenEnabled) {
             removeCallbacks(frameGenCheck);
             post(frameGenCheck);
@@ -435,10 +443,18 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         sharpness = Float.isNaN(value) ? .5f : Math.max(0f, Math.min(1f, value)); applyVisualOptions();
     }
     @Override public synchronized void setFrameGenerationEngine(String engine) {
-        if (!frameGenRequested && !frameGenEnabled)
-            frameGenEngine = "wfg".equals(engine) ? "wfg" : "lsfg";
+        if (!frameGenRequested && !frameGenEnabled) {
+            if (isDisplayXBackend()) {
+                frameGenEngine = "zerofg";
+            } else {
+                frameGenEngine = "zerofg".equals(engine) ? "zerofg"
+                    : "wfg".equals(engine) ? "wfg" : "lsfg";
+            }
+        }
     }
-    @Override public synchronized String getFrameGenerationEngine() { return frameGenEngine; }
+    @Override public synchronized String getFrameGenerationEngine() {
+        return isDisplayXBackend() ? "zerofg" : frameGenEngine;
+    }
 
     // Called only during an explicit sidebar engine switch. A requested disable
     // is not complete until the present worker has applied its visual revision.
@@ -453,14 +469,18 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     @Override public synchronized void setFrameGenerationConfig(boolean enabled, String cachePath,
             int multiplier, int targetRate, int flowScalePercent, float refreshRate) {
         frameGenCache = cachePath;
-        frameGenRequested = isVulkanBackend() && enabled && ("wfg".equals(frameGenEngine) ||
+        if (isDisplayXBackend()) frameGenEngine = "zerofg";
+        boolean noCacheNeeded = "wfg".equals(frameGenEngine) || "zerofg".equals(frameGenEngine);
+        frameGenRequested = supportsFrameGen() && enabled && (noCacheNeeded ||
             (cachePath != null && !cachePath.isEmpty()));
         frameGenRefresh = refreshRate >= 1f ? refreshRate : 60f;
         setFrameGenerationSettings(multiplier, targetRate, flowScalePercent);
     }
     @Override public synchronized boolean setFrameGenerationEnabled(boolean enabled) {
-        if (destroyed || handle == 0 || enabled && !isVulkanBackend()) return false;
-        if (enabled && !"wfg".equals(frameGenEngine) && (frameGenCache == null || !new File(frameGenCache).isFile())) {
+        if (destroyed || handle == 0 || (enabled && !supportsFrameGen())) return false;
+        if (isDisplayXBackend()) frameGenEngine = "zerofg";
+        boolean noCacheNeeded = "wfg".equals(frameGenEngine) || "zerofg".equals(frameGenEngine);
+        if (enabled && !noCacheNeeded && (frameGenCache == null || !new File(frameGenCache).isFile())) {
             File cache = LosslessScaling.resolveCacheFile(getContext(), true);
             if (cache == null) return false;
             frameGenCache = cache.getAbsolutePath();
