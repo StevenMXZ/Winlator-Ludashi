@@ -425,11 +425,13 @@ bool vkr_zerofg_prepare(VkrZeroFg* z, uint32_t width, uint32_t height, VkFormat 
         chosenHistoryFmt = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
     }
 
-    // Cap internal ZeroFG working resolution according to the quality preset so full-screen
-    // mobile swapchains (e.g. 720x1600, 1080x2400) don't run full optical flow on every pixel.
-    const uint32_t maxDim = z->qualityPercent <= 50u ? 720u
-                          : z->qualityPercent <= 85u ? 960u
-                          : 1280u;
+    // Scale internal ZeroFG working resolution per UI preset so mobile swapchains
+    // (e.g. 720x1600, 1080x2400) keep flat, predictable GPU cost across all modes:
+    //   40 (Ultra Perf): 540  | 50 (Perf): 640 | 70 (Balanced): 800 | 100 (Quality): 960
+    const uint32_t maxDim = z->qualityPercent <= 40u ? 540u
+                          : z->qualityPercent <= 50u ? 640u
+                          : z->qualityPercent <= 85u ? 800u
+                          : 960u;
     const uint32_t longest = std::max(width, height);
     uint32_t workW = width;
     uint32_t workH = height;
@@ -486,15 +488,16 @@ uint32_t vkr_zerofg_plan(VkrZeroFg* z, VkSwapchainKHR swapchain, uint32_t freeIm
 
     z->pollPastPresentationTiming(swapchain);
     uint64_t driverPeriod = z->queryDriverRefreshNs(swapchain);
-    if (driverPeriod == 0 && refreshRate >= 24.0f && refreshRate <= 1000.0f) {
-        driverPeriod = static_cast<uint64_t>(1000000000.0 / static_cast<double>(refreshRate));
+    if (refreshRate >= 24.0f && refreshRate <= 1000.0f) {
+        const uint64_t appPeriod = static_cast<uint64_t>(1000000000.0 / static_cast<double>(refreshRate));
+        driverPeriod = driverPeriod > 0 ? std::max(driverPeriod, appPeriod) : appPeriod;
     }
     const uint64_t nowNs = ludashi::zerofg_host::ZeroFgEngine::MonotonicNowNs();
     if (outIssueNs) *outIssueNs = nowNs;
 
     // Only allow generation once we already have at least 1 real frame in history (so curr + prev exist after process).
     const uint32_t effectiveFree = z->hasCurr ? freeImages : 1u;
-    const auto plan = z->engine->PlanPair(nowNs, driverPeriod, effectiveFree);
+    const auto plan = z->engine->PlanPair(nowNs, driverPeriod, effectiveFree, sourceFrames);
     if (plan.resetGap) {
         z->hasPrev = false;
     }

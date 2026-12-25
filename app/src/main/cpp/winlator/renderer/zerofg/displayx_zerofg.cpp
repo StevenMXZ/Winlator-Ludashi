@@ -1024,7 +1024,7 @@ bool DisplayXZeroFgSession::SubmitFrame(DisplayXZeroFgSubmitParams&& params) {
 
     const uint64_t nowNs = ZeroFgEngine::MonotonicNowNs();
     const uint32_t freeSlots = impl_->hasCurr ? 4u : 1u;
-    const ZeroFgPlan plan = impl_->engine->PlanPair(nowNs, 0ull, freeSlots);
+    const ZeroFgPlan plan = impl_->engine->PlanPair(nowNs, 0ull, freeSlots, impl_->nextSequence);
     if (plan.resetGap) {
         impl_->hasPrev = false;
     }

@@ -39,7 +39,8 @@ public:
     void ResetPacing();
     void Shutdown();
 
-    ZeroFgPlan PlanPair(uint64_t nowNs, uint64_t driverPeriodNs, uint32_t freeImages);
+    ZeroFgPlan PlanPair(uint64_t nowNs, uint64_t driverPeriodNs, uint32_t freeImages,
+                        uint64_t sourceFrames = 0);
 
     zerofg::Status Interpolate(VkCommandBuffer cmd,
                                uint32_t frameContextIndex,
@@ -67,6 +68,8 @@ private:
     bool BuildInterpolator(zerofg::Mode mode, uint32_t zeroOptions,
                            uint32_t width, uint32_t height,
                            VkFormat inputFormat, VkFormat outputFormat);
+    void TrackSourceRateLocked(uint64_t nowNs, uint64_t sourceFrames);
+    uint32_t HeadroomLimitLocked(double targetHz) const;
 
     PFN_vkGetInstanceProcAddr gipa_ = nullptr;
     VkInstance instance_ = VK_NULL_HANDLE;
@@ -84,11 +87,11 @@ private:
     uint32_t height_ = 0;
     VkFormat inputFormat_ = VK_FORMAT_UNDEFINED;
     VkFormat outputFormat_ = VK_FORMAT_UNDEFINED;
-    zerofg::Mode activeMode_ = zerofg::Mode::kZero;
-    uint32_t activeZeroOptions_ = zerofg::kZeroLight | zerofg::kZeroQuarterBase;
+    zerofg::Mode activeMode_ = zerofg::Mode::kReallyZero;
+    uint32_t activeZeroOptions_ = 0u;
 
-    zerofg::Mode desiredMode_ = zerofg::Mode::kZero;
-    uint32_t desiredZeroOptions_ = zerofg::kZeroLight | zerofg::kZeroQuarterBase;
+    zerofg::Mode desiredMode_ = zerofg::Mode::kReallyZero;
+    uint32_t desiredZeroOptions_ = 0u;
     uint32_t multiplier_ = 2;
     int targetRate_ = -1;
     float refreshRate_ = 60.0f;
@@ -97,8 +100,16 @@ private:
     mutable std::mutex pacingMutex_;
     zerofg::RefreshMeter refreshMeter_;
     uint64_t lastPairIssueNs_ = 0;
+    uint64_t lastSourceSampleNs_ = 0;
+    uint64_t lastSourceFrames_ = 0;
+    bool haveSourceSample_ = false;
+    double sourceFrameAccum_ = 0.0;
+    double sourceTimeAccum_ = 0.0;
+    double sourceIntervalS_ = 0.0;
+    double loopIntervalS_ = 0.0;
+    uint32_t sourceSamples_ = 0;
+    uint32_t loopSamples_ = 0;
     uint64_t lastScheduledNs_ = 0;
-    double emaIntervalNs_ = 0.0;
     double outputCredit_ = 0.0;
     uint32_t warmPairs_ = 0;
 };
