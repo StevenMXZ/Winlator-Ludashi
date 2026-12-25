@@ -34,6 +34,14 @@ public class SteamGridGridsResponse {
         @SerializedName("url")
         public String url;
 
+        @SerializedName("width")
+        public int width;
+        @SerializedName("height")
+        public int height;
+        @SerializedName("nsfw")
+        public boolean nsfw;
+        @SerializedName("humor")
+        public boolean humor;
         @SerializedName("thumb")
         public String thumb;
 

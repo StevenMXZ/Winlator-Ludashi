@@ -14,7 +14,7 @@ import org.json.JSONObject
 
 @Composable internal fun rememberSteamArtwork(id: Int, kind: String): String? {
     val context = LocalContext.current.applicationContext
-    val revision = SteamLibrary.artworkVersion
+    val revision by SteamLibrary.artworkChanges.collectAsState()
     val path = remember(context, id, kind, revision) { SteamLibrary.artworkPath(context, id, kind) }
     val owner = LocalLifecycleOwner.current
     LaunchedEffect(owner, context, id, kind, path) {
@@ -31,7 +31,7 @@ import org.json.JSONObject
 
 @Composable fun rememberSteamLibrary(context: Context, json: String, enabled: Boolean = true, filterType: String = "game", mainLibraryOnly: Boolean = false, includeDemos: Boolean = false): List<LibraryItem> {
     val changes = SteamGames.version
-    val artwork = SteamLibrary.artworkVersion
+    val artwork by SteamLibrary.artworkChanges.collectAsState()
     val items by produceState(emptyList<LibraryItem>(), json, enabled, changes, artwork, filterType, mainLibraryOnly, includeDemos) {
         value = if (enabled) withContext(Dispatchers.IO) { SteamLibrary.items(context, json, filterType, mainLibraryOnly, includeDemos) } else emptyList()
     }

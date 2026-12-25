@@ -96,16 +96,23 @@ public class SidebarSessionStateTest {
         ReflectionHelpers.setField(activity, "graphicsControlsReady", true);
         enabled.setChecked(true);
         ReflectionHelpers.callInstanceMethod(activity, "saveSidebarGraphicsState");
-        assertEquals("5", shortcut.getExtra("graphicsFilterMode"));
+        assertEquals(5, shortcut.getRendererFilterMode());
+        assertEquals("5", shortcut.getExtra("rendererFilterMode"));
+        assertEquals("", shortcut.getExtra("graphicsFilterMode"));
         enabled.setChecked(false);
         ReflectionHelpers.callInstanceMethod(activity, "saveSidebarGraphicsState");
-        assertEquals("0", shortcut.getExtra("graphicsFilterMode"));
+        assertEquals(0, shortcut.getRendererFilterMode());
+        assertEquals("0", shortcut.getExtra("rendererFilterMode"));
+        assertEquals("", shortcut.getExtra("graphicsFilterMode"));
         Shortcut reloaded = new Shortcut(container, shortcut.file);
-        assertEquals("0", reloaded.getExtra("graphicsFilterMode"));
+        assertEquals(0, reloaded.getRendererFilterMode());
+        assertEquals("0", reloaded.getExtra("rendererFilterMode"));
+        assertEquals("", reloaded.getExtra("graphicsFilterMode"));
         XServerDisplayActivity nextBoot = activity(container);
         ReflectionHelpers.setField(nextBoot, "shortcut", reloaded);
         assertEquals("0", ReflectionHelpers.callInstanceMethod(nextBoot, "getGraphicsPreference",
                 ReflectionHelpers.ClassParameter.from(String.class, "graphicsFilterMode")));
+        assertEquals(5, container.getRendererFilterMode());
         assertEquals("5", container.getExtra("graphicsFilterMode"));
     }
 }

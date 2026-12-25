@@ -44,6 +44,8 @@ public class WindowManager extends XResourceManager {
         
         default void onUpdateWindowContentDirect(Window window, Drawable drawable) {}
 
+        default void onPresentWindow(Window window) {}
+
         default void onUpdateWindowGeometry(Window window, boolean resized) {}
 
         default void onUpdateWindowAttributes(Window window, Bitmask mask) {}
@@ -365,6 +367,12 @@ public class WindowManager extends XResourceManager {
         }
     }
     
+    public void triggerOnPresentWindow(Window window) {
+        for (int i = onWindowModificationListeners.size()-1; i >= 0; i--) {
+            onWindowModificationListeners.get(i).onPresentWindow(window);
+        }
+    }
+
     public void triggerOnUpdateWindowContentDirect(Window window, Drawable drawable) {
         for (int i = onWindowModificationListeners.size()-1; i >= 0; i--) {
             onWindowModificationListeners.get(i).onUpdateWindowContentDirect(window, drawable);

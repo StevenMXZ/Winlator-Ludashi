@@ -39,6 +39,7 @@ import com.winlator.cmod.contents.AdrenotoolsManager;
 import com.winlator.cmod.contents.ContentProfile;
 import com.winlator.cmod.contents.LocalDriverArchive;
 import com.winlator.cmod.contents.ContentsManager;
+import com.winlator.cmod.contents.ComponentCatalogCache;
 import com.winlator.cmod.contents.Downloader;
 import com.winlator.cmod.core.AppUtils;
 import com.winlator.cmod.core.FileUtils;
@@ -54,6 +55,9 @@ import java.util.concurrent.Executors;
 
 public class ContentsFragment extends Fragment {
     private RecyclerView recyclerView;
+    private ContentItemAdapter adapter;
+    private final java.util.concurrent.ExecutorService catalogWorker = Executors.newSingleThreadExecutor();
+    private int catalogGeneration;
     private View emptyText;
     private ContentsManager manager;
     SharedPreferences sp;
@@ -67,7 +71,6 @@ public class ContentsFragment extends Fragment {
         super.onCreate(savedInstanceState);
         setHasOptionsMenu(false);
         manager = new ContentsManager(getContext());
-        manager.syncContents();
         sp = PreferenceManager.getDefaultSharedPreferences(getActivity());
 
         // Initialize isDarkMode based on shared preferences or theme
@@ -77,7 +80,8 @@ public class ContentsFragment extends Fragment {
 
     @Override
     public void onDestroy() {
-        FileUtils.clear(getContext().getCacheDir());
+        catalogGeneration++;
+        catalogWorker.shutdownNow();
         super.onDestroy();
     }
 
@@ -87,26 +91,32 @@ public class ContentsFragment extends Fragment {
 
 
         final Activity activity = requireActivity();
-        new Thread(() -> {
-            String releases = Downloader.downloadString(ContentsManager.FREEDRENO_RELEASES);
-            if (releases != null) activity.runOnUiThread(() -> {
-                if (!isAdded() || getView() == null) return;
-                manager.setFreedrenoReleases(releases);
-                loadContentList();
-            });
-        }).start();
-
-        new Thread(() -> {
-            String contentsURL = sp.getString("downloadable_contents_url", ContentsManager.REMOTE_PROFILES);
-            String json = Downloader.downloadString(contentsURL);
-            if (json == null)
-                return;
+        final Context app = activity.getApplicationContext();
+        final int generation = ++catalogGeneration;
+        final String url = sp.getString("downloadable_contents_url", ContentsManager.REMOTE_PROFILES);
+        catalogWorker.execute(() -> {
+            String profiles = ComponentCatalogCache.read(app, "profiles", url);
+            String freedreno = ComponentCatalogCache.read(app, "freedreno", ContentsManager.FREEDRENO_RELEASES);
+            String gladio = ComponentCatalogCache.read(app, "gladio", ContentsManager.GLADIO_RELEASES);
+            if (profiles != null) manager.setRemoteProfiles(profiles, false);
+            if (freedreno != null) manager.setFreedrenoReleases(freedreno, false);
+            if (gladio != null) manager.setGladioReleases(gladio, false);
+            manager.syncContents();
             activity.runOnUiThread(() -> {
-                if (!isAdded() || getView() == null) return;
-                manager.setRemoteProfiles(json);
-                loadContentList();
+                if (generation == catalogGeneration && isAdded() && getView() != null) loadContentList();
             });
-        }).start();
+            String nextProfiles = ComponentCatalogCache.refresh(app, "profiles", url);
+            String nextFreedreno = ComponentCatalogCache.refresh(app, "freedreno", ContentsManager.FREEDRENO_RELEASES);
+            String nextGladio = ComponentCatalogCache.refresh(app, "gladio", ContentsManager.GLADIO_RELEASES);
+            if (java.util.Objects.equals(profiles, nextProfiles) && java.util.Objects.equals(freedreno, nextFreedreno) && java.util.Objects.equals(gladio, nextGladio)) return;
+            if (nextProfiles != null) manager.setRemoteProfiles(nextProfiles, false);
+            if (nextFreedreno != null) manager.setFreedrenoReleases(nextFreedreno, false);
+            if (nextGladio != null) manager.setGladioReleases(nextGladio, false);
+            manager.syncContents();
+            activity.runOnUiThread(() -> {
+                if (generation == catalogGeneration && isAdded() && getView() != null) loadContentList();
+            });
+        });
     }
 
     @Override
@@ -140,7 +150,7 @@ public class ContentsFragment extends Fragment {
         View btInstallContent = layout.findViewById(R.id.BTInstallContent);
         btInstallContent.setOnClickListener(v -> {
             ContentDialog.confirm(getContext(), getString(R.string.do_you_want_to_install_content) + " " + getString(R.string.pls_make_sure_content_trustworthy) + " "
-                    + getString(R.string.content_suffix_is_wcp_packed_xz_zst) + '\n' + "Turnip and Freedreno OpenGL driver ZIP files are also supported." + '\n' + getString(R.string.get_more_contents_form_github), () -> {
+                    + getString(R.string.content_suffix_is_wcp_packed_xz_zst) + '\n' + "Turnip, Freedreno and Gladio driver ZIP files are also supported." + '\n' + getString(R.string.get_more_contents_form_github), () -> {
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("*/*");
@@ -151,6 +161,8 @@ public class ContentsFragment extends Fragment {
         recyclerView = layout.findViewById(R.id.RecyclerView);
         recyclerView.setLayoutManager(new LinearLayoutManager(recyclerView.getContext()));
         recyclerView.addItemDecoration(new DividerItemDecoration(recyclerView.getContext(), DividerItemDecoration.VERTICAL));
+        adapter = new ContentItemAdapter(new ArrayList<>());
+        recyclerView.setAdapter(adapter);
         loadContentList();
 
         return layout;
@@ -260,6 +272,26 @@ public class ContentsFragment extends Fragment {
                     try (InputStream input = appContext.getContentResolver().openInputStream(selectedFile)) {
                         if (input == null) throw new IOException("Could not open the selected file");
                         if (LocalDriverArchive.isZip(input)) {
+                            if (com.winlator.cmod.contents.GladioPackageManager.isGladio(appContext, selectedFile)) {
+                                try {
+                                    String version = new com.winlator.cmod.contents.GladioPackageManager(appContext).install(selectedFile);
+                                    activity.runOnUiThread(() -> {
+                                        preloaderDialog.closeOnUiThread();
+                                        if (!isAdded()) return;
+                                        manager.syncContents();
+                                        currentContentType = ContentProfile.ContentType.CONTENT_TYPE_GLADIO;
+                                        AppUtils.setSpinnerSelectionFromValue(sContentType, "Gladio");
+                                        loadContentList();
+                                        ContentDialog.alert(getContext(), "Gladio installed: " + version, null);
+                                    });
+                                } catch (Exception error) {
+                                    activity.runOnUiThread(() -> {
+                                        preloaderDialog.closeOnUiThread();
+                                        if (isAdded()) ContentDialog.alert(getContext(), "Gladio import failed: " + error.getMessage(), null);
+                                    });
+                                }
+                                return;
+                            }
                             if (com.winlator.cmod.contents.OpenGLDriverManager.isFreedreno(appContext, selectedFile)) {
                                 try {
                                     String version = new com.winlator.cmod.contents.OpenGLDriverManager(appContext).install(selectedFile);
@@ -317,7 +349,10 @@ public class ContentsFragment extends Fragment {
 
     private void loadContentList() {
         // Sort a UI-only copy; the catalog order is also used by recommendation logic.
-        List<ContentProfile> profiles = new ArrayList<>(manager.getProfiles(currentContentType));
+        if (recyclerView == null || emptyText == null || adapter == null) return;
+        List<ContentProfile> source = manager.getProfiles(currentContentType);
+        if (source == null) return;
+        List<ContentProfile> profiles = new ArrayList<>(source);
         if (currentContentType != ContentProfile.ContentType.CONTENT_TYPE_FREEDRENO) {
             profiles.sort((left, right) -> {
                 int installed = Boolean.compare(right.remoteUrl == null, left.remoteUrl == null);
@@ -330,14 +365,15 @@ public class ContentsFragment extends Fragment {
         if (profiles.isEmpty()) {
             emptyText.setVisibility(View.VISIBLE);
             recyclerView.setVisibility(View.GONE);
+            adapter.submit(profiles);
         } else {
             emptyText.setVisibility(View.GONE);
             recyclerView.setVisibility(View.VISIBLE);
-            recyclerView.setAdapter(new ContentItemAdapter(profiles));
+            adapter.submit(profiles);
         }
     }
 
-    private void downloadFreedreno(ContentProfile profile) {
+    private void downloadOpenGL(ContentProfile profile) {
         Activity activity = requireActivity();
         Context appContext = requireContext().getApplicationContext();
         DownloadProgressDialog dialog = new DownloadProgressDialog(activity);
@@ -346,11 +382,14 @@ public class ContentsFragment extends Fragment {
             File output = null;
             String error = null;
             try {
-                output = File.createTempFile("freedreno-", ".zip", appContext.getCacheDir());
+                String prefix = profile.type == ContentProfile.ContentType.CONTENT_TYPE_GLADIO ? "gladio-" : "freedreno-";
+                output = File.createTempFile(prefix, ".zip", appContext.getCacheDir());
                 if (!Downloader.downloadFile(profile.remoteUrl, output,
                         progress -> activity.runOnUiThread(() -> dialog.setProgress(progress))))
                     throw new IOException("Download failed");
-                new com.winlator.cmod.contents.OpenGLDriverManager(appContext).install(Uri.fromFile(output));
+                if(profile.type==ContentProfile.ContentType.CONTENT_TYPE_GLADIO)
+                    new com.winlator.cmod.contents.GladioPackageManager(appContext).install(Uri.fromFile(output));
+                else new com.winlator.cmod.contents.OpenGLDriverManager(appContext).install(Uri.fromFile(output));
             } catch (Exception e) {
                 error = e.getMessage() != null ? e.getMessage() : e.toString();
             } finally {
@@ -369,7 +408,7 @@ public class ContentsFragment extends Fragment {
     }
 
     private class ContentItemAdapter extends RecyclerView.Adapter<ContentItemAdapter.ViewHolder> {
-        private final List<ContentProfile> data;
+        private List<ContentProfile> data;
 
         private static class ViewHolder extends RecyclerView.ViewHolder {
             private final ImageView ivIcon;
@@ -393,6 +432,23 @@ public class ContentsFragment extends Fragment {
 
         public ContentItemAdapter(List<ContentProfile> data) {
             this.data = data;
+        }
+
+        void submit(List<ContentProfile> next) {
+            List<ContentProfile> old = data;
+            androidx.recyclerview.widget.DiffUtil.DiffResult diff = androidx.recyclerview.widget.DiffUtil.calculateDiff(new androidx.recyclerview.widget.DiffUtil.Callback() {
+                @Override public int getOldListSize() { return old.size(); }
+                @Override public int getNewListSize() { return next.size(); }
+                @Override public boolean areItemsTheSame(int i, int j) {
+                    return ContentsManager.getEntryName(old.get(i)).equals(ContentsManager.getEntryName(next.get(j)));
+                }
+                @Override public boolean areContentsTheSame(int i, int j) {
+                    // Rebind replacement profile objects so callbacks always refer to the live catalog.
+                    return old.get(i) == next.get(j);
+                }
+            });
+            data = next;
+            diff.dispatchUpdatesTo(this);
         }
 
         @NonNull
@@ -455,8 +511,8 @@ public class ContentsFragment extends Fragment {
             });
             holder.ibDownload.setVisibility((profile.remoteUrl != null) && (holder.progressBar.getVisibility() == View.GONE) ? View.VISIBLE : View.GONE);
             holder.ibDownload.setOnClickListener(v -> {
-                if (profile.type == ContentProfile.ContentType.CONTENT_TYPE_FREEDRENO) {
-                    downloadFreedreno(profile);
+                if (profile.type == ContentProfile.ContentType.CONTENT_TYPE_FREEDRENO || profile.type == ContentProfile.ContentType.CONTENT_TYPE_GLADIO) {
+                    downloadOpenGL(profile);
                     return;
                 }
                 holder.ibDownload.setVisibility(View.GONE);

@@ -21,6 +21,19 @@ if(ANDROID)
     add_library(ludashix11 SHARED ${CORE_SOURCES} ${NATIVE_SOURCES} ${ABS_RENDERER_SOURCES}
         src/native_renderer.cpp src/native_egl_renderer.cpp src/native_displayx_renderer.cpp src/native_jni.cpp)
     target_compile_definitions(ludashix11 PRIVATE LUDASHI_NATIVE_X11=1)
+    file(GLOB pipeline_inputs CONFIGURE_DEPENDS "${VULKAN_RENDERER_DIR}/window*.frag" "${VULKAN_RENDERER_DIR}/window.vert"
+        "${VULKAN_RENDERER_DIR}/VulkanRenderer*.cpp" "${VULKAN_RENDERER_DIR}/VulkanRendererContext.h"
+        "${VULKAN_RENDERER_DIR}/native_pipeline_store.h")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${pipeline_inputs})
+    set(pipeline_hashes "")
+    foreach(input IN LISTS pipeline_inputs)
+        file(SHA256 "${input}" digest)
+        string(APPEND pipeline_hashes "${digest}")
+    endforeach()
+    string(SHA256 digest "${pipeline_hashes}")
+    string(SUBSTRING "${digest}" 0 8 pipeline_build)
+    set_property(SOURCE "${VULKAN_CONTEXT_LEGACY}" APPEND PROPERTY
+        COMPILE_DEFINITIONS XPP_PIPELINE_BUILD=0x${pipeline_build}u)
     add_dependencies(ludashix11 vulkan_renderer)
     target_include_directories(ludashix11 PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../winlator/renderer/vulkan

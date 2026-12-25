@@ -43,7 +43,6 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import com.winlator.cmod.MainActivity
 import com.winlator.cmod.R
-import com.winlator.cmod.ui.LibraryToolbarActions
 import com.winlator.cmod.ui.applyAppFullscreen
 import com.winlator.cmod.ui.theme.WinZTheme
 import com.winlator.cmod.ui.uiStr
@@ -81,7 +80,9 @@ class LibraryComposeController internal constructor(
     private val grid: MutableState<Boolean>,
     private val query: MutableState<String>,
     private val selectedShortcutPath: MutableState<String?>,
-    private val showAddGames: MutableState<Boolean>
+    private val showAddGames: MutableState<Boolean>,
+    private val cache: com.winlator.cmod.ui.MainNavigationCache?,
+    private val dataReady: MutableState<Boolean>
 ) {
     private val statePreferences = context.getSharedPreferences("library_compose_state", Context.MODE_PRIVATE)
     private val metadataGeneration = AtomicInteger(0)
@@ -90,13 +91,25 @@ class LibraryComposeController internal constructor(
 
     fun setItems(value: List<LibraryItem>) {
         val snapshot = value.toList()
-        items.value = snapshot
+        // Reuse a known label when the runtime and renderer still match. Revalidate below.
+        val previous = cache?.libraryItems.orEmpty().associateBy { it.id }
+        val preview = snapshot.map { item ->
+            val old = previous[item.id]
+            if (old != null && item.wineVersion != null && old.wineVersion == item.wineVersion &&
+                old.renderer == item.renderer) item.copy(containerName = old.containerName) else item
+        }
+        items.value = preview
+        dataReady.value = true
+        cache?.storeLibrary(preview)
         val generation = metadataGeneration.incrementAndGet()
         metadataWorker.execute {
             if (metadataGeneration.get() != generation) return@execute
             val resolved = resolveLibraryEnvironmentLabels(context, snapshot)
             mainHandler.post {
-                if (metadataGeneration.get() == generation) items.value = resolved
+                if (metadataGeneration.get() == generation) {
+                    items.value = resolved
+                    cache?.storeLibrary(resolved)
+                }
             }
         }
     }
@@ -138,9 +151,10 @@ object LibraryComposeHost {
     ): LibraryComposeBinding {
         val activity = context as? MainActivity
         applyAppFullscreen(activity)
-        activity?.let(LibraryToolbarActions::install)
 
-        val items = mutableStateOf<List<LibraryItem>>(emptyList())
+        val cache = activity?.navigationCache
+        val items = mutableStateOf(cache?.libraryItems.orEmpty())
+        val dataReady = mutableStateOf(false)
         val grid = mutableStateOf(initialGridView)
         val query = mutableStateOf("")
         val showAddGames = mutableStateOf(false)
@@ -154,7 +168,9 @@ object LibraryComposeHost {
             grid,
             query,
             selectedShortcutPath,
-            showAddGames
+            showAddGames,
+            cache,
+            dataReady
         )
         val view = ComposeView(context).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
@@ -162,14 +178,14 @@ object LibraryComposeHost {
                 WinZTheme {
                     val libraryPrefs = remember { context.getSharedPreferences("library_compose_state", 0) }
                     val showUninstalled = remember { mutableStateOf(libraryPrefs.getBoolean("show-uninstalled", false)) }
-                    CompositionLocalProvider(LocalArtworkMotion provides rememberArtworkMotionEnabled(), LocalShowUninstalled provides showUninstalled) {
+                    CompositionLocalProvider(LocalArtworkMotion provides rememberArtworkMotionEnabled(), LocalShowUninstalled provides showUninstalled, LocalLibraryDataReady provides dataReady.value) {
                         val steam = observeSteam()
-                        val gog by GogLibrary.state.collectAsStateWithLifecycle()
+                        val gog by GogLibrary.state.collectAsStateWithLifecycle(minActiveState = androidx.lifecycle.Lifecycle.State.RESUMED)
                         val gogEnabled = com.winlator.cmod.gog.GogSettings.enabled(context)
                         val gogItems by produceState<List<LibraryItem>>(emptyList(), gog.games, gog.installed, gog.revision, gogEnabled, showUninstalled.value) {
                             value = withContext(Dispatchers.IO) { GogLibrary.items(context, gog, mainLibraryOnly = !showUninstalled.value) }
                         }
-                        val itch by StoreSessions.state(LudashiStore.ITCH).collectAsStateWithLifecycle()
+                        val itch by StoreSessions.state(LudashiStore.ITCH).collectAsStateWithLifecycle(minActiveState = androidx.lifecycle.Lifecycle.State.RESUMED)
                         val itchEnabled = LudashiStore.ITCH.enabled(context)
                         val pendingStoreRemoval = remember { mutableStateOf<String?>(null) }
                         val removalScope = rememberCoroutineScope()

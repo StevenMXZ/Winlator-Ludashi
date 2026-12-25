@@ -186,20 +186,12 @@ public class XServerView extends XServerRendererView implements SurfaceHolder.Ca
     
     @Override 
     public void onUpdateWindowContentDirect(Window window, Drawable drawable) {
-        reportFrame(window.id);
         nativeUpdateDirectContent(window.id, drawable.id);
     }
 
     @Override
     public void onUpdateWindowContentDirect(Window window, Drawable drawable, short xOff, short yOff) {
-        reportFrame(window.id);
         nativeUpdateDirectContent(window.id, drawable.id);
-    }
-
-    private void reportFrame(int windowId) {
-        if (windowId != fpsWindowId) return;
-        if (hudRef != null) hudRef.onFrame();
-        if (classicHudRef != null) classicHudRef.update();
     }
 
     @Override

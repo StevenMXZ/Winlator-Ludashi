@@ -21,6 +21,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import com.winlator.cmod.widget.FpsLimitSettings;
 
 import androidx.annotation.Nullable;
 
@@ -168,7 +169,7 @@ public class FpsLimiterControl extends LinearLayout {
             @Override public void afterTextChanged(Editable s) { }
         });
 
-        updateLimitUi();
+        refreshLocale();
         post(this::bindWhenReady);
     }
 
@@ -184,12 +185,6 @@ public class FpsLimiterControl extends LinearLayout {
         XServerRendererView renderer = activity.getXServerView();
         if (stateLoaded && renderer != null) {
             applyEffectiveLimit(renderer);
-            postDelayed(() -> {
-                XServerDisplayActivity host = findActivity();
-                if (host != null && host.getXServerView() != null) {
-                    applyEffectiveLimit(host.getXServerView());
-                }
-            }, 600);
             return;
         }
 
@@ -199,35 +194,7 @@ public class FpsLimiterControl extends LinearLayout {
     private void loadState(Container container, Shortcut shortcutStore) {
         initializing = true;
 
-        String savedLimit;
-        String oldPreset;
-        String oldEnabled;
-
-        if (shortcutStore != null) {
-            savedLimit = shortcutStore.getExtra(EXTRA_LIMIT, "");
-            oldPreset = shortcutStore.getExtra("graphicsFpsPreset", "");
-            oldEnabled = shortcutStore.getExtra(EXTRA_ENABLED, "");
-
-            if (savedLimit.isEmpty() && oldPreset.isEmpty() && oldEnabled.isEmpty()) {
-                savedLimit = container.getExtra(EXTRA_LIMIT, "");
-                oldPreset = container.getExtra("graphicsFpsPreset", "");
-                oldEnabled = container.getExtra(EXTRA_ENABLED, "");
-            }
-        } else {
-            savedLimit = container.getExtra(EXTRA_LIMIT, "");
-            oldPreset = container.getExtra("graphicsFpsPreset", "");
-            oldEnabled = container.getExtra(EXTRA_ENABLED, "");
-        }
-
-        int limit = parsePositiveOrZero(savedLimit);
-        if (savedLimit.isEmpty()) {
-            int oldIndex = parsePositiveOrZero(oldPreset);
-            int[] oldValues = {0, 30, 60, 90, 120};
-            limit = oldIndex >= 0 && oldIndex < oldValues.length ? oldValues[oldIndex] : 0;
-        }
-
-        if ("0".equals(oldEnabled)) limit = 0;
-
+        int limit = FpsLimitSettings.read(container, shortcutStore);
         if (limit >= SLIDER_MAX_FPS || (limit > 0 && limit % STEP_FPS != 0)) {
             slider.setProgress(CUSTOM_POSITION);
             customValue.setText(limit > 0 ? String.valueOf(limit) : "");
@@ -251,11 +218,13 @@ public class FpsLimiterControl extends LinearLayout {
             // the FPS limit with a stale copy of the shortcut metadata.
             Shortcut shortcutStore = activity.getShortcut();
             if (shortcutStore != null) {
-                shortcutStore.putExtra(EXTRA_ENABLED, null);
+                shortcutStore.putExtra(EXTRA_ENABLED, chosen > 0 ? "1" : "0");
+                shortcutStore.putExtra("graphicsFpsPreset", null);
                 shortcutStore.putExtra(EXTRA_LIMIT, String.valueOf(chosen));
                 shortcutStore.saveData();
             } else {
-                container.putExtra(EXTRA_ENABLED, null);
+                container.putExtra(EXTRA_ENABLED, chosen > 0 ? "1" : "0");
+                container.putExtra("graphicsFpsPreset", null);
                 container.putExtra(EXTRA_LIMIT, String.valueOf(chosen));
                 container.saveData();
             }
@@ -282,12 +251,12 @@ public class FpsLimiterControl extends LinearLayout {
         if (position < CUSTOM_POSITION) return position * STEP_FPS;
 
         int custom = parsePositiveOrZero(customValue.getText().toString());
-        return custom > 0 ? custom : SLIDER_MAX_FPS;
+        return custom > 0 ? Math.min(custom, 1000) : SLIDER_MAX_FPS;
     }
 
     public void refreshLocale() {
-        title.setText(R.string.sidebar_fps_limit);
-        customValue.setHint(R.string.sidebar_enter_custom_fps);
+        title.setText(UiStrings.get(R.string.sidebar_fps_limit));
+        customValue.setHint(UiStrings.get(R.string.sidebar_enter_custom_fps));
         updateLimitUi();
     }
 
@@ -296,8 +265,8 @@ public class FpsLimiterControl extends LinearLayout {
         boolean customMode = position >= CUSTOM_POSITION;
         customValue.setVisibility(customMode ? VISIBLE : GONE);
 
-        if (position <= 0) valueLabel.setText(R.string.ui_off);
-        else if (customMode) valueLabel.setText(R.string.profile_custom);
+        if (position <= 0) valueLabel.setText(UiStrings.get(R.string.ui_off));
+        else if (customMode) valueLabel.setText(UiStrings.get(R.string.profile_custom));
         else valueLabel.setText((position * STEP_FPS) + " FPS");
     }
 

@@ -73,15 +73,22 @@ class SteamLibraryTest {
         } finally { marker.delete() }
     }
 
-    @Test fun artworkUsesPublishedHashedAssetsAndCommunityIcon() {
+    @Test fun artworkUsesPublishedHashedAssetsWithoutCommunityIcon() {
         val common = org.json.JSONObject("""{
             "library_assets_full":{"library_capsule":{"image2x":{"english":"de8119957c34795d7bdd949a87a836e76ad1e662/library_600x900_2x.jpg"}}},
             "header_image":{"english":"02d95cefbfabfdf69ea0563164f90b14d1db98e5/header.jpg"},
             "icon":"77b83cc2b8e63a0aca31ddefc7cc4ced5cfa3bcc"
         }""")
         val urls = SteamArtwork.fromCommon(3564860, common, "cover")
-        assertTrue(urls.first().endsWith("/3564860/de8119957c34795d7bdd949a87a836e76ad1e662/library_600x900_2x.jpg"))
-        assertTrue(urls.last().endsWith("/3564860/77b83cc2b8e63a0aca31ddefc7cc4ced5cfa3bcc.jpg"))
+        assertEquals(listOf(
+            "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/3564860/de8119957c34795d7bdd949a87a836e76ad1e662/library_600x900_2x.jpg"
+        ), urls)
+        assertEquals(listOf(
+            "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/3564860/02d95cefbfabfdf69ea0563164f90b14d1db98e5/header.jpg"
+        ), SteamArtwork.fromCommon(3564860, common, "banner"))
+        val iconOnly = org.json.JSONObject("""{"icon":"77b83cc2b8e63a0aca31ddefc7cc4ced5cfa3bcc"}""")
+        assertTrue(SteamArtwork.fromCommon(3564860, iconOnly, "cover").isEmpty())
+        assertTrue(SteamArtwork.fromCommon(3564860, iconOnly, "banner").isEmpty())
         assertFalse(SteamArtwork.isSteamAsset("https://shared.steamstatic.com.invalid/art.jpg"))
     }
 }

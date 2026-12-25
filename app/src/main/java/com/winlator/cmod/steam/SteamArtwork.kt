@@ -21,19 +21,23 @@ internal object SteamArtwork {
         }
         fun asset(name: String, variant: String) = localized(assets?.optJSONObject(name)?.optJSONObject(variant))
         val header = localized(common.optJSONObject("header_image"))
-        val art = if (kind == "cover") listOf(asset("library_capsule", "image2x"), asset("library_capsule", "image"), header)
-            else listOf(header, asset("library_header", "image"), localized(common.optJSONObject("small_capsule")))
+        val art = if (kind == "cover") listOf(asset("library_capsule", "image2x"), asset("library_capsule", "image"))
+            else listOf(asset("library_hero", "image2x"), asset("library_hero", "image"), asset("library_header", "image2x"), asset("library_header", "image"), header)
         return art.filter { assetPath.matches(it) }
-            .map { "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/$id/$it" } +
-            listOfNotNull(common.optString("icon").takeIf { iconHash.matches(it) && it.any { c -> c != '0' } }
-                ?.let { "https://shared.fastly.steamstatic.com/community_assets/images/apps/$id/$it.jpg" })
+            .map { "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/$id/$it" }
     }
 
     fun fromSnapshot(art: JSONObject, kind: String): List<String> {
-        val keys = if (kind == "cover") listOf("library_capsule_2x", "library_capsule", "header", "icon")
-            else listOf("header", "library_header", "small_capsule", "icon")
+        val keys = if (kind == "cover") listOf("library_capsule_2x", "library_capsule")
+            else listOf("library_hero_2x", "library_hero", "library_header", "header")
         return keys.map(art::optString).filter(::isSteamAsset)
     }
+
+    fun heroCandidates(id: Int): List<String> = listOf(
+        "https://shared.steamstatic.com/store_item_assets/steam/apps/$id/library_hero_2x.jpg",
+        "https://shared.steamstatic.com/store_item_assets/steam/apps/$id/library_hero.jpg",
+        "https://cdn.akamai.steamstatic.com/steam/apps/$id/library_hero.jpg"
+    )
 
     fun isSteamAsset(url: String): Boolean = runCatching {
         val uri = java.net.URI(url)
@@ -45,7 +49,17 @@ internal object SteamArtwork {
             ?: return listOf(url)
         val (id, image) = match.destructured
         val base = "https://cdn.akamai.steamstatic.com/steam/apps/$id"
-        return listOf(url, "$base/$image", "https://shared.steamstatic.com/store_item_assets/steam/apps/$id/header.jpg", "$base/header.jpg").distinct()
+        return if (image.startsWith("library_600x900")) listOf(url, "$base/$image",
+            "https://shared.steamstatic.com/store_item_assets/steam/apps/$id/library_600x900.jpg", "$base/library_600x900.jpg").distinct()
+        else listOf(url, "$base/$image", "https://shared.steamstatic.com/store_item_assets/steam/apps/$id/header.jpg", "$base/header.jpg").distinct()
+    }
+
+    internal fun matchesKind(file: java.io.File, kind: String): Boolean {
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(file.path, bounds)
+        return bounds.outWidth > 0 && bounds.outHeight > 0 &&
+            (if (kind == "cover") bounds.outHeight >= bounds.outWidth * 1.15f
+             else bounds.outWidth >= bounds.outHeight * 1.4f)
     }
 
     fun request(context: Context, url: String): RequestBuilder<Drawable> {

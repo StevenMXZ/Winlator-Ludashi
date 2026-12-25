@@ -35,12 +35,20 @@ VKAPI_ATTR VkBool32 VKAPI_CALL logValidationMessage(
 }
 
 VulkanRendererContext::VulkanRendererContext(ANativeWindow* win, int cW, int cH,
-                                             void* aHandle, bool enableValidation)
+                                             void* driver, bool validate)
+    : VulkanRendererContext(win, cW, cH, driver, validate, nullptr) {}
+
+VulkanRendererContext::VulkanRendererContext(ANativeWindow* win, int cW, int cH,
+                                             void* aHandle, bool enableValidation, const char* cacheDirectory)
     : window(win), surfaceWidth(cW), surfaceHeight(cH),
       containerWidth(cW), containerHeight(cH),
       adrenotoolsHandle(aHandle), validationRequested(enableValidation)
 {
     createInstance(); createSurface(); pickPhysicalDevice(); createLogicalDevice();
+#ifdef LUDASHI_NATIVE_X11
+    try { openPipelineCache(cacheDirectory); }
+    catch (const std::bad_alloc&) { /* optional cache, continue cold */ }
+#endif
     createSwapchain(); createRenderPass(); createDSLayout();
     createPipeline(true, pipeline);
 #ifdef LUDASHI_NATIVE_X11
@@ -55,9 +63,65 @@ VulkanRendererContext::VulkanRendererContext(ANativeWindow* win, int cW, int cH,
 #endif
     createFramebuffers(); createCmdPool(); createSampler();
     createWinTexPool(); createCursorDS(); createCmdBufs(); createSyncObjects();
+#ifndef LUDASHI_NATIVE_X11
     isRunning = true;
     renderThread = std::thread(&VulkanRendererContext::renderLoop, this);
+#endif
 }
+
+VkResult VulkanRendererContext::createGraphicsPipeline(const VkGraphicsPipelineCreateInfo& info, VkPipeline* output) {
+#ifdef LUDASHI_NATIVE_X11
+    if (pipelineCache) {
+        auto status = vk_.CreateGraphicsPipelines(device, pipelineCache, 1, &info, nullptr, output);
+        if (status == VK_SUCCESS) return status;
+        // Discard a driver-rejected cache before retrying ordinary creation.
+        auto destroy = reinterpret_cast<PFN_vkDestroyPipelineCache>(vk_.GetDeviceProcAddr(device, "vkDestroyPipelineCache"));
+        destroy(device, pipelineCache, nullptr);
+        pipelineCache = VK_NULL_HANDLE;
+    }
+#endif
+    return vk_.CreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, output);
+}
+
+#ifdef LUDASHI_NATIVE_X11
+void VulkanRendererContext::openPipelineCache(const char* directory) {
+    if (!pipelineStore.Open(directory, XPP_PIPELINE_BUILD)) return;
+    VkPhysicalDeviceProperties props{};
+    vk_.GetPhysicalDeviceProperties(physicalDevice, &props);
+    auto data = pipelineStore.Load(props);
+    VkPipelineCacheCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    info.initialDataSize = data.size();
+    info.pInitialData = data.empty() ? nullptr : data.data();
+    auto create = reinterpret_cast<PFN_vkCreatePipelineCache>(vk_.GetDeviceProcAddr(device, "vkCreatePipelineCache"));
+    if (create(device, &info, nullptr, &pipelineCache) != VK_SUCCESS) {
+        pipelineCache = VK_NULL_HANDLE;
+        if (data.empty()) return;
+        info.initialDataSize = 0;
+        info.pInitialData = nullptr;
+        if (create(device, &info, nullptr, &pipelineCache) != VK_SUCCESS) pipelineCache = VK_NULL_HANDLE;
+    }
+}
+
+void VulkanRendererContext::closePipelineCache() {
+    if (!pipelineCache) return;
+    auto get = reinterpret_cast<PFN_vkGetPipelineCacheData>(vk_.GetDeviceProcAddr(device, "vkGetPipelineCacheData"));
+    size_t size{};
+    if (pipelinePresented && get(device, pipelineCache, &size, nullptr) == VK_SUCCESS &&
+        size && size <= NativePipelineStore::maxBytes) {
+        try {
+            std::vector<uint8_t> data(size);
+            if (get(device, pipelineCache, &size, data.data()) == VK_SUCCESS) {
+                data.resize(size);
+                VkPhysicalDeviceProperties props{};
+                vk_.GetPhysicalDeviceProperties(physicalDevice, &props);
+                pipelineStore.Save(data, props.driverVersion);
+            }
+        } catch (const std::bad_alloc&) {} // Disk caching is optional.
+    }
+    auto destroy = reinterpret_cast<PFN_vkDestroyPipelineCache>(vk_.GetDeviceProcAddr(device, "vkDestroyPipelineCache"));
+    destroy(device, pipelineCache, nullptr);
+}
+#endif
 
 VulkanRendererContext::~VulkanRendererContext() {
     isRunning = false; dirtyCV.notify_all();
@@ -66,6 +130,9 @@ VulkanRendererContext::~VulkanRendererContext() {
     vk_.DeviceWaitIdle(device);
     for (auto& [id, wt] : texMap) destroyWinTex(wt);
     texMap.clear();
+#ifdef LUDASHI_NATIVE_X11
+    cleanupAllAHBCache();
+#endif
 
     for (auto& retired : deleteQueue) destroyTexNow(retired);
     deleteQueue.clear();
@@ -83,6 +150,7 @@ VulkanRendererContext::~VulkanRendererContext() {
     if (opaquePipeline != VK_NULL_HANDLE) vk_.DestroyPipeline(device, opaquePipeline, nullptr);
     if (nativeNoClearPass != VK_NULL_HANDLE) vk_.DestroyRenderPass(device, nativeNoClearPass, nullptr);
 #endif
+    destroyLsr();
     vk_.DestroyPipelineLayout(device, pipeLayout, nullptr);
     vk_.DestroyDescriptorSetLayout(device, dsLayout, nullptr);
     for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
@@ -95,6 +163,9 @@ VulkanRendererContext::~VulkanRendererContext() {
     vk_.DestroyRenderPass(device, renderPass, nullptr);
 #ifdef LUDASHI_NATIVE_X11
     if (nativeGpuQueries != VK_NULL_HANDLE) vk_.DestroyQueryPool(device, nativeGpuQueries, nullptr);
+#endif
+#ifdef LUDASHI_NATIVE_X11
+    closePipelineCache();
 #endif
     vk_.DestroyDevice(device, nullptr);
     vk_.DestroySurfaceKHR(instance, surface, nullptr);
@@ -482,7 +553,8 @@ void VulkanRendererContext::createLogicalDevice() {
     ci.enabledExtensionCount=(uint32_t)extList.size(); ci.ppEnabledExtensionNames=extList.data();
     ci.pEnabledFeatures = &enabledFeatures;
     ci.pNext = featureChain;
-    if (vk_.CreateDevice(physicalDevice,&ci,nullptr,&device)!=VK_SUCCESS) throw std::runtime_error("device");
+    VkResult deviceResult = vk_.CreateDevice(physicalDevice, &ci, nullptr, &device);
+    if (deviceResult != VK_SUCCESS) throw std::runtime_error("device");
     vk_.GetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)gipa(instance, "vkGetDeviceProcAddr");
     loadDeviceDispatch();
     vk_.GetDeviceQueue(device,graphicsQueueFamilyIndex,0,&graphicsQueue);
@@ -747,7 +819,7 @@ void VulkanRendererContext::createPipeline(bool blend, VkPipeline& out) {
     pi.stageCount=2; pi.pStages=stages; pi.pVertexInputState=&vi; pi.pInputAssemblyState=&ia;
     pi.pViewportState=&vp; pi.pRasterizationState=&rast; pi.pMultisampleState=&ms;
     pi.pColorBlendState=&cb; pi.pDynamicState=&ds; pi.layout=pipeLayout; pi.renderPass=renderPass; pi.subpass=0;
-    const VkResult pipelineResult = vk_.CreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&pi,nullptr,&out);
+    const VkResult pipelineResult = createGraphicsPipeline(pi, &out);
     vk_.DestroyShaderModule(device,frag,nullptr); vk_.DestroyShaderModule(device,vert,nullptr);
     if (pipelineResult!=VK_SUCCESS) throw std::runtime_error("pipeline");
 }
@@ -774,7 +846,7 @@ void VulkanRendererContext::createSgsrPipeline() {
     pi.stageCount=2; pi.pStages=stages; pi.pVertexInputState=&vi; pi.pInputAssemblyState=&ia;
     pi.pViewportState=&vp; pi.pRasterizationState=&rast; pi.pMultisampleState=&ms;
     pi.pColorBlendState=&cb; pi.pDynamicState=&ds; pi.layout=pipeLayout; pi.renderPass=renderPass; pi.subpass=0;
-    if (vk_.CreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&pi,nullptr,&sgsrPipeline)!=VK_SUCCESS) throw std::runtime_error("sgsr_pipeline");
+    if (createGraphicsPipeline(pi, &sgsrPipeline)!=VK_SUCCESS) throw std::runtime_error("sgsr_pipeline");
     vk_.DestroyShaderModule(device,frag,nullptr); vk_.DestroyShaderModule(device,vert,nullptr);
     RLOG("createSgsrPipeline: done");
 }
@@ -799,7 +871,7 @@ void VulkanRendererContext::createFsr1Pipeline() {
     pi.stageCount=2; pi.pStages=stages; pi.pVertexInputState=&vi; pi.pInputAssemblyState=&ia;
     pi.pViewportState=&vp; pi.pRasterizationState=&rast; pi.pMultisampleState=&ms;
     pi.pColorBlendState=&cb; pi.pDynamicState=&ds; pi.layout=pipeLayout; pi.renderPass=renderPass; pi.subpass=0;
-    if (vk_.CreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&pi,nullptr,&fsr1Pipeline)!=VK_SUCCESS) throw std::runtime_error("fsr1_pipeline");
+    if (createGraphicsPipeline(pi, &fsr1Pipeline)!=VK_SUCCESS) throw std::runtime_error("fsr1_pipeline");
     vk_.DestroyShaderModule(device,frag,nullptr); vk_.DestroyShaderModule(device,vert,nullptr);
     RLOG("createFsr1Pipeline: done");
 }
@@ -824,7 +896,7 @@ void VulkanRendererContext::createStretchPipeline() {
     pi.stageCount=2; pi.pStages=stages; pi.pVertexInputState=&vi; pi.pInputAssemblyState=&ia;
     pi.pViewportState=&vp; pi.pRasterizationState=&rast; pi.pMultisampleState=&ms;
     pi.pColorBlendState=&cb; pi.pDynamicState=&ds; pi.layout=pipeLayout; pi.renderPass=renderPass; pi.subpass=0;
-    if (vk_.CreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&pi,nullptr,&stretchPipeline)!=VK_SUCCESS) throw std::runtime_error("stretch_pipeline");
+    if (createGraphicsPipeline(pi, &stretchPipeline)!=VK_SUCCESS) throw std::runtime_error("stretch_pipeline");
     vk_.DestroyShaderModule(device,frag,nullptr); vk_.DestroyShaderModule(device,vert,nullptr);
     RLOG("createStretchPipeline: done");
 }
@@ -850,7 +922,7 @@ void VulkanRendererContext::createPostFXPipeline() {
     pi.stageCount=2; pi.pStages=stages; pi.pVertexInputState=&vi; pi.pInputAssemblyState=&ia;
     pi.pViewportState=&vp; pi.pRasterizationState=&rast; pi.pMultisampleState=&ms;
     pi.pColorBlendState=&cb; pi.pDynamicState=&ds; pi.layout=pipeLayout; pi.renderPass=renderPass; pi.subpass=0;
-    if (vk_.CreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&pi,nullptr,&postfxPipeline)!=VK_SUCCESS) throw std::runtime_error("postfx_pipeline");
+    if (createGraphicsPipeline(pi, &postfxPipeline)!=VK_SUCCESS) throw std::runtime_error("postfx_pipeline");
     vk_.DestroyShaderModule(device,frag,nullptr); vk_.DestroyShaderModule(device,vert,nullptr);
     RLOG("createPostFXPipeline: done");
 }
@@ -865,17 +937,20 @@ void VulkanRendererContext::setPostFXMode(int mode) {
     } else {
         if (filterMode != 5 && postfxPipeline != VK_NULL_HANDLE) {
             vk_.DeviceWaitIdle(device);
+#ifdef LUDASHI_NATIVE_X11
+            ++nativeTextureEpoch; // A recreated pipeline may reuse the same handle.
+#endif
             vk_.DestroyPipeline(device, postfxPipeline, nullptr);
             postfxPipeline = VK_NULL_HANDLE;
             RLOG("setPostFXMode: postfxPipeline destruído");
         }
     }
-    needsRender.store(true); dirtyCV.notify_one();
+    requestRender();
 }
 
 void VulkanRendererContext::setSharpness(float s) {
     sharpness = std::clamp(s, 0.0f, 1.0f);
-    needsRender.store(true); dirtyCV.notify_one();
+    requestRender();
 }
 
 void VulkanRendererContext::createFramebuffers() {
@@ -1832,15 +1907,15 @@ void VulkanRendererContext::reportNativeMetrics() {
 }
 #endif
 
-void VulkanRendererContext::renderFrame() {
+void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
     std::shared_lock<std::shared_mutex> frameLock(frameMutex);
 #ifdef LUDASHI_NATIVE_X11
     using NativeClock = NativeVulkanMetrics::Clock;
     const bool nativeTrace = nativeDiagnosticsEnabled;
-#endif
-
+#else
     needsRender.store(false,std::memory_order_relaxed);
     cursorMoved.store(false,std::memory_order_relaxed);
+#endif
 
     if (surfaceDetached.load(std::memory_order_acquire)) return;
     if (surfaceWidth==0||surfaceHeight==0) { swapchainRetryPending.store(true); return; }
@@ -1885,13 +1960,16 @@ void VulkanRendererContext::renderFrame() {
     bool currentFenceWaited = false;
 #ifdef LUDASHI_NATIVE_X11
     const auto nativeSlotStart = nativeTrace ? NativeClock::now() : NativeClock::time_point{};
+    if (!slotRetired)
 #endif
-    VkResult fenceState=vk_.GetFenceStatus ? vk_.GetFenceStatus(device,inFlightFences[currentFrame]) : VK_NOT_READY;
-    if (fenceState==VK_NOT_READY) {
-        if (vk_.WaitForFences(device,1,&inFlightFences[currentFrame],VK_TRUE,UINT64_MAX)!=VK_SUCCESS)
-            throw std::runtime_error("frame fence wait");
-        currentFenceWaited = true;
-    } else if (fenceState!=VK_SUCCESS) throw std::runtime_error("frame fence status");
+    {
+        VkResult fenceState = vk_.GetFenceStatus ? vk_.GetFenceStatus(device, inFlightFences[currentFrame]) : VK_NOT_READY;
+        if (fenceState == VK_NOT_READY) {
+            if (vk_.WaitForFences(device, 1, &inFlightFences[currentFrame], VK_TRUE, UINT64_MAX) != VK_SUCCESS)
+                throw std::runtime_error("frame fence wait");
+            currentFenceWaited = true;
+        } else if (fenceState != VK_SUCCESS) throw std::runtime_error("frame fence status");
+    }
 #ifdef LUDASHI_NATIVE_X11
     NativeForgetCompletedImageFence(imgInFlight, inFlightFences[currentFrame]);
     if (nativeTrace) {
@@ -1913,7 +1991,8 @@ void VulkanRendererContext::renderFrame() {
         retirePending.store(!deleteQueue.empty(),std::memory_order_release);
     }
 
-    bool useFrameGeneration = frameGenRequested && frameGenerationActive();
+    const bool frameGenerationReady = frameGenerationActive();
+    bool useFrameGeneration = frameGenerationReady;
     uint32_t generatedCount = 0;
     if (useFrameGeneration && frameGenEngine == 0) {
         vkr_lsfg_set_refresh_rate(frameGen, frameGenRefreshRate);
@@ -1974,10 +2053,8 @@ void VulkanRendererContext::renderFrame() {
     short ptrX,ptrY,curHotX,curHotY,curW,curH; bool curVis;
     VkBuffer curUpload=VK_NULL_HANDLE; bool hasCurUpload=false;
     VkRect2D effectiveScissor{{0,0},swapchainExt};
-    struct PendingAHBTransition { AHardwareBuffer* ahb; VkImage image; };
-    struct PendingTexTransition { int64_t id; VkImage image; };
-    std::vector<PendingAHBTransition> pendingAHB;
-    std::vector<PendingTexTransition> pendingTex;
+    framePendingAHB.clear();
+    framePendingTex.clear();
 
     {
         std::lock_guard<std::mutex> lk(renderMutex);
@@ -2017,16 +2094,16 @@ void VulkanRendererContext::renderFrame() {
                 auto cit=ahbImportCache.find(wt.ahb);
                 if (cit!=ahbImportCache.end() && cit->second.img==wt.img &&
                     cit->second.needsTransition &&
-                    std::none_of(pendingAHB.begin(),pendingAHB.end(),
+                    std::none_of(framePendingAHB.begin(),framePendingAHB.end(),
                         [&](const PendingAHBTransition& p){return p.image==wt.img;})) {
                     de.needsTransition=true;
-                    pendingAHB.push_back({wt.ahb,wt.img});
+                    framePendingAHB.push_back({wt.ahb,wt.img});
                 }
             } else if (wt.needsTransition &&
-                std::none_of(pendingTex.begin(),pendingTex.end(),
+                std::none_of(framePendingTex.begin(),framePendingTex.end(),
                     [&](const PendingTexTransition& p){return p.image==wt.img;})) {
                 de.needsTransition=true;
-                pendingTex.push_back({re.id,wt.img});
+                framePendingTex.push_back({re.id,wt.img});
             }
             if (wt.dirty && !wt.isAHB && wt.stg!=VK_NULL_HANDLE) { de.upload=wt.stg; wt.dirty=false; }
             else if (wt.isAHB) { wt.dirty=false; }
@@ -2062,12 +2139,18 @@ void VulkanRendererContext::renderFrame() {
     // A game may have static CPU-origin desktop/overlay textures behind it.
     // Reuse their read-only GPU commands too, but never cache uploads/transitions.
     const bool cacheLayers = !frameDraws.empty() && frameDraws.size() <= NATIVE_COMMAND_MAX_LAYERS;
-    const bool cacheHasAHB = cacheLayers && std::any_of(frameDraws.begin(), frameDraws.end(), [](const auto& d) { return d.isAHB; });
-    const bool cacheTexturesReady = cacheLayers && std::all_of(frameDraws.begin(), frameDraws.end(), [](const auto& d) {
-        return d.img != VK_NULL_HANDLE && d.ds != VK_NULL_HANDLE && !d.needsTransition && d.upload == VK_NULL_HANDLE;
-    });
-    const bool cacheEligible = nativeCommandCacheEnabled && !useFrameGeneration && cacheLayers && cacheHasAHB &&
-        cacheTexturesReady && !hasCurUpload && (filterMode == 0 || filterMode == 1) && postFXMode == 0 && stretchMode == 0;
+    bool cacheEligible = nativeCommandCacheEnabled && !useFrameGeneration && cacheLayers && !hasCurUpload;
+    if (cacheEligible) {
+        bool hasAHB = false;
+        for (const auto& draw : frameDraws) {
+            if (!draw.img || !draw.ds || draw.needsTransition || draw.upload) {
+                cacheEligible = false;
+                break;
+            }
+            hasAHB |= draw.isAHB;
+        }
+        cacheEligible &= hasAHB;
+    }
     // A secondary scene buffer keeps cursor motion out of the scene cache key.
     // Hidden cursors keep the existing complete-primary replay fast path.
     const bool splitCursor = cacheEligible && curVis && cursorImg != VK_NULL_HANDLE && cursorDS != VK_NULL_HANDLE;
@@ -2083,6 +2166,13 @@ void VulkanRendererContext::renderFrame() {
             commandKey.Add(d.x); commandKey.Add(d.y); commandKey.Add(d.w); commandKey.Add(d.h);
         }
         commandKey.Add(filterMode);
+        commandKey.Add(postFXMode);
+        commandKey.Add(stretchMode);
+        if (filterMode >= 2 || postFXMode || stretchMode) {
+            commandKey.Add(sharpness);
+            commandKey.Add(stretchStrength);
+            commandKey.Add(stretchProfile);
+        }
         commandKey.Add(ox); commandKey.Add(oy); commandKey.Add(sx); commandKey.Add(sy);
         commandKey.Add(cw); commandKey.Add(ch);
         commandKey.Add(effectiveScissor.offset.x); commandKey.Add(effectiveScissor.offset.y);
@@ -2134,7 +2224,7 @@ void VulkanRendererContext::renderFrame() {
         nativeMetrics.bypassUploads += hasCurUpload || std::any_of(frameDraws.begin(), frameDraws.end(), [](const auto& d) { return d.upload != VK_NULL_HANDLE; });
         nativeMetrics.bypassTransitions += std::any_of(frameDraws.begin(), frameDraws.end(), [](const auto& d) { return d.needsTransition; });
         nativeMetrics.bypassNonAHB += !std::any_of(frameDraws.begin(), frameDraws.end(), [](const auto& d) { return d.isAHB; });
-        nativeMetrics.bypassEffects += useFrameGeneration || (filterMode != 0 && filterMode != 1) || postFXMode != 0 || stretchMode != 0;
+        nativeMetrics.bypassEffects += useFrameGeneration;
     }
 #endif
     if (!reuseCommand) {
@@ -2194,12 +2284,12 @@ void VulkanRendererContext::renderFrame() {
         std::lock_guard<std::mutex> lk(renderMutex);
         slotSerial[currentFrame]=pendingFrameSerial;
         pendingFrameSerial=0;
-        for (const auto& p:pendingAHB) {
+        for (const auto& p:framePendingAHB) {
             auto it=ahbImportCache.find(p.ahb);
             if (it!=ahbImportCache.end() && it->second.img==p.image)
                 it->second.needsTransition=false;
         }
-        for (const auto& p:pendingTex) {
+        for (const auto& p:framePendingTex) {
             auto it=texMap.find(p.id);
             if (it!=texMap.end() && it->second.img==p.image)
                 it->second.needsTransition=false;
@@ -2223,6 +2313,9 @@ void VulkanRendererContext::renderFrame() {
 
     bool recreateSwapchain = res==VK_ERROR_OUT_OF_DATE_KHR || res==VK_ERROR_SURFACE_LOST_KHR || res==VK_SUBOPTIMAL_KHR;
     const bool firstPresented = res==VK_SUCCESS || res==VK_SUBOPTIMAL_KHR;
+#ifdef LUDASHI_NATIVE_X11
+    pipelinePresented = firstPresented;
+#endif
     if (useFrameGeneration && generatedCount > 0 && firstPresented)
         frameGenGeneratedFrames.fetch_add(1, std::memory_order_relaxed);
     auto presentImage = [&](uint32_t index, VkSemaphore semaphore) -> bool {
@@ -2375,7 +2468,7 @@ bool VulkanRendererContext::reattachSurface(ANativeWindow* newWindow) {
 
 void VulkanRendererContext::setTransform(float ox, float oy, float sx, float sy) {
     { std::lock_guard<std::mutex> lk(renderMutex); sceneOffsetX=ox;sceneOffsetY=oy;sceneScaleX=sx;sceneScaleY=sy; }
-    needsRender.store(true); dirtyCV.notify_one();
+    requestRender();
 }
 
 void VulkanRendererContext::updatePointerPosition(short x, short y) {
@@ -2398,7 +2491,7 @@ void VulkanRendererContext::updateCursorImage(void* px, short w, short h, short 
     for (int y=0;y<h;y++) memcpy(dst+(size_t)y*rowBytes,src+(size_t)y*srcStrideBytes,rowBytes);
     cursorPendingW=w; cursorPendingH=h;
     cursorHotX=hotX; cursorHotY=hotY;
-    isCursorImageDirty.store(true); needsRender.store(true); dirtyCV.notify_one();
+    isCursorImageDirty.store(true); requestRender();
 }
 
 void VulkanRendererContext::updateWindowContent(int64_t id, void* px, short w, short h, short stride, int, int) {
@@ -2431,7 +2524,7 @@ void VulkanRendererContext::updateWindowContent(int64_t id, void* px, short w, s
                                        std::memory_order_relaxed);
 #endif
     }
-    needsRender.store(true); dirtyCV.notify_one();
+    requestRender();
 }
 
 void VulkanRendererContext::updateWindowContentAHB(int64_t id, AHardwareBuffer* ahb, short, short, int, int) {
@@ -2446,13 +2539,23 @@ void VulkanRendererContext::updateWindowContentAHB(int64_t id, AHardwareBuffer* 
         }
         AHardwareBuffer_acquire(ahb);
         ahbImportCache[ahb] = tmp;
+#ifndef LUDASHI_NATIVE_X11
         windowAhbs[id].push_back(ahb);
+#endif
         cit = ahbImportCache.find(ahb);
         RLOG("updateWindowContentAHB: imported new AHB %p img=%p for id=%" PRId64 " (%dx%d)",
             (void*)ahb, (void*)tmp.img, id, tmp.w, tmp.h);
     }
     WinTex& src = cit->second;
     WinTex& wt  = texMap[id];
+#ifdef LUDASHI_NATIVE_X11
+    // Distinct pixmaps can import the same AHB. Retire its image only after
+    // the last owning drawable goes away and that submission's fence signals.
+    if (!wt.isAHB) {
+        windowAhbs[id].push_back(ahb);
+        ++src.drawableOwners;
+    }
+#endif
     if (!wt.isAHB && wt.img!=VK_NULL_HANDLE) destroyWinTex(wt);
     wt.img  = src.img; wt.mem  = src.mem; wt.view = src.view; wt.ds   = src.ds;
     wt.isAHB = true; wt.ahb  = ahb; wt.w = src.w; wt.h = src.h;
@@ -2462,14 +2565,14 @@ void VulkanRendererContext::updateWindowContentAHB(int64_t id, AHardwareBuffer* 
             frameGenSourceFrames.store(wfgPendingSourceFrames.load(std::memory_order_relaxed),
                                        std::memory_order_relaxed);
 #endif
-    needsRender.store(true); dirtyCV.notify_one();
+    requestRender();
 }
 
 void VulkanRendererContext::setRenderList(const int64_t* ids, const int* xs, const int* ys, int count) {
     std::lock_guard<std::mutex> lk(renderMutex);
     renderList.resize(count);
     for (int i=0;i<count;i++) renderList[i]={ids[i],xs[i],ys[i]};
-    needsRender.store(true); dirtyCV.notify_one();
+    requestRender();
 }
 
 void VulkanRendererContext::removeWindow(int64_t id) {
@@ -2485,6 +2588,9 @@ void VulkanRendererContext::removeWindow(int64_t id) {
         for (AHardwareBuffer* ahb : wit->second) {
             auto cit = ahbImportCache.find(ahb);
             if (cit != ahbImportCache.end()) {
+#ifdef LUDASHI_NATIVE_X11
+                if (--cit->second.drawableOwners) continue;
+#endif
                 WinTex deferred = cit->second; deferred.isAHB = false;
                 deleteQueue.push_back({deferred, pendingFrameSerial ? pendingFrameSerial : submittedSerial, ahb});
                 retirePending.store(true, std::memory_order_release);
@@ -2495,7 +2601,7 @@ void VulkanRendererContext::removeWindow(int64_t id) {
     }
     renderList.erase(std::remove_if(renderList.begin(),renderList.end(),
         [id](const RenderEntry& e){return e.id==id;}),renderList.end());
-    needsRender.store(true); dirtyCV.notify_one();
+    requestRender();
 }
 
 void VulkanRendererContext::initRootWindow(int64_t rootId, int64_t contentId, int width, int height) {
@@ -2548,7 +2654,7 @@ void VulkanRendererContext::mapWindowNode(int64_t id) {
     if (it == windowTree.end()) return;
     it->second.mapped = true;
     treeDirty = true;
-    needsRender.store(true); dirtyCV.notify_one();
+    requestRender();
 }
 
 void VulkanRendererContext::unmapWindowNode(int64_t id) {
@@ -2590,7 +2696,7 @@ void VulkanRendererContext::updateWindowGeometryNode(int64_t id, int64_t content
     it->second.width = width; it->second.height = height;
     it->second.contentId = contentId;
     treeDirty = true;
-    needsRender.store(true); dirtyCV.notify_one();
+    requestRender();
 }
 
 void VulkanRendererContext::syncChildOrder(int64_t parentId, const int64_t* orderedChildIds, int count) {
@@ -2599,7 +2705,7 @@ void VulkanRendererContext::syncChildOrder(int64_t parentId, const int64_t* orde
     if (it == windowTree.end()) return;
     it->second.children.assign(orderedChildIds, orderedChildIds + count);
     treeDirty = true;
-    needsRender.store(true); dirtyCV.notify_one();
+    requestRender();
 }
 
 void VulkanRendererContext::setWindowViewable(int64_t id, bool viewable) {
@@ -2689,10 +2795,22 @@ void VulkanRendererContext::setFilterMode(int mode) {
     auto modeName=[](int m){ return m==1?"NEAREST":m==2?"SGSR":m==3?"FSR1":"LINEAR"; };
     RLOG("setFilterMode: %d -> %d (%s->%s)", filterMode, mode, modeName(filterMode), modeName(mode));
     if (filterMode==mode) { RLOG("setFilterMode: already set, skipping"); return; }
+#ifdef LUDASHI_NATIVE_X11
+    const bool changeSampler = (filterMode == 1) != (mode == 1);
+#endif
     filterMode=mode;
     if (mode == 2 && sgsrPipeline == VK_NULL_HANDLE) createSgsrPipeline();
     if (mode == 3 && fsr1Pipeline == VK_NULL_HANDLE) createFsr1Pipeline();
+    if (mode == 6) createLsrPipelines();
     if (mode == 5 && postfxPipeline == VK_NULL_HANDLE) createPostFXPipeline();
+#ifdef LUDASHI_NATIVE_X11
+    // All filters except nearest share the same linear sampler. The native
+    // worker already selected a frame and the filter mode is in its command key.
+    if (!changeSampler && sampler != VK_NULL_HANDLE) {
+        ++nativeTextureEpoch;
+        return;
+    }
+#endif
     vk_.DeviceWaitIdle(device);
 #ifdef LUDASHI_NATIVE_X11
     // Updating a descriptor without UPDATE_AFTER_BIND invalidates recordings
@@ -2713,7 +2831,7 @@ void VulkanRendererContext::setFilterMode(int mode) {
     for (auto& [id,wt]:texMap) updateDS(wt.ds, wt.view);
     for (auto& [ahb,wt]:ahbImportCache) updateDS(wt.ds, wt.view);
     if (cursorDS!=VK_NULL_HANDLE&&cursorView!=VK_NULL_HANDLE) updateDS(cursorDS, cursorView);
-    needsRender.store(true); dirtyCV.notify_one();
+    requestRender();
 }
 
 void VulkanRendererContext::setStretchMode(int mode) {
@@ -2721,7 +2839,7 @@ void VulkanRendererContext::setStretchMode(int mode) {
     if (stretchMode == mode) return;
     stretchMode = mode;
     if (mode == 1 && stretchPipeline == VK_NULL_HANDLE) createStretchPipeline();
-    needsRender.store(true); dirtyCV.notify_one();
+    requestRender();
 }
 
 void VulkanRendererContext::setSwapRB(bool enabled) {
@@ -2861,13 +2979,13 @@ void VulkanRendererContext::setCustomScissor(int x, int y, int w, int h) {
     std::lock_guard<std::mutex> lk(renderMutex);
     customScissor  = {{x, y}, {(uint32_t)std::max(0, w), (uint32_t)std::max(0, h)}};
     hasCustomScissor = true;
-    needsRender.store(true); dirtyCV.notify_one();
+    requestRender();
 }
 
 void VulkanRendererContext::clearCustomScissor() {
     std::lock_guard<std::mutex> lk(renderMutex);
     hasCustomScissor = false;
-    needsRender.store(true); dirtyCV.notify_one();
+    requestRender();
 }
 
 #pragma GCC diagnostic pop

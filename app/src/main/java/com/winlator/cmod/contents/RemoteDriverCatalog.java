@@ -35,14 +35,18 @@ public final class RemoteDriverCatalog {
         }
     }
 
-    public static List<Entry> load(Context context) {
+    public static List<Entry> load(Context context) { return load(context, true); }
+
+    public static List<Entry> load(Context context, boolean refreshRemote) {
         ArrayList<Entry> result = new ArrayList<>();
-        OkHttpClient http = new OkHttpClient();
         for (DriverRepo repo : RepositoryManagerDialog.loadDriverRepos(context, 0)) {
             if (repo.apiUrl == null || repo.apiUrl.isEmpty()) continue;
-            try (Response response = http.newCall(new Request.Builder().url(repo.apiUrl).build()).execute()) {
-                if (!response.isSuccessful() || response.body() == null) continue;
-                JSONArray releases = new JSONArray(response.body().string());
+            try {
+                String key = "driver_" + Integer.toHexString(repo.apiUrl.hashCode());
+                String json = refreshRemote ? ComponentCatalogCache.refresh(context, key, repo.apiUrl)
+                        : ComponentCatalogCache.read(context, key, repo.apiUrl);
+                if (json == null) continue;
+                JSONArray releases = new JSONArray(json);
                 int accepted = 0;
                 for (int i = 0; i < releases.length() && accepted < 40; i++) {
                     JSONObject release = releases.optJSONObject(i);

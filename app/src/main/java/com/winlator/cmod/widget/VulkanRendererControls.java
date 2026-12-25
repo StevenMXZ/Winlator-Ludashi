@@ -1,6 +1,7 @@
 package com.winlator.cmod.widget;
 
 public interface VulkanRendererControls {
+    default void readFrameHistory(java.nio.ByteBuffer buffer, boolean enabled) {}
     void setFilterMode(int mode);
     void setPostFXMode(int mode);
     void setStretchMode(int mode);

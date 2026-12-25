@@ -51,6 +51,14 @@ public class InputControlsFragment extends Fragment {
     private ComposeView composeView;
     private ArrayList<ExternalController> visibleControllers = new ArrayList<>();
     private int selectedProfileId;
+    private static final java.util.concurrent.ThreadPoolExecutor PROFILE_LOADER =
+            new java.util.concurrent.ThreadPoolExecutor(0, 1, 15L, java.util.concurrent.TimeUnit.SECONDS,
+                    new java.util.concurrent.LinkedBlockingQueue<>());
+    private final android.os.Handler profileHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private java.util.concurrent.Future<?> profileLoad;
+    private int profileGeneration;
+    private boolean profilesReady;
+    private Intent pendingImport;
 
     public InputControlsFragment() {
     }
@@ -67,6 +75,7 @@ public class InputControlsFragment extends Fragment {
     public void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setHasOptionsMenu(false);
+        // Construction is cheap and keeps headless/import callers compatible; disk reads are deferred.
         manager = new InputControlsManager(requireContext());
         selectedProfileId = getArguments() != null
                 ? getArguments().getInt(ARG_SELECTED_PROFILE_ID, 0)
@@ -82,8 +91,9 @@ public class InputControlsFragment extends Fragment {
             @Nullable Bundle savedInstanceState
     ) {
         Context context = requireContext();
-        currentProfile = selectedProfileId > 0 ? manager.getProfile(selectedProfileId) : null;
-        composeView = InputControlsComposeHost.create(context, buildModel(), createCallbacks());
+        composeView = InputControlsComposeHost.createWithInitial(context,
+                profilesReady ? buildModel() : null, createCallbacks(), this::loadInitialProfiles);
+        if (!profilesReady) loadInitialProfiles();
         return composeView;
     }
 
@@ -94,13 +104,62 @@ public class InputControlsFragment extends Fragment {
     }
 
     @Override
-    public void onStart() {
-        super.onStart();
-        refreshCompose();
+    public void onResume() {
+        super.onResume();
+        if (getActivity() instanceof AppCompatActivity && ((AppCompatActivity) getActivity()).getSupportActionBar() != null)
+            ((AppCompatActivity) getActivity()).getSupportActionBar().setTitle(R.string.input_controls);
+        if (getView() != null) getView().postDelayed(() -> {
+            if (isResumed() && !isHidden()) refreshCompose();
+        }, profilesReady ? 150 : 0);
+    }
+
+    private void loadInitialProfiles() {
+        if (composeView == null || !isAdded()) return;
+        if (profileLoad != null) profileLoad.cancel(true);
+        PROFILE_LOADER.purge();
+        final int generation = ++profileGeneration;
+        final Context context = requireContext().getApplicationContext();
+        final int requestedId = selectedProfileId;
+        final SharedPreferences prefs = preferences;
+        profileLoad = PROFILE_LOADER.submit(() -> {
+            try {
+                InputControlsManager loaded = new InputControlsManager(context);
+                loaded.getProfiles();
+                ControlsProfile selected = requestedId > 0 ? loaded.getProfile(requestedId) : null;
+                ControlsSnapshot snapshot = buildSnapshot(loaded, selected, prefs);
+                if (Thread.currentThread().isInterrupted()) return;
+                profileHandler.post(() -> {
+                    if (generation != profileGeneration || composeView == null || !isAdded()) return;
+                    profileLoad = null;
+                    manager = loaded;
+                    profilesReady = true;
+                    currentProfile = selected;
+                    visibleControllers = snapshot.controllers;
+                    InputControlsComposeHost.update(composeView, snapshot.model);
+                    if (pendingImport != null) {
+                        Intent data = pendingImport;
+                        pendingImport = null;
+                        importProfiles(data);
+                    }
+                });
+            } catch (RuntimeException error) {
+                if (Thread.currentThread().isInterrupted()) return;
+                android.util.Log.e("InputControlsFragment", "Unable to load profiles", error);
+                profileHandler.post(() -> {
+                    if (generation != profileGeneration || composeView == null || !isAdded()) return;
+                    profileLoad = null;
+                    InputControlsComposeHost.showLoadError(composeView);
+                });
+            }
+        });
     }
 
     @Override
     public void onDestroyView() {
+        ++profileGeneration;
+        if (profileLoad != null) profileLoad.cancel(true);
+        profileLoad = null;
+        PROFILE_LOADER.purge();
         composeView = null;
         super.onDestroyView();
     }
@@ -110,7 +169,15 @@ public class InputControlsFragment extends Fragment {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != MainActivity.OPEN_FILE_REQUEST_CODE
                 || resultCode != Activity.RESULT_OK || data == null) return;
+        if (composeView != null && !profilesReady) {
+            pendingImport = data;
+            return;
+        }
+        manager.getProfiles();
+        importProfiles(data);
+    }
 
+    private void importProfiles(Intent data) {
         ArrayList<Uri> uris = new ArrayList<>();
         ClipData clipData = data.getClipData();
         if (clipData != null) {
@@ -253,13 +320,29 @@ public class InputControlsFragment extends Fragment {
         };
     }
 
+    private static final class ControlsSnapshot {
+        final InputControlsModel model;
+        final ArrayList<ExternalController> controllers;
+        ControlsSnapshot(InputControlsModel model, ArrayList<ExternalController> controllers) {
+            this.model = model;
+            this.controllers = controllers;
+        }
+    }
+
     private InputControlsModel buildModel() {
+        ControlsSnapshot snapshot = buildSnapshot(manager, currentProfile, preferences);
+        visibleControllers = snapshot.controllers;
+        return snapshot.model;
+    }
+
+    private static ControlsSnapshot buildSnapshot(InputControlsManager manager, ControlsProfile currentProfile,
+                                                  SharedPreferences preferences) {
         ArrayList<InputProfileItem> profileItems = new ArrayList<>();
         for (ControlsProfile profile : manager.getProfiles()) {
             profileItems.add(new InputProfileItem(profile.id, profile.getName()));
         }
 
-        visibleControllers = collectVisibleControllers();
+        ArrayList<ExternalController> visibleControllers = collectVisibleControllers(currentProfile);
         ArrayList<InputControllerItem> controllerItems = new ArrayList<>();
         for (int index = 0; index < visibleControllers.size(); index++) {
             ExternalController controller = visibleControllers.get(index);
@@ -276,15 +359,15 @@ public class InputControlsFragment extends Fragment {
                 "overlay_opacity",
                 InputControlsView.DEFAULT_OVERLAY_OPACITY
         ) * 100.0f);
-        return new InputControlsModel(
+        return new ControlsSnapshot(new InputControlsModel(
                 profileItems,
                 currentProfile != null ? currentProfile.id : 0,
                 opacity,
                 controllerItems
-        );
+        ), visibleControllers);
     }
 
-    private ArrayList<ExternalController> collectVisibleControllers() {
+    private static ArrayList<ExternalController> collectVisibleControllers(ControlsProfile currentProfile) {
         ArrayList<ExternalController> controllers = currentProfile != null
                 ? currentProfile.loadControllers()
                 : new ArrayList<>();
@@ -295,7 +378,7 @@ public class InputControlsFragment extends Fragment {
     }
 
     private void refreshCompose() {
-        if (composeView != null && manager != null && preferences != null) {
+        if (composeView != null && profilesReady && manager != null && preferences != null) {
             InputControlsComposeHost.update(composeView, buildModel());
         }
     }

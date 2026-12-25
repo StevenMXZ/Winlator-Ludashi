@@ -24,6 +24,11 @@ import java.util.ArrayList;
 
 public class ContainersFragment extends Fragment {
     private ContainersComposeHost composeHost;
+    private ContainerManager loadedManager;
+    private final android.os.Handler listHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private static final java.util.concurrent.ExecutorService LIST_WORKER = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.atomic.AtomicInteger listGeneration = new java.util.concurrent.atomic.AtomicInteger();
+    private java.util.List<ContainerUiModel> lastRows = java.util.Collections.emptyList();
     private static final int MENU_ADD_CONTAINER = 0x434e01;
 
     @Override
@@ -73,7 +78,7 @@ public class ContainersFragment extends Fragment {
 
             @Override
             public void onEdit(int containerId) {
-                openEditor(ContainerCreateComposeFragment.forEdit(containerId));
+                openEditor(ContainerCreateComposeFragment.forEdit(containerId, loadedManager));
             }
 
             @Override
@@ -114,13 +119,16 @@ public class ContainersFragment extends Fragment {
 
 
         });
+        composeHost.submitList(lastRows);
         return composeHost.createView();
     }
 
     private void openEditor(Fragment editor) {
         getParentFragmentManager().beginTransaction()
-                        .setCustomAnimations(R.anim.winz_screen_enter, R.anim.winz_screen_exit, R.anim.winz_screen_enter, R.anim.winz_screen_exit)
-                .replace(R.id.FLFragmentContainer, editor)
+                        .setCustomAnimations(R.anim.main_tab_enter, R.anim.main_tab_exit, R.anim.main_tab_enter, R.anim.main_tab_exit)
+                .hide(this)
+                .setMaxLifecycle(this, androidx.lifecycle.Lifecycle.State.STARTED)
+                .add(R.id.FLFragmentContainer, editor)
                 .addToBackStack(null)
                 .commit();
     }
@@ -135,28 +143,47 @@ public class ContainersFragment extends Fragment {
                 ((AppCompatActivity) getActivity()).getSupportActionBar() != null) {
             ((AppCompatActivity) getActivity()).getSupportActionBar().setTitle(R.string.containers);
         }
-        refreshContainers();
+        loadedManager = null;
+        if (getView() != null) getView().postDelayed(() -> {
+            if (isResumed() && !isHidden()) refreshContainers();
+        }, 150);
     }
 
     @Override
     public void onDestroyView() {
+        listGeneration.incrementAndGet();
         composeHost = null;
+        loadedManager = null;
         super.onDestroyView();
     }
 
     private void refreshContainers() {
         if (!isAdded() || composeHost == null) return;
-        ContainerManager manager = new ContainerManager(requireContext());
-        ArrayList<ContainerUiModel> items = new ArrayList<>();
-        for (Container container : manager.getContainers()) {
-            items.add(new ContainerUiModel(
-                    container.id,
-                    container.getName(),
-                    container.getWineVersion(),
-                    container.getScreenSize(),
-                    container.getUseDisplayX() ? "DisplayX" : container.isRendererNative() ? "EGL" : "Vulkan",
-                    container.getRootDir().getPath()));
-        }
-        composeHost.submitList(items);
+        android.content.Context app = requireContext().getApplicationContext();
+        int generation = listGeneration.incrementAndGet();
+        LIST_WORKER.execute(() -> {
+            if (generation != listGeneration.get()) return;
+            ArrayList<ContainerUiModel> items = new ArrayList<>();
+            ContainerManager manager;
+            try {
+                manager = new ContainerManager(app);
+                for (Container container : manager.getContainers()) {
+                    items.add(new ContainerUiModel(
+                            container.id, container.getName(), container.getWineVersion(),
+                            container.getScreenSize(),
+                            container.getUseDisplayX() ? "DisplayX" : container.isRendererNative() ? "EGL" : "Vulkan",
+                            container.getRootDir().getPath()));
+                }
+            } catch (Exception error) {
+                android.util.Log.w("ContainersFragment", "Could not refresh containers", error);
+                return;
+            }
+            listHandler.post(() -> {
+                if (!isAdded() || composeHost == null || generation != listGeneration.get()) return;
+                loadedManager = manager;
+                if (!items.equals(lastRows) || items.size() > 256) composeHost.submitList(items);
+                lastRows = items.size() <= 256 ? items : java.util.Collections.emptyList();
+            });
+        });
     }
 }

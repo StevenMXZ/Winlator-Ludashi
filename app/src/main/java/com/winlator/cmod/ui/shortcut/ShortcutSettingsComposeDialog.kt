@@ -16,8 +16,8 @@ object ShortcutSettingsComposeDialog {
     @JvmStatic
     fun show(fragment: Fragment, shortcut: Shortcut) {
         val dialog = ComponentDialog(fragment.requireContext())
-        dialog.show()
         dialog.window?.apply {
+            setWindowAnimations(com.winlator.cmod.R.style.EditorWindowAnimation)
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             setBackgroundDrawable(ColorDrawable(android.graphics.Color.BLACK))
             decorView.setPadding(0, 0, 0, 0)
@@ -35,6 +35,7 @@ object ShortcutSettingsComposeDialog {
         dialog.setContentView(ComposeView(fragment.requireContext()).apply {
             setContent { WinZTheme { ShortcutEditorV2(fragment, shortcut, dialog::dismiss) } }
         })
+        dialog.show()
         dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     }
 }

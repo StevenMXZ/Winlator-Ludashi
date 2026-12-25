@@ -1,10 +1,30 @@
 package com.winlator.cmod.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import android.app.Activity
 import android.content.res.Configuration
 import android.os.Build
 import android.view.View
-import android.view.ViewTreeObserver
 import android.view.WindowManager
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -34,6 +54,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.view.GravityCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -50,12 +71,15 @@ fun applyAppFullscreen(activity: Activity?) {
     window.navigationBarColor = android.graphics.Color.TRANSPARENT
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        window.attributes = window.attributes.apply {
-            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            } else {
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
+        val cutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else {
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        val attributes = window.attributes
+        if (attributes.layoutInDisplayCutoutMode != cutoutMode) {
+            attributes.layoutInDisplayCutoutMode = cutoutMode
+            window.attributes = attributes
         }
     }
 
@@ -71,29 +95,21 @@ fun KeepLandscapeChromeHidden(activity: MainActivity?, restoreChromeOnPortrait: 
         val toolbar = activity?.findViewById<View>(R.id.Toolbar)
         val bottomNavigation = activity?.findViewById<View>(R.id.BottomNavigation)
         val drawer = activity?.findViewById<DrawerLayout>(R.id.DrawerLayout)
-        val decor = activity?.window?.decorView
 
         fun forceLandscapeChrome() {
             if (activity?.resources?.configuration?.orientation == Configuration.ORIENTATION_LANDSCAPE) {
-                toolbar?.visibility = View.GONE
-                bottomNavigation?.visibility = View.GONE
-                drawer?.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED)
+                if (toolbar?.visibility != View.GONE) toolbar?.visibility = View.GONE
+                if (bottomNavigation?.visibility != View.GONE) bottomNavigation?.visibility = View.GONE
+                if (drawer != null && drawer.getDrawerLockMode(GravityCompat.START) != DrawerLayout.LOCK_MODE_LOCKED_CLOSED) {
+                    drawer.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED)
+                }
             }
-        }
-
-        val preDrawListener = ViewTreeObserver.OnPreDrawListener {
-            forceLandscapeChrome()
-            true
         }
 
         applyAppFullscreen(activity)
         forceLandscapeChrome()
-        decor?.viewTreeObserver?.addOnPreDrawListener(preDrawListener)
 
         onDispose {
-            if (decor?.viewTreeObserver?.isAlive == true) {
-                decor.viewTreeObserver.removeOnPreDrawListener(preDrawListener)
-            }
             if (restoreChromeOnPortrait &&
                 activity?.resources?.configuration?.orientation != Configuration.ORIENTATION_LANDSCAPE
             ) {
@@ -143,18 +159,7 @@ fun LandscapeMainNavigation(
         if (actionIcon != null && onAction != null) {
             Destination(actionIcon, actionDescription, false, onAction)
         }
-        Destination(Icons.Outlined.Home, uiStr(R.string.library), selected == R.id.main_menu_shortcuts) {
-            activity?.navigateToMainDestination(R.id.main_menu_shortcuts)
-        }
-        Destination(Icons.Outlined.Dns, uiStr(R.string.containers), selected == R.id.main_menu_containers) {
-            activity?.navigateToMainDestination(R.id.main_menu_containers)
-        }
-        Destination(Icons.Outlined.SportsEsports, uiStr(R.string.input_controls), selected == R.id.main_menu_input_controls) {
-            activity?.navigateToMainDestination(R.id.main_menu_input_controls)
-        }
-        Destination(Icons.Outlined.Settings, uiStr(R.string.settings), selected == R.id.main_menu_settings) {
-            activity?.navigateToMainDestination(R.id.main_menu_settings)
-        }
+        MainNavigationGroup(activity, selected)
     }
 }
 
@@ -183,6 +188,45 @@ private fun Destination(
     ) {
         Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
             Icon(icon, description, modifier = Modifier.size(23.dp))
+        }
+    }
+}
+
+private val mainNavigationIds = listOf(R.id.main_menu_shortcuts, R.id.main_menu_containers,
+    R.id.main_menu_input_controls, R.id.main_menu_settings)
+
+@Composable
+internal fun MainNavigationGroup(activity: MainActivity?, selected: Int, onArtwork: Boolean = false) {
+    val index = mainNavigationIds.indexOf(selected).coerceAtLeast(0)
+    val previous = activity?.getPreviousMainDestination(selected) ?: selected
+    val indicator = remember { Animatable(mainNavigationIds.indexOf(previous).coerceAtLeast(0).toFloat()) }
+    LaunchedEffect(index) { indicator.animateTo(index.toFloat(), tween(140, easing = FastOutSlowInEasing)) }
+    val colors = MaterialTheme.colorScheme
+    val ink = if (onArtwork) Color.White else colors.primary
+    val unselected = if (onArtwork) Color.White.copy(alpha = .68f) else colors.onSurfaceVariant
+    Surface(color = Color.Transparent) {
+        Row(Modifier.padding(3.dp).drawBehind {
+            val left = (indicator.value * 44.dp.toPx())
+            val radius = 12.dp.toPx()
+            val size = Size(42.dp.toPx(), 42.dp.toPx())
+            val origin = Offset(left, 0f)
+            drawRoundRect(ink.copy(alpha = .13f), origin, size, CornerRadius(radius))
+            // The moving fill is the indicator; no second outline.
+        }, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            val icons = listOf(Icons.Outlined.Home, Icons.Outlined.Dns, Icons.Outlined.SportsEsports, Icons.Outlined.Settings)
+            val labels = listOf(uiStr(R.string.library), uiStr(R.string.containers), uiStr(R.string.input_controls), uiStr(R.string.settings))
+            mainNavigationIds.forEachIndexed { i, id ->
+                val interaction = remember { MutableInteractionSource() }
+                val pressed by interaction.collectIsPressedAsState()
+                val scale by animateFloatAsState(if (pressed) .94f else 1f, tween(100), label = "navPress")
+                Box(Modifier.size(42.dp).semantics { this.selected = selected == id }
+                    .clip(RoundedCornerShape(12.dp)).clickable(interactionSource = interaction,
+                        indication = null, role = Role.Tab, onClick = { activity?.navigateToMainDestination(id) }),
+                    contentAlignment = Alignment.Center) {
+                    Icon(icons[i], labels[i], Modifier.size(23.dp).graphicsLayer { scaleX = scale; scaleY = scale },
+                        tint = if (selected == id) ink else unselected)
+                }
+            }
         }
     }
 }

@@ -402,3 +402,12 @@ Java_com_winlator_cmod_widget_VulkanXServerView_nativeReattachSurface(
     return (jboolean)ok;
 }
 
+
+extern "C" JNIEXPORT void JNICALL Java_com_winlator_cmod_widget_VulkanXServerView_nativeReadFrameHistory(
+    JNIEnv* env, jobject, jlong handle, jobject buffer, jboolean enabled) {
+    auto* context = reinterpret_cast<VulkanRendererContext*>(handle);
+    if (!context) return;
+    context->frameHistory->Enable(enabled);
+    if (buffer && env->GetDirectBufferCapacity(buffer) >= static_cast<jlong>((FrameHistory::capacity + 1) * sizeof(int64_t)))
+        context->frameHistory->Read(static_cast<int64_t*>(env->GetDirectBufferAddress(buffer)));
+}

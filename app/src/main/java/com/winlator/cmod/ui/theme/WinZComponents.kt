@@ -1,5 +1,6 @@
 package com.winlator.cmod.ui.theme
 
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
@@ -27,7 +28,9 @@ import androidx.compose.foundation.verticalScroll
 @Composable fun accentSwitchColors() = SwitchDefaults.colors()
 @Composable fun WinZOverlayTheme(content: @Composable () -> Unit) {
     com.winlator.cmod.ui.UiStrings.install(androidx.compose.ui.platform.LocalContext.current)
-    MaterialTheme(colorScheme = winlatorColorScheme(WinlatorThemeManager.currentTheme()), typography = WinlatorTypography, shapes = WinlatorShapes, content = content)
+    val theme = WinlatorThemeManager.currentTheme()
+    val colors = rememberThemeColors(theme, LocalContext.current, LocalConfiguration.current.uiMode)
+    MaterialTheme(colorScheme = colors, typography = WinlatorTypography, shapes = activeThemeShapes(theme), content = content)
 }
 object WinZShapes {
     val ExtraSmall = androidx.compose.foundation.shape.RoundedCornerShape(4.dp)
@@ -46,10 +49,13 @@ val DialogScrimColor = Color.Black.copy(alpha = 0.5f)
     LaunchedEffect(Unit) { entered = true }
     val alpha by animateFloatAsState(if (entered) 1f else 0f, WinZMotion.enter(160), label = "dialogAlpha")
     val scale by animateFloatAsState(if (entered) 1f else .96f, WinZMotion.enter(160), label = "dialogScale")
+    val opacity = if (WinlatorThemeManager.currentTheme() == WinlatorThemeType.CUSTOM)
+        WinlatorThemeManager.customAppearance().dialogOpacity / 100f else 1f
     Surface(modifier.widthIn(max = if (isCompactDialogHeight()) 560.dp else 420.dp).graphicsLayer { this.alpha = alpha; scaleX = scale; scaleY = scale },
-        shape = WinZShapes.Large, color = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface.copy(alpha = opacity),
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, hairlineColor())) {
-        Column(Modifier.padding(20.dp), content = content)
+        Column(Modifier.padding(horizontal = 20.dp, vertical = if (isCompactDialogHeight()) 12.dp else 20.dp), content = content)
     }
 }
 

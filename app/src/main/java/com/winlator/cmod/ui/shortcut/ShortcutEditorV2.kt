@@ -2,6 +2,14 @@
 
 package com.winlator.cmod.ui.shortcut
 
+import com.winlator.cmod.ui.settings.EditorCategoryStrip
+import com.winlator.cmod.ui.settings.EditorCategory
+import com.winlator.cmod.ui.settings.EditorAlertDialog
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyListState
+import com.winlator.cmod.ui.settings.EditorOpeningScreen
+import com.winlator.cmod.ui.settings.EditorGpuNames
 import com.winlator.cmod.ui.uiOptionLabel
 import com.winlator.cmod.ui.uiStr
 
@@ -27,7 +35,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -42,7 +51,6 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -194,6 +202,7 @@ private class ShortcutEditorStateV2(val shortcut: Shortcut) {
     var displayXDynamicRange by mutableStateOf(shortcut.getDisplayXDynamicRange())
     var displayXPresentMode by mutableStateOf(shortcut.getDisplayXPresentMode())
     var displayXPrecisePresentation by mutableStateOf(shortcut.getDisplayXPrecisePresentation())
+    var fpsLimit by mutableStateOf(com.winlator.cmod.widget.FpsLimitSettings.read(container, shortcut))
     var frameGenEngine by mutableStateOf(
         if (shortcut.getExtra("frameGenEngine", container.getExtra("frameGenEngine", "lsfg")) == "wfg") "wfg" else "lsfg"
     )
@@ -214,16 +223,19 @@ private class ShortcutEditorStateV2(val shortcut: Shortcut) {
     )
 
     var graphicsDriver by mutableStateOf(StringUtils.parseIdentifier(shortcut.getExtra("graphicsDriver", container.getGraphicsDriver())))
-    private val defaultDriverVersion = runCatching {
-        val context = container.manager.context
-        if (GPUInformation.isDriverSupported(DefaultVersion.WRAPPER_ADRENO, context)) DefaultVersion.WRAPPER_ADRENO else DefaultVersion.WRAPPER
-    }.getOrDefault(DefaultVersion.WRAPPER)
+    private val defaultDriverVersion by lazy {
+        runCatching {
+            val context = container.manager.context
+            if (GPUInformation.isDriverSupported(DefaultVersion.WRAPPER_ADRENO, context)) DefaultVersion.WRAPPER_ADRENO else DefaultVersion.WRAPPER
+        }.getOrDefault(DefaultVersion.WRAPPER)
+    }
     var graphicsConfig by mutableStateOf(
         shortcut.getExtra("graphicsDriverConfig", container.getGraphicsDriverConfig()).let { raw ->
             if (readConfig(raw, "version", ';').isBlank()) writeConfig(raw, "version", defaultDriverVersion, ';') else raw
         }
     )
     var freedrenoVersion by mutableStateOf(shortcut.getExtra("freedrenoVersion", container.getExtra("freedrenoVersion", "Bundled")))
+    var gladioVersion by mutableStateOf(shortcut.getExtra("gladioVersion", container.getExtra("gladioVersion", "Bundled")))
     var driverVersion by mutableStateOf(readConfig(graphicsConfig, "version", ';').ifBlank { defaultDriverVersion })
     var vulkanVersion by mutableStateOf(readConfig(graphicsConfig, "vulkanVersion", ';').ifBlank { "1.3" })
     var maxMemory by mutableStateOf(readConfig(graphicsConfig, "maxDeviceMemory", ';').ifBlank { "0" })
@@ -392,6 +404,9 @@ private class ShortcutEditorStateV2(val shortcut: Shortcut) {
     }
 
     fun saveRenderer() {
+        shortcut.putExtra("nativeFpsLimit", fpsLimit.toString())
+        shortcut.putExtra("nativeFpsLimiterEnabled", if (fpsLimit > 0) "1" else "0")
+        shortcut.putExtra("graphicsFpsPreset", null)
         shortcut.setRendererNative(renderer == "EGL")
         shortcut.setUseDisplayX(renderer == "DisplayX")
         shortcut.setRendererPresentMode(presentMode)
@@ -429,13 +444,39 @@ private class ShortcutEditorStateV2(val shortcut: Shortcut) {
 }
 
 @Composable
-internal fun ShortcutEditorV2(fragment: Fragment, shortcut: Shortcut, close: () -> Unit) {
+internal fun ShortcutEditorV2(fragment: Fragment, shortcut: Shortcut, close: () -> Unit) =
+    ShortcutEditorV2WithBack(fragment, shortcut, {}, close)
+
+@Composable
+internal fun ShortcutEditorV2WithBack(fragment: Fragment, shortcut: Shortcut,
+                                      registerBackAction: ((() -> Unit)?) -> Unit, close: () -> Unit) {
     val context = fragment.requireContext()
-    val state = remember(shortcut.file.path) {
-        OpenGLDriverDefaults.initialize(context, shortcut.container)
-        OpenGLDriverDefaults.migrateAutomaticMesaOverride(shortcut)
-        ShortcutEditorStateV2(shortcut)
+    var attempt by remember(shortcut.file.path) { mutableIntStateOf(0) }
+    val loaded by produceState<Result<ShortcutEditorLoad>?>(null, shortcut.file.path, attempt) {
+        value = null
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                OpenGLDriverDefaults.initialize(context, shortcut.container)
+                OpenGLDriverDefaults.migrateAutomaticMesaOverride(shortcut)
+                ShortcutEditorLoad(ShortcutEditorStateV2(shortcut), shortcut.container.manager)
+            }
+        }
     }
+    val data = loaded?.getOrNull()
+    if (data == null) {
+        EditorOpeningScreen(shortcut.name, loaded?.isFailure == true, close, { attempt++ })
+        return
+    }
+    ShortcutEditorContent(fragment, shortcut, data, registerBackAction, close)
+}
+
+private data class ShortcutEditorLoad(val state: ShortcutEditorStateV2, val manager: ContainerManager)
+
+@Composable
+private fun ShortcutEditorContent(fragment: Fragment, shortcut: Shortcut, data: ShortcutEditorLoad,
+                                  registerBackAction: ((() -> Unit)?) -> Unit, close: () -> Unit) {
+    val context = fragment.requireContext()
+    val state = data.state
     val scope = rememberCoroutineScope()
     var presetsMenu by remember { mutableStateOf(false) }
     var importDialog by remember { mutableStateOf<Map<String, String>?>(null) }
@@ -451,10 +492,30 @@ internal fun ShortcutEditorV2(fragment: Fragment, shortcut: Shortcut, close: () 
             .onSuccess { importDialog = it; presetGroups = ShortcutPresetManager.allGroups().toList() }
             .onFailure { Toast.makeText(context, uiStr(R.string.ui_preset_import_failed, it.message ?: ""), Toast.LENGTH_LONG).show() }
     }
-    val manager = remember { ContainerManager(context) }
-    val containers = remember { manager.containers.toList() }
+    var category by remember { mutableStateOf("General") }
+    // Start optional loaders on first use; retain their existing state across tab switches.
+    var requestedCategories by remember { mutableIntStateOf(0) }
+    fun selectCategory(value: String) {
+        requestedCategories = requestedCategories or when (value) {
+            "Video" -> 1
+            "Compatibility" -> 2
+            "Input" -> 4
+            else -> 0
+        }
+        category = value
+    }
+    val manager = data.manager
+    // Show the already loaded container list immediately and refresh it in the background.
+    // The refresh also covers containers created after the library snapshot.
+    val containers by produceState(manager.containers.toList()) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { ContainerManager(context.applicationContext).containers.toList() }
+                .getOrElse { manager.containers.toList() }
+        }
+    }
 
     val runtimeOptions by produceState<List<WineRuntimeOption>>(emptyList()) {
+        value = loadWineRuntimeOptions(context, refreshRemote = false)
         value = loadWineRuntimeOptions(context)
     }
     fun environmentLabel(container: Container): String {
@@ -468,20 +529,39 @@ internal fun ShortcutEditorV2(fragment: Fragment, shortcut: Shortcut, close: () 
     val audioEntries = remember { context.resources.getStringArray(R.array.audio_driver_entries).toList() }
     val wrapperEntries = remember { context.resources.getStringArray(R.array.dxwrapper_entries).toList() }
     val localeEntries = remember { listOf("Default") + context.resources.getStringArray(R.array.some_lc_all).toList() }
-    val soundFonts = remember { loadShortcutSoundFontsV2(context) }
-    val gpuNames = remember { loadShortcutGpuNamesV2(context) }
-    val fexPresets = remember { FEXCorePresetManager.getPresets(context).associate { it.id to it.name } }
-    val boxPresets = remember { Box64PresetManager.getPresets("box64", context).associate { it.id to it.name } }
-    val profiles = remember {
-        linkedMapOf("0" to "None").apply {
-            InputControlsManager(context).getProfiles(true).forEach { put(it.id.toString(), it.name) }
+    val soundFonts by produceState(listOf("Disabled", MidiManager.DEFAULT_SF2_FILE)) {
+        value = withContext(Dispatchers.IO) { loadShortcutSoundFontsV2(context) }
+    }
+    val gpuNames by produceState(listOf("Device"), (requestedCategories and 1) != 0) {
+        if ((requestedCategories and 1) == 0) return@produceState
+        value = withContext(Dispatchers.IO) { EditorGpuNames.load(context) }
+    }
+    val fexPresets by produceState<Map<String, String>>(emptyMap(), (requestedCategories and 2) != 0) {
+        if ((requestedCategories and 2) == 0) return@produceState
+        value = withContext(Dispatchers.IO) { FEXCorePresetManager.getPresets(context).associate { it.id to it.name } }
+    }
+    val boxPresets by produceState<Map<String, String>>(emptyMap(), (requestedCategories and 2) != 0) {
+        if ((requestedCategories and 2) == 0) return@produceState
+        value = withContext(Dispatchers.IO) { Box64PresetManager.getPresets("box64", context).associate { it.id to it.name } }
+    }
+    val profiles by produceState<Map<String, String>>(mapOf("0" to "None"), (requestedCategories and 4) != 0) {
+        if ((requestedCategories and 4) == 0) return@produceState
+        value = withContext(Dispatchers.IO) {
+            linkedMapOf("0" to "None").apply {
+                InputControlsManager(context).getProfiles(true).forEach { put(it.id.toString(), it.name) }
+            }
         }
     }
-    val catalog by produceState<SettingsCatalog?>(null, state.arm64, state.revision, state.dxvkVersion, state.vkd3dVersion, state.driverVersion) {
-        value = loadSettingsCatalog(
-            context, state.arm64, state.dxvkVersion, state.vkd3dVersion,
-            state.fexVersion, state.boxVersion, state.driverVersion
-        )
+    val needsCatalog = (requestedCategories and 3) != 0
+    val catalog by produceState<SettingsCatalog?>(null, needsCatalog, state.arm64, state.revision, state.dxvkVersion, state.vkd3dVersion, state.driverVersion, state.fexVersion, state.boxVersion) {
+        if (!needsCatalog) return@produceState
+        val dxvk = state.dxvkVersion
+        val vkd3d = state.vkd3dVersion
+        val fex = state.fexVersion
+        val box = state.boxVersion
+        val driver = state.driverVersion
+        value = loadSettingsCatalog(context, state.arm64, dxvk, vkd3d, fex, box, driver, refreshRemote = false)
+        value = loadSettingsCatalog(context, state.arm64, dxvk, vkd3d, fex, box, driver)
     }
 
     fun installRuntime(type: String, version: String, done: (String) -> Unit) {
@@ -517,8 +597,14 @@ internal fun ShortcutEditorV2(fragment: Fragment, shortcut: Shortcut, close: () 
 
     fun closeEditor() {
         renameShortcutV2(shortcut, state.name)
-        if (fragment is ShortcutsFragment) fragment.loadShortcutsList()
+        if (fragment is ShortcutsFragment) fragment.refreshEditedShortcut(shortcut)
         close()
+    }
+
+    val latestCloseEditor by androidx.compose.runtime.rememberUpdatedState<() -> Unit>(::closeEditor)
+    androidx.compose.runtime.DisposableEffect(registerBackAction) {
+        registerBackAction { latestCloseEditor() }
+        onDispose { registerBackAction(null) }
     }
 
     fun enterContainer() {
@@ -552,7 +638,6 @@ internal fun ShortcutEditorV2(fragment: Fragment, shortcut: Shortcut, close: () 
         }
     }
 
-    var category by remember { mutableStateOf("General") }
     val categories = listOf(
         ShortcutCategoryItemV2("General", Icons.Outlined.Settings),
         ShortcutCategoryItemV2("Video", Icons.Outlined.Monitor),
@@ -563,6 +648,8 @@ internal fun ShortcutEditorV2(fragment: Fragment, shortcut: Shortcut, close: () 
     )
     val landscape = LocalConfiguration.current.screenWidthDp > LocalConfiguration.current.screenHeightDp
 
+    val pageStates = remember { mutableMapOf<String, LazyListState>() }
+    val pageScroll = pageStates.getOrPut(category) { LazyListState() }
     Scaffold(
         modifier = Modifier.fillMaxSize().imePadding(),
         containerColor = MaterialTheme.colorScheme.background,
@@ -594,89 +681,80 @@ internal fun ShortcutEditorV2(fragment: Fragment, shortcut: Shortcut, close: () 
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(10.dp),
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        item {
-                            Text(
-                                uiStr(R.string.ui_shortcut_settings),
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(8.dp)
-                            )
-                        }
-                        items(categories) { item ->
-                            ShortcutNavItemV2(item.label, item.icon, category == item.label) { category = item.label }
-                        }
+                        Text(
+                            uiStr(R.string.ui_shortcut_settings),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                        EditorCategoryStrip(categories.map { EditorCategory(it.label, uiOptionLabel(it.label), it.icon) }, category, vertical = true, onSelect = { selectCategory(it) })
                     }
                 }
                 LazyColumn(
                     Modifier.weight(1f).fillMaxHeight(),
+                    state = pageScroll,
                     contentPadding = PaddingValues(bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    item(category) {
-                        ShortcutCategoryV2(
-                            category, state, catalog, screenEntries, graphicsEntries, audioEntries,
-                            wrapperEntries, localeEntries, soundFonts, gpuNames, fexPresets, boxPresets,
-                            profiles, containers, ::environmentLabel, ::changeContainer, ::createContainer, ::enterContainer,
-                            ::installRuntime, ::installDriver, context
-                        )
-                    }
+                    ShortcutCategoryV2(
+                        category, state, catalog, screenEntries, graphicsEntries, audioEntries,
+                        wrapperEntries, localeEntries, soundFonts, gpuNames, fexPresets, boxPresets,
+                        profiles, containers, ::environmentLabel, ::changeContainer, ::createContainer, ::enterContainer,
+                        ::installRuntime, ::installDriver, context
+                    )
                 }
             }
         } else {
             Column(Modifier.fillMaxSize().padding(padding)) {
-                LazyRow(
-                    Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    items(categories) { item ->
-                        ShortcutNavItemV2(item.label, item.icon, category == item.label) { category = item.label }
-                    }
-                }
+                EditorCategoryStrip(categories.map { EditorCategory(it.label, uiOptionLabel(it.label), it.icon) }, category, vertical = false, onSelect = { selectCategory(it) })
                 LazyColumn(
                     Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                    state = pageScroll,
                     contentPadding = PaddingValues(bottom = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    item(category) {
-                        ShortcutCategoryV2(
-                            category, state, catalog, screenEntries, graphicsEntries, audioEntries,
-                            wrapperEntries, localeEntries, soundFonts, gpuNames, fexPresets, boxPresets,
-                            profiles, containers, ::environmentLabel, ::changeContainer, ::createContainer, ::enterContainer,
-                            ::installRuntime, ::installDriver, context
-                        )
-                    }
+                    ShortcutCategoryV2(
+                        category, state, catalog, screenEntries, graphicsEntries, audioEntries,
+                        wrapperEntries, localeEntries, soundFonts, gpuNames, fexPresets, boxPresets,
+                        profiles, containers, ::environmentLabel, ::changeContainer, ::createContainer, ::enterContainer,
+                        ::installRuntime, ::installDriver, context
+                    )
                 }
             }
         }
     }
     if (copyDialog) {
-        val otherGames = remember { manager.loadShortcuts().filter { it.file.absolutePath != shortcut.file.absolutePath } }
-        AlertDialog(
+        val otherGames by produceState<List<Shortcut>?>(null) {
+            value = withContext(Dispatchers.IO) {
+                manager.loadShortcuts().filter { it.file.absolutePath != shortcut.file.absolutePath }
+            }
+        }
+        EditorAlertDialog(
             onDismissRequest = { copyDialog = false },
             title = { Text(uiStr(R.string.ui_preset_copy_settings_from_game)) },
             text = {
                 LazyColumn {
-                    items(otherGames) { source ->
+                    items(otherGames.orEmpty()) { source ->
                         TextButton(onClick = {
                             importDialog = ShortcutPresetManager.effectiveSettings(source)
                             presetGroups = ShortcutPresetManager.allGroups().toList()
                             copyDialog = false
                         }) { Text(source.name) }
                     }
-                    if (otherGames.isEmpty()) item { Text(uiStr(R.string.ui_preset_no_other_games)) }
+                    if (otherGames?.isEmpty() == true) item { Text(uiStr(R.string.ui_preset_no_other_games)) }
+                    if (otherGames == null) item { androidx.compose.material3.CircularProgressIndicator(Modifier.size(24.dp)) }
                 }
             },
-            confirmButton = { TextButton(onClick = { copyDialog = false }) { Text(uiStr(R.string.ui_preset_cancel)) } }
+            confirmButton = { Button(onClick = { copyDialog = false }) { Text(uiStr(R.string.ui_preset_cancel)) } }
         )
     }
     importDialog?.let { values ->
-        AlertDialog(
+        EditorAlertDialog(
+            scrollBody = true,
             onDismissRequest = { importDialog = null },
             title = { Text(uiStr(R.string.ui_preset_apply_game_settings)) },
             text = {
@@ -701,7 +779,7 @@ internal fun ShortcutEditorV2(fragment: Fragment, shortcut: Shortcut, close: () 
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                Button(onClick = {
                     runCatching { ShortcutPresetManager.apply(shortcut, values, presetGroups.toBooleanArray()) }
                         .onSuccess {
                             Toast.makeText(context, uiStr(R.string.ui_preset_settings_applied), Toast.LENGTH_SHORT).show()
@@ -711,7 +789,7 @@ internal fun ShortcutEditorV2(fragment: Fragment, shortcut: Shortcut, close: () 
                         .onFailure { Toast.makeText(context, uiStr(R.string.ui_preset_apply_failed, it.message ?: ""), Toast.LENGTH_LONG).show() }
                 }) { Text(uiStr(R.string.ui_apply)) }
             },
-            dismissButton = { TextButton(onClick = { importDialog = null }) { Text(uiStr(R.string.ui_preset_cancel)) } }
+            dismissButton = { OutlinedButton(onClick = { importDialog = null }) { Text(uiStr(R.string.ui_preset_cancel)) } }
         )
     }
 }
@@ -906,32 +984,8 @@ private fun shortcutBackupLabel(file: File): String {
     return "${file.name}\n$date"
 }
 
-@Composable
-private fun ShortcutNavItemV2(label: String, icon: ImageVector, selected: Boolean, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-        shape = RoundedCornerShape(10.dp),
-        color = if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
-        contentColor = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(icon, null, modifier = Modifier.size(16.dp))
-            Text(
-                uiOptionLabel(label),
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-            )
-        }
-    }
-}
-
 @Suppress("LongParameterList")
-@Composable
-private fun ShortcutCategoryV2(
+private fun LazyListScope.ShortcutCategoryV2(
     category: String,
     s: ShortcutEditorStateV2,
     catalog: SettingsCatalog?,
@@ -955,432 +1009,503 @@ private fun ShortcutCategoryV2(
     context: Context
 ) {
     when (category) {
-        "General" -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SettingsCard { SettingText(uiStr(R.string.name), s.name) { s.name = it } }
-            SettingsCard {
-                val currentLabel = environmentLabel(s.container)
-                if (containers.size > 1) {
-                    val labels = containers.associate { it.id to environmentLabel(it) }
-                    SettingChoice(uiStr(R.string.ui_environment), currentLabel, labels.values.toList()) { selected ->
-                        labels.entries.firstOrNull { it.value == selected }?.key?.let(changeContainer)
-                    }
-                } else {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(uiStr(R.string.ui_environment), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(currentLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+        "General" -> {
+            item(key = "general-0") {
+                SettingsCard { SettingText(uiStr(R.string.name), s.name) { s.name = it } }
+            }
+            item(key = "general-1") {
+                SettingsCard {
+                    val currentLabel = environmentLabel(s.container)
+                    if (containers.size > 1) {
+                        val labels = containers.associate { it.id to environmentLabel(it) }
+                        SettingChoice(uiStr(R.string.ui_environment), currentLabel, labels.values.toList()) { selected ->
+                            labels.entries.firstOrNull { it.value == selected }?.key?.let(changeContainer)
                         }
-                        IconButton(onClick = createContainer) { Icon(Icons.Outlined.Add, uiStr(R.string.ui_create_container)) }
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(uiStr(R.string.ui_environment), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(currentLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+                            }
+                            IconButton(onClick = createContainer) { Icon(Icons.Outlined.Add, uiStr(R.string.ui_create_container)) }
+                        }
                     }
-                }
-                SettingsDivider()
-                Button(onClick = enterContainer, modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-                    Icon(Icons.Outlined.PlayArrow, null)
-                    Spacer(Modifier.size(7.dp))
-                    Text(uiStr(R.string.ui_enter_container))
+                    SettingsDivider()
+                    Button(onClick = enterContainer, modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                        Icon(Icons.Outlined.PlayArrow, null)
+                        Spacer(Modifier.size(7.dp))
+                        Text(uiStr(R.string.ui_enter_container))
+                    }
                 }
             }
             if (s.shortcut.getExtra("steamAppId").toIntOrNull() != null &&
                 s.shortcut.getExtra("steamLaunchMode", "RealSteam") == "RealSteam"
             ) {
-                SettingsCard {
-                    SettingToggle(uiStr(R.string.steam_skip_prerequisites), s.skipSteamPrerequisites) {
-                        s.skipSteamPrerequisites = it
-                        s.extra(SteamLaunch.SKIP_PREREQUISITES, if (it) "1" else null)
+                item(key = "general-2") {
+                    SettingsCard {
+                        SettingToggle(uiStr(R.string.steam_skip_prerequisites), s.skipSteamPrerequisites) {
+                            s.skipSteamPrerequisites = it
+                            s.extra(SteamLaunch.SKIP_PREREQUISITES, if (it) "1" else null)
+                        }
                     }
                 }
             }
-            SettingsCard {
-                AudioDriverOptions(
-                    s.audio,
-                    audioEntries,
-                    value = { s.audioOptions[it].orEmpty() },
-                    inherited = { s.shortcut.container.getExtra(it) },
-                    onDriverChanged = {
-                        s.audio = it
-                        s.extra("audioDriver", it)
-                    },
-                    onOptionsConfirmed = s::setAudioOptions
-                )
-                SettingsDivider()
-                SettingToggle(uiStr(R.string.ui_fullscreen_stretched), s.fullscreen) {
-                    s.fullscreen = it; s.extra("fullscreenStretched", if (it) "1" else "0")
+            item(key = "general-3") {
+                SettingsCard {
+                    AudioDriverOptions(
+                        s.audio,
+                        audioEntries,
+                        value = { s.audioOptions[it].orEmpty() },
+                        inherited = { s.shortcut.container.getExtra(it) },
+                        onDriverChanged = {
+                            s.audio = it
+                            s.extra("audioDriver", it)
+                        },
+                        onOptionsConfirmed = s::setAudioOptions
+                    )
+                    SettingsDivider()
+                    SettingToggle(uiStr(R.string.ui_fullscreen_stretched), s.fullscreen) {
+                        s.fullscreen = it; s.extra("fullscreenStretched", if (it) "1" else "0")
+                    }
                 }
             }
-            SettingsCard {
-                val hudEntries = listOf("Off", "Classic", "Modern")
-                SettingChoice(uiStr(R.string.ui_winlator_hud), hudEntries.getOrElse(s.winlatorHudMode) { "Off" }, hudEntries) {
-                    s.winlatorHudMode = hudEntries.indexOf(it).coerceAtLeast(0)
-                    s.extra("hudMode", s.winlatorHudMode.toString())
-                }
-                SettingsDivider()
-                SettingToggle(uiStr(R.string.ui_dxvk_hud), s.dxvkHud) { s.updateDxvkHud(it) }
-            }
-            SettingsCard {
-                val locale = localeDisplayValue(s.lcAll)
-                SettingChoice(uiStr(R.string.ui_locale_lc_all), locale, localeEntries) {
-                    s.lcAll = normalizeLocaleValue(it)
-                    s.extra("lc_all", s.lcAll)
-                }
-                SettingsDivider()
-                val sound = s.midiSoundFont.ifBlank { "Disabled" }
-                SettingChoice(uiStr(R.string.midi_sound_font), sound, soundFonts) {
-                    s.midiSoundFont = if (it == "Disabled") "" else it; s.extra("midiSoundFont", s.midiSoundFont)
+            item(key = "general-4") {
+                SettingsCard {
+                    val hudEntries = listOf("Off", "Classic", "Modern", "Complete")
+                    SettingChoice(uiStr(R.string.ui_winlator_hud), hudEntries.getOrElse(s.winlatorHudMode) { "Off" }, hudEntries) {
+                        s.winlatorHudMode = hudEntries.indexOf(it).coerceAtLeast(0)
+                        s.extra("hudMode", s.winlatorHudMode.toString())
+                    }
+                    SettingsDivider()
+                    SettingToggle(uiStr(R.string.ui_dxvk_hud), s.dxvkHud) { s.updateDxvkHud(it) }
                 }
             }
-            ShortcutGameSavesCard(s, context)
+            item(key = "general-5") {
+                SettingsCard {
+                    val locale = localeDisplayValue(s.lcAll)
+                    SettingChoice(uiStr(R.string.ui_locale_lc_all), locale, localeEntries) {
+                        s.lcAll = normalizeLocaleValue(it)
+                        s.extra("lc_all", s.lcAll)
+                    }
+                    SettingsDivider()
+                    val sound = s.midiSoundFont.ifBlank { "Disabled" }
+                    SettingChoice(uiStr(R.string.midi_sound_font), sound, soundFonts) {
+                        s.midiSoundFont = if (it == "Disabled") "" else it; s.extra("midiSoundFont", s.midiSoundFont)
+                    }
+                }
+            }
+            item(key = "general-6") {
+                ShortcutGameSavesCard(s, context)
+            }
         }
 
-        "Video" -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SettingsCard {
-                var customScreenSelected by remember {
-                    mutableStateOf(screenEntries.none { normalizeResolution(it).equals(s.screen, true) })
-                }
-                val screenChoice = if (customScreenSelected) "Custom"
-                else screenEntries.firstOrNull { normalizeResolution(it).equals(s.screen, true) } ?: "Custom"
-                SettingChoice(uiStr(R.string.screen_size), screenChoice, screenEntries) {
-                    if (it.equals("Custom", true)) {
-                        customScreenSelected = true
-                    } else {
-                        customScreenSelected = false
-                        s.screen = normalizeResolution(it)
-                        s.extra("screenSize", s.screen)
+        "Video" -> {
+            item(key = "video-0") {
+                SettingsCard {
+                    var customScreenSelected by rememberSaveable {
+                        mutableStateOf(screenEntries.none { normalizeResolution(it).equals(s.screen, true) })
                     }
-                }
-                if (screenChoice == "Custom") {
-                    SettingsDivider()
-                    SettingText(uiStr(R.string.ui_custom_resolution), s.screen) { value ->
-                        s.screen = value
-                        if (Regex("\\d{2,5}x\\d{2,5}").matches(value.trim())) s.extra("screenSize", normalizeResolution(value))
-                    }
-                }
-                SettingsDivider()
-                SettingChoice(uiStr(R.string.ui_display_server), s.displayServer,
-                    listOf("X11", "X++")) {
-                    s.displayServer = it
-                    s.extra("displayServer", if (it == "X++") "native" else "java")
-                }
-                SettingsDivider()
-                SettingChoice(uiStr(R.string.ui_renderer), s.renderer, listOf("Vulkan", "EGL", "DisplayX")) {
-                    s.renderer = it
-                    s.surfaceFormat = if (it == "DisplayX") "rgba8" else "bgra8"
-                    if (it == "EGL" && s.filterMode > 1) s.filterMode = 0
-                    s.saveRenderer()
-                }
-                SettingsDivider()
-                SettingChoice(
-                    uiStr(R.string.ui_surface_format),
-                    if (s.surfaceFormat == "bgra8") "BGRA" else "RGBA",
-                    listOf("RGBA", "BGRA")
-                ) {
-                    s.surfaceFormat = if (it == "BGRA") "bgra8" else "rgba8"
-                    s.saveRenderer()
-                }
-                if (s.renderer == "DisplayX") {
-                    SettingsDivider()
-                    SettingChoice(uiStr(R.string.ui_displayx_backend), if (s.trueDisplayX) "DisplayX+" else "X11", listOf("X11", "DisplayX+")) {
-                        s.trueDisplayX = it == "DisplayX+"
-                        s.saveRenderer()
-                    }
-                    SettingsDivider()
-                    SettingToggle(uiStr(R.string.ui_performance_mode), s.displayXPerformanceMode) {
-                        s.displayXPerformanceMode = it
-                        s.saveRenderer()
-                    }
-                    SettingsDivider()
-                    SettingToggle(uiStr(R.string.ui_present_at_refresh_rate), s.displayXPresentAtRefreshRate) {
-                        s.displayXPresentAtRefreshRate = it
-                        s.saveRenderer()
-                    }
-                    SettingsDivider()
-                    SettingChoice(uiStr(R.string.ui_present_mode), s.displayXPresentMode, listOf("auto", "mailbox", "fifo")) {
-                        s.displayXPresentMode = it
-                        s.saveRenderer()
-                    }
-                    if (s.trueDisplayX) {
-                        SettingsDivider()
-                        SettingChoice(uiStr(R.string.ui_dynamic_range), s.displayXDynamicRange.uppercase(), listOf("SDR", "HDR")) {
-                            s.displayXDynamicRange = it.lowercase()
-                            s.saveRenderer()
+                    val screenChoice = if (customScreenSelected) "Custom"
+                    else screenEntries.firstOrNull { normalizeResolution(it).equals(s.screen, true) } ?: "Custom"
+                    SettingChoice(uiStr(R.string.screen_size), screenChoice, screenEntries) {
+                        if (it.equals("Custom", true)) {
+                            customScreenSelected = true
+                        } else {
+                            customScreenSelected = false
+                            s.screen = normalizeResolution(it)
+                            s.extra("screenSize", s.screen)
                         }
                     }
-                } else {
-                    if (s.renderer != "EGL") {
+                    if (screenChoice == "Custom") {
                         SettingsDivider()
-                        SettingChoice(uiStr(R.string.ui_present_mode), s.presentMode, listOf("mailbox", "fifo")) {
-                            s.presentMode = it
+                        SettingText(uiStr(R.string.ui_custom_resolution), s.screen) { value ->
+                            s.screen = value
+                            if (Regex("\\d{2,5}x\\d{2,5}").matches(value.trim())) s.extra("screenSize", normalizeResolution(value))
+                        }
+                    }
+                    SettingsDivider()
+                    SettingChoice(uiStr(R.string.ui_display_server), s.displayServer,
+                        listOf("X11", "X++")) {
+                        s.displayServer = it
+                        s.extra("displayServer", if (it == "X++") "native" else "java")
+                    }
+                    SettingsDivider()
+                    SettingChoice(uiStr(R.string.ui_renderer), s.renderer, listOf("Vulkan", "EGL", "DisplayX")) {
+                        s.renderer = it
+                        s.surfaceFormat = if (it == "DisplayX") "rgba8" else "bgra8"
+                        if (it == "EGL" && s.filterMode > 1) s.filterMode = 0
+                        s.saveRenderer()
+                    }
+                    if (s.displayServer == "X++" && s.renderer == "Vulkan") {
+                        SettingsDivider()
+                        val cacheScope = rememberCoroutineScope()
+                        TextButton(onClick = {
+                            cacheScope.launch {
+                                val ok = withContext(Dispatchers.IO) {
+                                    runCatching { com.winlator.cmod.widget.RenderCache.reset(context, s.container.id, s.shortcut) }.isSuccess
+                                }
+                                Toast.makeText(context, uiStr(if (ok) R.string.xpp_cache_reset_done else R.string.xpp_cache_reset_failed), Toast.LENGTH_SHORT).show()
+                            }
+                        }) { Text(uiStr(R.string.render_cache_reset)) }
+                    }
+                    SettingsDivider()
+                    SettingChoice(
+                        uiStr(R.string.ui_surface_format),
+                        if (s.surfaceFormat == "bgra8") "BGRA" else "RGBA",
+                        listOf("RGBA", "BGRA")
+                    ) {
+                        s.surfaceFormat = if (it == "BGRA") "bgra8" else "rgba8"
+                        s.saveRenderer()
+                    }
+                    if (s.displayServer == "X++" && s.renderer == "Vulkan") {
+                        SettingsDivider()
+                        com.winlator.cmod.ui.settings.RendererFpsOptions(s.fpsLimit, {
+                            s.fpsLimit = it
+                            s.extra("nativeFpsLimit", it.toString())
+                            s.extra("nativeFpsLimiterEnabled", if (it > 0) "1" else "0")
+                        })
+                    }
+                    if (s.renderer == "DisplayX") {
+                        SettingsDivider()
+                        SettingChoice(uiStr(R.string.ui_displayx_backend), if (s.trueDisplayX) "DisplayX+" else "X11", listOf("X11", "DisplayX+")) {
+                            s.trueDisplayX = it == "DisplayX+"
                             s.saveRenderer()
                         }
-                        catalog?.let { c ->
+                        SettingsDivider()
+                        SettingToggle(uiStr(R.string.ui_performance_mode), s.displayXPerformanceMode) {
+                            s.displayXPerformanceMode = it
+                            s.saveRenderer()
+                        }
+                        SettingsDivider()
+                        SettingToggle(uiStr(R.string.ui_present_at_refresh_rate), s.displayXPresentAtRefreshRate) {
+                            s.displayXPresentAtRefreshRate = it
+                            s.saveRenderer()
+                        }
+                        SettingsDivider()
+                        SettingChoice(uiStr(R.string.ui_present_mode), s.displayXPresentMode, listOf("auto", "mailbox", "fifo")) {
+                            s.displayXPresentMode = it
+                            s.saveRenderer()
+                        }
+                        if (s.trueDisplayX) {
                             SettingsDivider()
-                            SettingMappedChoice(uiStr(R.string.ui_renderer_driver), s.rendererDriver, c.rendererDrivers) {
-                                s.rendererDriver = it
+                            SettingChoice(uiStr(R.string.ui_dynamic_range), s.displayXDynamicRange.uppercase(), listOf("SDR", "HDR")) {
+                                s.displayXDynamicRange = it.lowercase()
                                 s.saveRenderer()
                             }
                         }
-                    }
-                    SettingsDivider()
-                    val filters = if (s.renderer == "EGL") listOf("Bilinear", "Nearest neighbor")
-                    else listOf("Bilinear", "Nearest neighbor", "Snapdragon Super Resolution", "AMD FidelityFX Super Resolution", "Lanczos 2 (16-tap)", "Color Boost")
-                    SettingChoice(uiStr(R.string.ui_texture_filter), filters.getOrElse(s.filterMode) { filters.first() }, filters) {
-                        s.filterMode = filters.indexOf(it).coerceAtLeast(0)
-                        s.saveRenderer()
+                    } else {
+                        if (s.renderer != "EGL") {
+                            SettingsDivider()
+                            SettingChoice(uiStr(R.string.ui_present_mode), s.presentMode, listOf("mailbox", "fifo")) {
+                                s.presentMode = it
+                                s.saveRenderer()
+                            }
+                            catalog?.let { c ->
+                                SettingsDivider()
+                                SettingMappedChoice(uiStr(R.string.ui_renderer_driver), s.rendererDriver, c.rendererDrivers) {
+                                    s.rendererDriver = it
+                                    s.saveRenderer()
+                                }
+                            }
+                        }
+                        SettingsDivider()
+                        val filters = if (s.renderer == "EGL") listOf("Bilinear", "Nearest neighbor")
+                        else listOf("Bilinear", "Nearest neighbor", "Snapdragon Super Resolution", "AMD FidelityFX Super Resolution", "Lanczos 2 (16-tap)", "Color Boost", "LSR")
+                        SettingChoice(uiStr(R.string.ui_texture_filter), filters.getOrElse(s.filterMode) { filters.first() }, filters) {
+                            s.filterMode = filters.indexOf(it).coerceAtLeast(0)
+                            s.saveRenderer()
+                        }
                     }
                 }
             }
             if (s.renderer == "Vulkan") {
-                FrameGenerationSettings(
-                    engine = s.frameGenEngine,
-                    onEngineChanged = {
-                        s.frameGenEngine = it
-                        s.extra("frameGenEngine", it)
-                    },
-                    enabled = s.frameGenEnabled,
-                    multiplier = s.frameGenMultiplier,
-                    targetRate = s.frameGenTargetRate,
-                    flowScale = s.frameGenFlowScale,
-                    onEnabledChanged = {
-                        s.frameGenEnabled = it
-                        s.extra("frameGen", if (it) "1" else "0")
-                    },
-                    onMultiplierChanged = {
-                        s.frameGenMultiplier = it
-                        s.extra("frameGenMultiplier", it.toString())
-                    },
-                    onTargetRateChanged = {
-                        s.frameGenTargetRate = it
-                        s.extra("frameGenTargetRate", it.toString())
-                    },
-                    onFlowScaleChanged = {
-                        s.frameGenFlowScale = it
-                        s.extra("frameGenFlowScale", it.toString())
-                    },
-                )
+                item(key = "video-1") {
+                    FrameGenerationSettings(
+                        engine = s.frameGenEngine,
+                        onEngineChanged = {
+                            s.frameGenEngine = it
+                            s.extra("frameGenEngine", it)
+                        },
+                        enabled = s.frameGenEnabled,
+                        multiplier = s.frameGenMultiplier,
+                        targetRate = s.frameGenTargetRate,
+                        flowScale = s.frameGenFlowScale,
+                        onEnabledChanged = {
+                            s.frameGenEnabled = it
+                            s.extra("frameGen", if (it) "1" else "0")
+                        },
+                        onMultiplierChanged = {
+                            s.frameGenMultiplier = it
+                            s.extra("frameGenMultiplier", it.toString())
+                        },
+                        onTargetRateChanged = {
+                            s.frameGenTargetRate = it
+                            s.extra("frameGenTargetRate", it.toString())
+                        },
+                        onFlowScaleChanged = {
+                            s.frameGenFlowScale = it
+                            s.extra("frameGenFlowScale", it.toString())
+                        },
+                    )
+                }
             }
-            SettingsCard {
-                SettingChoice(uiStr(R.string.graphics_driver), graphicsEntries.firstOrNull { StringUtils.parseIdentifier(it).equals(s.graphicsDriver, true) } ?: s.graphicsDriver, graphicsEntries) {
-                    s.selectGraphicsDriver(StringUtils.parseIdentifier(it))
-                }
-                if (s.graphicsDriver.equals("freedreno", true)) {
-                    SettingsDivider()
-                    SettingMappedChoice("Freedreno OpenGL", s.freedrenoVersion,
-                        com.winlator.cmod.contents.OpenGLDriverManager(context).versionLabels(s.freedrenoVersion)) {
-                        s.freedrenoVersion = it
-                        s.extra("freedrenoVersion", it)
+            item(key = "video-2") {
+                SettingsCard {
+                    SettingChoice(uiStr(R.string.graphics_driver), graphicsEntries.firstOrNull { StringUtils.parseIdentifier(it).equals(s.graphicsDriver, true) } ?: s.graphicsDriver, graphicsEntries) {
+                        s.selectGraphicsDriver(StringUtils.parseIdentifier(it))
                     }
-                }
-                catalog?.let { c ->
-                    SettingsDivider()
-                    SettingDriverChoice(uiStr(R.string.ui_driver_version), s.driverVersion, c.drivers, s.installing, installDriver) {
-                        s.driverVersion = it; s.graphics("version", it)
+                    if (s.graphicsDriver.equals("freedreno", true)) {
+                        SettingsDivider()
+                        SettingMappedChoice("Freedreno OpenGL", s.freedrenoVersion,
+                            com.winlator.cmod.contents.OpenGLDriverManager(context).versionLabels(s.freedrenoVersion)) {
+                            s.freedrenoVersion = it
+                            s.extra("freedrenoVersion", it)
+                        }
                     }
-                }
-                SettingsDivider()
-                ShortcutVulkanExtensionsV2(context, s.driverVersion, s.blacklistedExtensions) {
-                    s.blacklistedExtensions = it; s.graphics("blacklistedExtensions", it)
-                }
-                if (isTurnipDriver(s.driverVersion)) {
+                    if (s.graphicsDriver.equals("gladio", true)) {
+                        SettingsDivider()
+                        SettingMappedChoice("Gladio", s.gladioVersion,
+                            com.winlator.cmod.contents.GladioPackageManager(context).versionLabels(s.gladioVersion)) {
+                            s.gladioVersion = it
+                            s.extra("gladioVersion", it)
+                        }
+                    }
+                    catalog?.let { c ->
+                        SettingsDivider()
+                        SettingDriverChoice(uiStr(R.string.ui_driver_version), s.driverVersion, c.drivers, s.installing, installDriver) {
+                            s.driverVersion = it; s.graphics("version", it)
+                        }
+                    }
                     SettingsDivider()
-                    SettingChoice(uiStr(R.string.ui_rendering_mode), s.renderingMode, listOf("None", "Sysmem", "Gmem", "Autotuner Profiled")) { s.applyRenderingMode(it) }
+                    ShortcutVulkanExtensionsV2(context, s.driverVersion, s.blacklistedExtensions) {
+                        s.blacklistedExtensions = it; s.graphics("blacklistedExtensions", it)
+                    }
+                    if (isTurnipDriver(s.driverVersion)) {
+                        SettingsDivider()
+                        SettingChoice(uiStr(R.string.ui_rendering_mode), s.renderingMode, listOf("None", "Sysmem", "Gmem", "Autotuner Profiled")) { s.applyRenderingMode(it) }
+                    }
+                    SettingsDivider()
+                    SettingChoice(uiStr(R.string.graphics_driver_vulkan_version), s.vulkanVersion, listOf("1.1", "1.2", "1.3")) { s.vulkanVersion = it; s.graphics("vulkanVersion", it) }
+                    SettingsDivider()
+                    SettingChoice(uiStr(R.string.gpu_name), s.gpuName, gpuNames) { s.gpuName = it; s.graphics("gpuName", it) }
+                    SettingsDivider()
+                    SettingChoice(uiStr(R.string.max_device_memory), s.maxMemory, listOf("0", "512", "1024", "2048", "4096", "8192", "12288", "16384")) {
+                        s.maxMemory = it; s.graphics("maxDeviceMemory", it)
+                    }
+                    SettingsDivider()
+                    SettingChoice(uiStr(R.string.ui_driver_present_mode), s.graphicsPresentMode, listOf("mailbox", "fifo", "immediate", "relaxed")) {
+                        s.graphicsPresentMode = it; s.graphics("presentMode", it)
+                    }
+                    SettingsDivider()
+                    SettingToggle(uiStr(R.string.ui_sync_frame), s.syncFrame) { s.syncFrame = it; s.graphics("syncFrame", if (it) "1" else "0") }
+                    SettingsDivider()
+                    SettingToggle(uiStr(R.string.ui_disable_present_wait), s.disablePresentWait) { s.disablePresentWait = it; s.graphics("disablePresentWait", if (it) "1" else "0") }
+                    SettingsDivider()
+                    SettingChoice(uiStr(R.string.ui_resource_type), s.resourceType, listOf("auto", "dmabuf", "ahb", "opaque")) { s.resourceType = it; s.graphics("resourceType", it) }
+                    SettingsDivider()
+                    SettingChoice(uiStr(R.string.ui_bcn_emulation), s.bcn, listOf("none", "partial", "full", "auto")) { s.bcn = it; s.graphics("bcnEmulation", it) }
+                    SettingsDivider()
+                    SettingChoice(uiStr(R.string.ui_bcn_emulation_type), s.bcnType, listOf("software", "compute")) { s.bcnType = it; s.graphics("bcnEmulationType", it) }
+                    SettingsDivider()
+                    SettingToggle(uiStr(R.string.ui_bcn_emulation_cache), s.bcnCache) { s.bcnCache = it; s.graphics("bcnEmulationCache", if (it) "1" else "0") }
                 }
-                SettingsDivider()
-                SettingChoice(uiStr(R.string.graphics_driver_vulkan_version), s.vulkanVersion, listOf("1.1", "1.2", "1.3")) { s.vulkanVersion = it; s.graphics("vulkanVersion", it) }
-                SettingsDivider()
-                SettingChoice(uiStr(R.string.gpu_name), s.gpuName, gpuNames) { s.gpuName = it; s.graphics("gpuName", it) }
-                SettingsDivider()
-                SettingChoice(uiStr(R.string.max_device_memory), s.maxMemory, listOf("0", "512", "1024", "2048", "4096", "8192", "12288", "16384")) {
-                    s.maxMemory = it; s.graphics("maxDeviceMemory", it)
-                }
-                SettingsDivider()
-                SettingChoice(uiStr(R.string.ui_driver_present_mode), s.graphicsPresentMode, listOf("mailbox", "fifo", "immediate", "relaxed")) {
-                    s.graphicsPresentMode = it; s.graphics("presentMode", it)
-                }
-                SettingsDivider()
-                SettingToggle(uiStr(R.string.ui_sync_frame), s.syncFrame) { s.syncFrame = it; s.graphics("syncFrame", if (it) "1" else "0") }
-                SettingsDivider()
-                SettingToggle(uiStr(R.string.ui_disable_present_wait), s.disablePresentWait) { s.disablePresentWait = it; s.graphics("disablePresentWait", if (it) "1" else "0") }
-                SettingsDivider()
-                SettingChoice(uiStr(R.string.ui_resource_type), s.resourceType, listOf("auto", "dmabuf", "ahb", "opaque")) { s.resourceType = it; s.graphics("resourceType", it) }
-                SettingsDivider()
-                SettingChoice(uiStr(R.string.ui_bcn_emulation), s.bcn, listOf("none", "partial", "full", "auto")) { s.bcn = it; s.graphics("bcnEmulation", it) }
-                SettingsDivider()
-                SettingChoice(uiStr(R.string.ui_bcn_emulation_type), s.bcnType, listOf("software", "compute")) { s.bcnType = it; s.graphics("bcnEmulationType", it) }
-                SettingsDivider()
-                SettingToggle(uiStr(R.string.ui_bcn_emulation_cache), s.bcnCache) { s.bcnCache = it; s.graphics("bcnEmulationCache", if (it) "1" else "0") }
             }
         }
 
-        "Compatibility" -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SettingsCard {
-                val shown = wrapperEntries.firstOrNull { StringUtils.parseIdentifier(it).equals(s.wrapper, true) } ?: s.wrapper
-                SettingChoice(uiStr(R.string.dxwrapper), shown, wrapperEntries) { s.wrapper = StringUtils.parseIdentifier(it); s.extra("dxwrapper", s.wrapper) }
-                if (s.wrapper.contains("dxvk", true)) {
-                    catalog?.let { c ->
-                        val dxvkCatalog = filterDxvkForVkd3d(c.dxvk, s.vkd3dVersion)
-                        SettingsDivider()
-                        SettingInstallChoice(uiStr(R.string.dxvk_version), s.dxvkVersion, dxvkCatalog, s.installing, "DXVK",
-                            { v -> installRuntime("DXVK", v) { installed -> s.selectDxvkVersion(installed) } }) { s.selectDxvkVersion(it) }
-                        SettingsDivider()
-                        SettingInstallChoice(uiStr(R.string.vkd3d_version), s.vkd3dVersion, c.vkd3d, s.installing, "VKD3D",
-                            { v -> installRuntime("VKD3D", v) { installed ->
-                                s.vkd3dVersion = installed
-                                s.wrapperValue("vkd3dVersion", installed)
-                                if (isVkd3dEnabled(installed) && !isDxvkCompatibleWithVkd3d(s.dxvkVersion)) {
+        "Compatibility" -> {
+            item(key = "compatibility-0") {
+                SettingsCard {
+                    val shown = wrapperEntries.firstOrNull { StringUtils.parseIdentifier(it).equals(s.wrapper, true) } ?: s.wrapper
+                    SettingChoice(uiStr(R.string.dxwrapper), shown, wrapperEntries) { s.wrapper = StringUtils.parseIdentifier(it); s.extra("dxwrapper", s.wrapper) }
+                    if (s.wrapper.contains("dxvk", true)) {
+                        catalog?.let { c ->
+                            val dxvkCatalog = filterDxvkForVkd3d(c.dxvk, s.vkd3dVersion)
+                            SettingsDivider()
+                            SettingInstallChoice(uiStr(R.string.dxvk_version), s.dxvkVersion, dxvkCatalog, s.installing, "DXVK",
+                                { v -> installRuntime("DXVK", v) { installed -> s.selectDxvkVersion(installed) } }) { s.selectDxvkVersion(it) }
+                            SettingsDivider()
+                            SettingInstallChoice(uiStr(R.string.vkd3d_version), s.vkd3dVersion, c.vkd3d, s.installing, "VKD3D",
+                                { v -> installRuntime("VKD3D", v) { installed ->
+                                    s.vkd3dVersion = installed
+                                    s.wrapperValue("vkd3dVersion", installed)
+                                    if (isVkd3dEnabled(installed) && !isDxvkCompatibleWithVkd3d(s.dxvkVersion)) {
+                                        c.dxvk.all.firstOrNull { candidate -> isDxvkCompatibleWithVkd3d(candidate) && candidate in c.dxvk.installed }?.let(s::selectDxvkVersion)
+                                    }
+                                } }) {
+                                s.vkd3dVersion = it
+                                s.wrapperValue("vkd3dVersion", it)
+                                if (isVkd3dEnabled(it) && !isDxvkCompatibleWithVkd3d(s.dxvkVersion)) {
                                     c.dxvk.all.firstOrNull { candidate -> isDxvkCompatibleWithVkd3d(candidate) && candidate in c.dxvk.installed }?.let(s::selectDxvkVersion)
                                 }
-                            } }) {
-                            s.vkd3dVersion = it
-                            s.wrapperValue("vkd3dVersion", it)
-                            if (isVkd3dEnabled(it) && !isDxvkCompatibleWithVkd3d(s.dxvkVersion)) {
-                                c.dxvk.all.firstOrNull { candidate -> isDxvkCompatibleWithVkd3d(candidate) && candidate in c.dxvk.installed }?.let(s::selectDxvkVersion)
                             }
                         }
-                    }
-                    SettingsDivider()
-                    SettingChoice(uiStr(R.string.vkd3d_feature_level), s.vkd3dLevel, listOf("12_0", "12_1", "12_2", "11_1", "11_0", "10_1", "10_0", "9_3", "9_2", "9_1")) { s.vkd3dLevel = it; s.wrapperValue("vkd3dLevel", it) }
-                    SettingsDivider()
-                    SettingText(uiStr(R.string.frame_rate), s.frameRate) { s.frameRate = it.filter(Char::isDigit).take(4); s.wrapperValue("framerate", s.frameRate.ifBlank { "0" }) }
-                    SettingsDivider()
-                    SettingToggle(uiStr(R.string.ui_max_frame_latency), s.maxFrameLatency) { s.maxFrameLatency = it; s.wrapperValue("maxFrameLatency", if (it) "1" else "0") }
-                    val asyncMode = dxvkAsyncMode(s.dxvkVersion)
-                    if (asyncMode != DxvkAsyncMode.NONE) {
                         SettingsDivider()
-                        SettingToggle(uiStr(R.string.ui_async), s.async) { s.async = it; s.wrapperValue("async", if (it) "1" else "0") }
-                    }
-                    if (asyncMode == DxvkAsyncMode.GPL_ASYNC) {
+                        SettingChoice(uiStr(R.string.vkd3d_feature_level), s.vkd3dLevel, listOf("12_0", "12_1", "12_2", "11_1", "11_0", "10_1", "10_0", "9_3", "9_2", "9_1")) { s.vkd3dLevel = it; s.wrapperValue("vkd3dLevel", it) }
                         SettingsDivider()
-                        SettingToggle(uiStr(R.string.ui_async_cache), s.asyncCache) { s.asyncCache = it; s.wrapperValue("asyncCache", if (it) "1" else "0") }
+                        SettingText(uiStr(R.string.frame_rate), s.frameRate) { s.frameRate = it.filter(Char::isDigit).take(4); s.wrapperValue("framerate", s.frameRate.ifBlank { "0" }) }
+                        SettingsDivider()
+                        SettingToggle(uiStr(R.string.ui_max_frame_latency), s.maxFrameLatency) { s.maxFrameLatency = it; s.wrapperValue("maxFrameLatency", if (it) "1" else "0") }
+                        val asyncMode = dxvkAsyncMode(s.dxvkVersion)
+                        if (asyncMode != DxvkAsyncMode.NONE) {
+                            SettingsDivider()
+                            SettingToggle(uiStr(R.string.ui_async), s.async) { s.async = it; s.wrapperValue("async", if (it) "1" else "0") }
+                        }
+                        if (asyncMode == DxvkAsyncMode.GPL_ASYNC) {
+                            SettingsDivider()
+                            SettingToggle(uiStr(R.string.ui_async_cache), s.asyncCache) { s.asyncCache = it; s.wrapperValue("asyncCache", if (it) "1" else "0") }
+                        }
+                        SettingsDivider()
+                        DDrawWrapperChoice(s.ddrawWrapper) { s.ddrawWrapper = it; s.wrapperValue("ddrawrapper", it) }
+                    } else {
+                        SettingsDivider()
+                        SettingToggle(uiStr(R.string.ui_csmt), s.csmt) { s.csmt = it; s.wrapperValue("csmt", if (it) "3" else "0") }
+                        SettingsDivider()
+                        SettingToggle(uiStr(R.string.strict_shader_math), s.strictShaderMath) { s.strictShaderMath = it; s.wrapperValue("strict_shader_math", if (it) "1" else "0") }
+                        SettingsDivider()
+                        SettingChoice(uiStr(R.string.offscreen_rendering_mode), s.offscreenMode, listOf("fbo", "backbuffer")) { s.offscreenMode = it; s.wrapperValue("OffscreenRenderingMode", it) }
+                        SettingsDivider()
+                        SettingChoice(uiStr(R.string.ui_wine_renderer), s.wineRenderer, listOf("vulkan", "gl")) { s.wineRenderer = it; s.wrapperValue("renderer", it) }
+                        SettingsDivider()
+                        SettingText(uiStr(R.string.ui_video_memory), s.videoMemory) { s.videoMemory = it.filter(Char::isDigit).take(6); s.wrapperValue("videoMemorySize", s.videoMemory) }
                     }
-                    SettingsDivider()
-                    DDrawWrapperChoice(s.ddrawWrapper) { s.ddrawWrapper = it; s.wrapperValue("ddrawrapper", it) }
-                } else {
-                    SettingsDivider()
-                    SettingToggle(uiStr(R.string.ui_csmt), s.csmt) { s.csmt = it; s.wrapperValue("csmt", if (it) "3" else "0") }
-                    SettingsDivider()
-                    SettingToggle(uiStr(R.string.strict_shader_math), s.strictShaderMath) { s.strictShaderMath = it; s.wrapperValue("strict_shader_math", if (it) "1" else "0") }
-                    SettingsDivider()
-                    SettingChoice(uiStr(R.string.offscreen_rendering_mode), s.offscreenMode, listOf("fbo", "backbuffer")) { s.offscreenMode = it; s.wrapperValue("OffscreenRenderingMode", it) }
-                    SettingsDivider()
-                    SettingChoice(uiStr(R.string.ui_wine_renderer), s.wineRenderer, listOf("vulkan", "gl")) { s.wineRenderer = it; s.wrapperValue("renderer", it) }
-                    SettingsDivider()
-                    SettingText(uiStr(R.string.ui_video_memory), s.videoMemory) { s.videoMemory = it.filter(Char::isDigit).take(6); s.wrapperValue("videoMemorySize", s.videoMemory) }
                 }
             }
-            SettingsCard {
-                if (s.arm64) {
-                    SettingChoice(uiStr(R.string.ui_32_bit_emulator), s.emulator, listOf("FEXCore", "WOWBox64")) {
-                        s.emulator = it; s.extra("emulator", if (it == "FEXCore") "FEXCore" else "Box64")
-                    }
-                    catalog?.let { c ->
+            item(key = "compatibility-1") {
+                SettingsCard {
+                    if (s.arm64) {
+                        SettingChoice(uiStr(R.string.ui_32_bit_emulator), s.emulator, listOf("FEXCore", "WOWBox64")) {
+                            s.emulator = it; s.extra("emulator", if (it == "FEXCore") "FEXCore" else "Box64")
+                        }
+                        catalog?.let { c ->
+                            SettingsDivider()
+                            SettingInstallChoice(uiStr(R.string.fexcore_version), s.fexVersion, c.fex, s.installing, "FEXCore",
+                                { v -> installRuntime("FEXCore", v) { installed -> s.fexVersion = installed; s.extra("fexcoreVersion", installed) } }) {
+                                s.fexVersion = it; s.extra("fexcoreVersion", it)
+                            }
+                        }
                         SettingsDivider()
-                        SettingInstallChoice(uiStr(R.string.fexcore_version), s.fexVersion, c.fex, s.installing, "FEXCore",
-                            { v -> installRuntime("FEXCore", v) { installed -> s.fexVersion = installed; s.extra("fexcoreVersion", installed) } }) {
-                            s.fexVersion = it; s.extra("fexcoreVersion", it)
+                        SettingMappedChoice(uiStr(R.string.fexcore_preset), s.fexPreset, fexPresets) { s.fexPreset = it; s.extra("fexcorePreset", it) }
+                        SettingsDivider()
+                        val ssbsEnabled = when (s.forceSsbs) {
+                            "1" -> true
+                            "0" -> false
+                            else -> s.container.isForceSsbs
+                        }
+                        SettingToggle(uiStr(R.string.ui_force_ssbs_cpu_speed_fix), ssbsEnabled) {
+                            s.forceSsbs = if (it) "1" else "0"
+                            s.extra("forceSsbs", s.forceSsbs)
                         }
                     }
-                    SettingsDivider()
-                    SettingMappedChoice(uiStr(R.string.fexcore_preset), s.fexPreset, fexPresets) { s.fexPreset = it; s.extra("fexcorePreset", it) }
-                    SettingsDivider()
-                    val ssbsDefault = uiStr(R.string.ui_container_default_1_s, uiOptionLabel(if (s.container.isForceSsbs) "On" else "Off"))
-                    val ssbsOptions = listOf(ssbsDefault, "On", "Off")
-                    SettingChoice(uiStr(R.string.ui_force_ssbs_cpu_speed_fix), when (s.forceSsbs) {
-                        "1" -> "On"; "0" -> "Off"; else -> ssbsDefault
-                    }, ssbsOptions) {
-                        s.forceSsbs = when (it) { "On" -> "1"; "Off" -> "0"; else -> "" }
-                        s.extra("forceSsbs", s.forceSsbs.ifEmpty { null })
-                    }
-                }
-                if (!s.arm64 || s.emulator == "WOWBox64") {
-                    catalog?.let { c ->
-                        val versionCatalog = if (s.arm64) c.wow else c.box
-                        val type = if (s.arm64) "WOWBox64" else "Box64"
-                        SettingsDivider()
-                        SettingInstallChoice(uiStr(R.string.ui_1_s_version, type), s.boxVersion, versionCatalog, s.installing, type,
-                            { v -> installRuntime(type, v) { installed -> s.boxVersion = installed; s.extra("box64Version", installed) } }) {
-                            s.boxVersion = it; s.extra("box64Version", it)
+                    if (!s.arm64 || s.emulator == "WOWBox64") {
+                        catalog?.let { c ->
+                            val versionCatalog = if (s.arm64) c.wow else c.box
+                            val type = if (s.arm64) "WOWBox64" else "Box64"
+                            SettingsDivider()
+                            SettingInstallChoice(uiStr(R.string.ui_1_s_version, type), s.boxVersion, versionCatalog, s.installing, type,
+                                { v -> installRuntime(type, v) { installed -> s.boxVersion = installed; s.extra("box64Version", installed) } }) {
+                                s.boxVersion = it; s.extra("box64Version", it)
+                            }
                         }
+                        SettingsDivider()
+                        SettingMappedChoice(uiStr(R.string.box64_preset), s.boxPreset, boxPresets) { s.boxPreset = it; s.extra("box64Preset", it) }
+                    }
+                }
+            }
+        }
+
+        "Input" -> {
+            item(key = "input-0") {
+                SettingsCard {
+                    SettingMappedChoice(uiStr(R.string.ui_controls_profile), s.controlsProfile, profiles) { s.controlsProfile = it; s.extra("controlsProfile", it.takeUnless { id -> id == "0" }) }
+                    SettingsDivider()
+                    SettingToggle(uiStr(R.string.ui_exclusive_input), s.exclusive) {
+                        s.exclusive = it
+                        if (!it) { s.xinput = true; s.dinput = true } else if (s.xinput && s.dinput) s.dinput = false
+                        s.saveInput()
                     }
                     SettingsDivider()
-                    SettingMappedChoice(uiStr(R.string.box64_preset), s.boxPreset, boxPresets) { s.boxPreset = it; s.extra("box64Preset", it) }
+                    SettingToggle(uiStr(R.string.ui_enable_xinput), s.xinput, s.exclusive) { s.xinput = it; if (s.exclusive && it && s.dinput) s.dinput = false; s.saveInput() }
+                    SettingsDivider()
+                    SettingToggle(uiStr(R.string.ui_enable_dinput), s.dinput, s.exclusive) { s.dinput = it; if (s.exclusive && it && s.xinput) s.xinput = false; s.saveInput() }
+                    SettingsDivider()
+                    SettingToggle(uiStr(R.string.ui_relative_mouse), s.relativeMouse) { s.relativeMouse = it; s.extra("enableRelativeMouse", if (it) "1" else null) }
+                    SettingsDivider()
+                    SettingToggle(uiStr(R.string.ui_hide_cursor), s.hideCursor) { s.hideCursor = it; s.extra("hideCursor", if (it) "1" else null) }
+                    SettingsDivider()
+                    SettingToggle(uiStr(R.string.ui_disable_mouse), s.disableMouse) { s.disableMouse = it; s.extra("disableMouse", if (it) "1" else null) }
+                    SettingsDivider()
+                    SettingToggle(uiStr(R.string.ui_simulated_touchscreen), s.simulatedTouch) { s.simulatedTouch = it; s.extra("simTouchScreen", if (it) "1" else "0") }
                 }
             }
         }
 
-        "Input" -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SettingsCard {
-                SettingMappedChoice(uiStr(R.string.ui_controls_profile), s.controlsProfile, profiles) { s.controlsProfile = it; s.extra("controlsProfile", it.takeUnless { id -> id == "0" }) }
-                SettingsDivider()
-                SettingToggle(uiStr(R.string.ui_exclusive_input), s.exclusive) {
-                    s.exclusive = it
-                    if (!it) { s.xinput = true; s.dinput = true } else if (s.xinput && s.dinput) s.dinput = false
-                    s.saveInput()
-                }
-                SettingsDivider()
-                SettingToggle(uiStr(R.string.ui_enable_xinput), s.xinput, s.exclusive) { s.xinput = it; if (s.exclusive && it && s.dinput) s.dinput = false; s.saveInput() }
-                SettingsDivider()
-                SettingToggle(uiStr(R.string.ui_enable_dinput), s.dinput, s.exclusive) { s.dinput = it; if (s.exclusive && it && s.xinput) s.xinput = false; s.saveInput() }
-                SettingsDivider()
-                SettingToggle(uiStr(R.string.ui_relative_mouse), s.relativeMouse) { s.relativeMouse = it; s.extra("enableRelativeMouse", if (it) "1" else null) }
-                SettingsDivider()
-                SettingToggle(uiStr(R.string.ui_hide_cursor), s.hideCursor) { s.hideCursor = it; s.extra("hideCursor", if (it) "1" else null) }
-                SettingsDivider()
-                SettingToggle(uiStr(R.string.ui_disable_mouse), s.disableMouse) { s.disableMouse = it; s.extra("disableMouse", if (it) "1" else null) }
-                SettingsDivider()
-                SettingToggle(uiStr(R.string.ui_simulated_touchscreen), s.simulatedTouch) { s.simulatedTouch = it; s.extra("simTouchScreen", if (it) "1" else "0") }
+        "Environment" -> {
+            item(key = "environment-0") {
+                EnvironmentVariablesEditor(s.envVars, onChanged = { s.setEnvironment(it) })
             }
         }
 
-        "Environment" -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            EnvironmentVariablesEditor(s.envVars, onChanged = { s.setEnvironment(it) })
-        }
-
-        else -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SettingsCard {
-                val startupEntries = listOf(
-                    "Normal (Load all services)",
-                    "Essential (Load only essential services)",
-                    "Aggressive (Stop services on startup)"
-                )
-                SettingChoice(uiStr(R.string.startup_selection), startupEntries[s.startup], startupEntries) {
-                    s.startup = startupEntries.indexOf(it).coerceAtLeast(0); s.extra("startupSelection", s.startup.toString())
-                }
-            }
-            SettingsCard {
-                SettingToggle(uiStr(R.string.ui_sync_cpu_topology), s.syncCpu) { s.syncCpu = it; s.saveCpu() }
-                SettingsDivider()
-                CpuSelectorRow(uiStr(R.string.processor_affinity), s.cpu) { index, checked -> s.cpu[index] = checked; s.saveCpu() }
-            }
-            com.winlator.cmod.ui.settings.CodecsSettings(s.builtinDecoder, s.softwareDecoding,
-                { s.builtinDecoder = it; s.extra("builtinDecoder", it) },
-                { s.softwareDecoding = it; s.extra("softwareDecoding", if (it) "1" else "0") })
-            SettingsCard { com.winlator.cmod.components.WindowsComponentsEntry(s.container) }
-            SettingsCard {
-                SettingChoice(uiStr(R.string.vkbasalt_sharpness_effects), s.sharpnessEffect, listOf("None", "CAS", "DLS")) {
-                    s.sharpnessEffect = it; s.extra("sharpnessEffect", it)
-                }
-                SettingsDivider()
-                SharpnessSliderV2(uiStr(R.string.vkbasalt_sharpness_level), s.sharpnessLevel) {
-                    s.sharpnessLevel = it; s.extra("sharpnessLevel", it)
-                }
-                SettingsDivider()
-                SharpnessSliderV2(uiStr(R.string.ui_sharpness_denoise), s.sharpnessDenoise) {
-                    s.sharpnessDenoise = it; s.extra("sharpnessDenoise", it)
-                }
-            }
-            ExecArgumentsEditorV2(s.execArgs) {
-                s.execArgs = it; s.extra("execArgs", it.ifBlank { null })
-            }
-            SettingsCard {
-                shortcutComponentRowsV2.forEachIndexed { index, (key, label) ->
-                    val entries = listOf("Builtin (Wine)", "Native (Windows)")
-                    val selected = entries[(s.components[key] ?: 0).coerceIn(0, 1)]
-                    SettingChoice(label, selected, entries) {
-                        s.components[key] = entries.indexOf(it).coerceAtLeast(0); s.saveComponents()
+        else -> {
+            item(key = "advanced-0") {
+                SettingsCard {
+                    val startupEntries = listOf(
+                        "Normal (Load all services)",
+                        "Essential (Load only essential services)",
+                        "Aggressive (Stop services on startup)"
+                    )
+                    SettingChoice(uiStr(R.string.startup_selection), startupEntries[s.startup], startupEntries) {
+                        s.startup = startupEntries.indexOf(it).coerceAtLeast(0); s.extra("startupSelection", s.startup.toString())
                     }
-                    if (index != shortcutComponentRowsV2.lastIndex) SettingsDivider()
+                }
+            }
+            item(key = "advanced-1") {
+                SettingsCard {
+                    SettingToggle(uiStr(R.string.ui_sync_cpu_topology), s.syncCpu) { s.syncCpu = it; s.saveCpu() }
+                    SettingsDivider()
+                    CpuSelectorRow(uiStr(R.string.processor_affinity), s.cpu) { index, checked -> s.cpu[index] = checked; s.saveCpu() }
+                }
+            }
+            item(key = "advanced-2") {
+                com.winlator.cmod.ui.settings.CodecsSettings(s.builtinDecoder, s.softwareDecoding,
+                    { s.builtinDecoder = it; s.extra("builtinDecoder", it) },
+                    { s.softwareDecoding = it; s.extra("softwareDecoding", if (it) "1" else "0") })
+            }
+            item(key = "advanced-3") {
+                SettingsCard { com.winlator.cmod.components.WindowsComponentsEntry(s.container) }
+            }
+            item(key = "advanced-4") {
+                SettingsCard {
+                    SettingChoice(uiStr(R.string.vkbasalt_sharpness_effects), s.sharpnessEffect, listOf("None", "CAS", "DLS")) {
+                        s.sharpnessEffect = it; s.extra("sharpnessEffect", it)
+                    }
+                    SettingsDivider()
+                    SharpnessSliderV2(uiStr(R.string.vkbasalt_sharpness_level), s.sharpnessLevel) {
+                        s.sharpnessLevel = it; s.extra("sharpnessLevel", it)
+                    }
+                    SettingsDivider()
+                    SharpnessSliderV2(uiStr(R.string.ui_sharpness_denoise), s.sharpnessDenoise) {
+                        s.sharpnessDenoise = it; s.extra("sharpnessDenoise", it)
+                    }
+                }
+            }
+            item(key = "advanced-5") {
+                ExecArgumentsEditorV2(s.execArgs) {
+                    s.execArgs = it; s.extra("execArgs", it.ifBlank { null })
+                }
+            }
+            item(key = "advanced-6") {
+                SettingsCard {
+                    shortcutComponentRowsV2.forEachIndexed { index, (key, label) ->
+                        val entries = listOf("Builtin (Wine)", "Native (Windows)")
+                        val selected = entries[(s.components[key] ?: 0).coerceIn(0, 1)]
+                        SettingChoice(label, selected, entries) {
+                            s.components[key] = entries.indexOf(it).coerceAtLeast(0); s.saveComponents()
+                        }
+                        if (index != shortcutComponentRowsV2.lastIndex) SettingsDivider()
+                    }
                 }
             }
         }
@@ -1440,7 +1565,12 @@ private fun ExecArgumentsEditorV2(value: String, onChanged: (String) -> Unit) {
 
 @Composable
 private fun ShortcutVulkanExtensionsV2(context: Context, driver: String, blacklisted: String, onChanged: (String) -> Unit) {
-    val extensions = remember(driver) { runCatching { GPUInformation.enumerateExtensions(driver, context).toList().sorted() }.getOrDefault(emptyList()) }
+    val extensions by produceState<List<String>>(emptyList(), driver) {
+        value = emptyList()
+        value = withContext(Dispatchers.IO) {
+            runCatching { GPUInformation.enumerateExtensions(driver, context).toList().sorted() }.getOrDefault(emptyList())
+        }
+    }
     if (extensions.isEmpty()) {
         SettingText(uiStr(R.string.ui_disabled_vulkan_extensions), blacklisted, 2) { onChanged(it.replace(" ", "")) }
         return
@@ -1456,12 +1586,12 @@ private fun ShortcutVulkanExtensionsV2(context: Context, driver: String, blackli
     }
     if (open) {
         val selected = remember(blacklisted, open, extensions) { mutableStateListOf<String>().apply { addAll(extensions.filter { it !in disabled }) } }
-        AlertDialog(
+        EditorAlertDialog(
             onDismissRequest = { open = false },
             confirmButton = {
-                TextButton(onClick = { onChanged(extensions.filterNot { it in selected }.joinToString(",")); open = false }) { Text(uiStr(R.string.ui_done)) }
+                Button(onClick = { onChanged(extensions.filterNot { it in selected }.joinToString(",")); open = false }) { Text(uiStr(R.string.ui_done)) }
             },
-            dismissButton = { TextButton(onClick = { open = false }) { Text(uiStr(R.string.cancel)) } },
+            dismissButton = { OutlinedButton(onClick = { open = false }) { Text(uiStr(R.string.cancel)) } },
             title = { Text(uiStr(R.string.ui_vulkan_extensions)) },
             text = {
                 LazyColumn(Modifier.heightIn(max = 460.dp)) {
@@ -1478,19 +1608,6 @@ private fun ShortcutVulkanExtensionsV2(context: Context, driver: String, blackli
             }
         )
     }
-}
-
-private fun loadShortcutGpuNamesV2(context: Context): List<String> {
-    val result = linkedSetOf("Device")
-    runCatching {
-        val data = FileUtils.readString(context, "gpu_cards.json")
-        val array = JSONArray(data)
-        for (index in 0 until array.length()) {
-            val name = array.optJSONObject(index)?.optString("name").orEmpty()
-            if (name.isNotBlank()) result.add(name)
-        }
-    }
-    return result.toList()
 }
 
 private fun loadShortcutSoundFontsV2(context: Context): List<String> {

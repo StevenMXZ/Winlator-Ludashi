@@ -490,10 +490,6 @@ public class VulkanXServerView extends XServerRendererView implements SurfaceHol
     }
 
     public void onUpdateWindowContentDirect(Window window, Drawable pixmap, short xOff, short yOff) {
-        if (window.id == fpsWindowId) {
-            if (hudRef != null) hudRef.onFrame();
-            if (classicHudRef != null) classicHudRef.update();
-        }
         synchronized (lock) {
             if (nativeHandle == 0 || pixmap == null) return;
             if (isFrameGenerationSource(window)) {
@@ -876,4 +872,9 @@ public class VulkanXServerView extends XServerRendererView implements SurfaceHol
     public int getSurfaceWidth() { return surfaceWidth; }
     public int getSurfaceHeight() { return surfaceHeight; }
     public void requestRender() {}
+
+    @Override public synchronized void readFrameHistory(java.nio.ByteBuffer buffer, boolean enabled) {
+        if (nativeHandle != 0) nativeReadFrameHistory(nativeHandle, buffer, enabled);
+    }
+    private native void nativeReadFrameHistory(long handle, java.nio.ByteBuffer buffer, boolean enabled);
 }

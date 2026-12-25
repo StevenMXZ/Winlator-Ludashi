@@ -1,5 +1,8 @@
 package com.winlator.cmod.ui.onboarding
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.Box
 import com.winlator.cmod.R
 import com.winlator.cmod.ui.uiStr
 import androidx.compose.foundation.layout.Arrangement
@@ -42,20 +45,20 @@ internal fun OnboardingThemeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 42.dp, vertical = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(42.dp),
+                .padding(horizontal = 24.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(0.8f)) {
                 Text(
-                    uiStr(R.string.ui_choose_your_theme),
-                    style = MaterialTheme.typography.headlineLarge,
+                    uiStr(R.string.ui_ludashi_appearance),
+                    style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
                     uiStr(R.string.ui_pick_the_look_you_prefer_you_can_change_it_later_in_settings),
                     modifier = Modifier.padding(top = 8.dp),
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -65,7 +68,7 @@ internal fun OnboardingThemeScreen(
             ) {
                 WinlatorThemeChoices(
                     selected = current,
-                    onSelected = { WinlatorThemeManager.setTheme(context, it) }
+                    onSelected = { WinlatorThemeManager.setTheme(context, it) }, compact = true
                 )
                 ThemeNavigationButtons(onBack, onContinue)
             }
@@ -77,25 +80,25 @@ internal fun OnboardingThemeScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 26.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Spacer(Modifier.height(8.dp))
         Column(Modifier.widthIn(max = 620.dp)) {
             Text(
-                uiStr(R.string.ui_choose_your_theme),
-                style = MaterialTheme.typography.headlineLarge,
+                uiStr(R.string.ui_ludashi_appearance),
+                style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.SemiBold
             )
             Text(
                 uiStr(R.string.ui_pick_the_look_you_prefer_you_can_change_it_later_in_settings),
-                modifier = Modifier.padding(top = 7.dp, bottom = 22.dp),
-                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.padding(top = 7.dp, bottom = 14.dp),
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             WinlatorThemeChoices(
                 selected = current,
-                onSelected = { WinlatorThemeManager.setTheme(context, it) }
+                onSelected = { WinlatorThemeManager.setTheme(context, it) }, compact = true
             )
             ThemeNavigationButtons(onBack, onContinue)
         }
@@ -118,6 +121,23 @@ private fun ThemeNavigationButtons(
         }
         Button(onClick = onContinue, modifier = Modifier.weight(1f)) {
             Text(uiStr(R.string._continue))
+        }
+    }
+}
+
+@Composable
+internal fun OnboardingStepIndicator(step: Int) {
+    val compact = LocalConfiguration.current.screenHeightDp < 480
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = if (compact) 5.dp else 10.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        if (!compact) Text(uiStr(R.string.ui_ludashi_step, step),
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            repeat(4) { index ->
+                Box(Modifier.weight(1f).height(3.dp).background(
+                    if (index < step) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                    RoundedCornerShape(3.dp)))
+            }
         }
     }
 }

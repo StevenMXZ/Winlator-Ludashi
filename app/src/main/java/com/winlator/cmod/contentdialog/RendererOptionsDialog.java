@@ -49,7 +49,7 @@ public class RendererOptionsDialog extends ContentDialog {
         "Snapdragon Super Resolution",
         "AMD FidelityFX Super Resolution",
         "Lanczos 2",
-        "Color Boost"
+        "Color Boost", "LSR"
     };
 
     private static final String[] FILTER_LABELS_EGL = {

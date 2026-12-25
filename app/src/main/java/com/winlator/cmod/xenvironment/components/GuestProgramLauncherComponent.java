@@ -33,11 +33,9 @@ import com.winlator.cmod.xconnector.UnixSocketConfig;
 import com.winlator.cmod.xenvironment.EnvironmentComponent;
 import com.winlator.cmod.xenvironment.ImageFs;
 
-import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.net.URL;
 import java.nio.file.Files;
@@ -229,37 +227,8 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
                 extractEmulatorsDlls();
             else
                 extractBox64Files();
-            checkDependencies();
             pid = execGuestProgram();
         }
-    }
-
-    private String checkDependencies() {
-        String curlPath = environment.getImageFs().getRootDir().getPath() + "/usr/lib/libXau.so";
-        String lddCommand = "ldd " + curlPath;
-
-        StringBuilder output = new StringBuilder("Checking Curl dependencies...\n");
-
-        try {
-            java.lang.Process process = Runtime.getRuntime().exec(lddCommand);
-            BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
-            BufferedReader errorReader = new BufferedReader(new InputStreamReader(process.getErrorStream()));
-
-            String line;
-            while ((line = reader.readLine()) != null) {
-                output.append(line).append("\n");
-            }
-            while ((line = errorReader.readLine()) != null) {
-                output.append(line).append("\n");
-            }
-
-            process.waitFor();
-        } catch (Exception e) {
-            output.append("Error running ldd: ").append(e.getMessage());
-        }
-
-        Log.d("CurlDeps", output.toString()); 
-        return output.toString();
     }
 
     @Override
@@ -357,7 +326,7 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
         addBox64EnvVars(execEnvVars, enableBox64Logs);
         execEnvVars.putAll(FEXCorePresetManager.getEnvVars(context, fexcorePreset));
 
-        String renderer = GPUInformation.getRenderer(null, null);
+        String renderer = GPUInformation.getStartupSystemRenderer();
 
         if (renderer.contains("Mali")) 
             execEnvVars.put("BOX64_MMAP32", "0");

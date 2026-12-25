@@ -25,11 +25,48 @@ object LibraryImageCache {
         artworkRevision.intValue++
     }
 
-    private val cache = object : LruCache<String, Bitmap>(
-        // KB; 1/8 of the app heap.
-        (Runtime.getRuntime().maxMemory() / 1024 / 8).toInt()
+    private data class CachedArtwork(val version: String, val bitmap: Bitmap)
+
+    private val cache = object : LruCache<String, CachedArtwork>(
+        // Shared by all library artwork; never grow with a large device heap indefinitely.
+        minOf(32 * 1024L, Runtime.getRuntime().maxMemory() / 8192L).toInt().coerceAtLeast(1)
     ) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount / 1024
+        override fun sizeOf(key: String, value: CachedArtwork): Int = ((value.bitmap.allocationByteCount.toLong() + 1023) / 1024).toInt().coerceAtLeast(1)
+    }
+
+    // Fixed stripes bound the synchronization bookkeeping; waiters recheck the LRU.
+    private val decodeLocks = Array(8) { Any() }
+    private val decodeSlots = java.util.concurrent.Semaphore(2, true)
+    private val memoryEpoch = java.util.concurrent.atomic.AtomicInteger()
+
+    private fun getOrDecode(key: String, cacheKey: String, decode: () -> Bitmap?): Bitmap? {
+        cache.get(cacheKey)?.takeIf { it.version == key }?.let { return it.bitmap }
+        val lock = decodeLocks[(cacheKey.hashCode() and Int.MAX_VALUE) % decodeLocks.size]
+        synchronized(lock) {
+            cache.get(cacheKey)?.takeIf { it.version == key }?.let { return it.bitmap }
+            val epoch = memoryEpoch.get()
+            val bitmap = try {
+                decodeSlots.acquire()
+                try { decode() } finally { decodeSlots.release() }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                null
+            } catch (_: Exception) {
+                null
+            } ?: return null
+            synchronized(cache) {
+                if (epoch == memoryEpoch.get()) cache.put(cacheKey, CachedArtwork(key, bitmap))
+            }
+            return bitmap
+        }
+    }
+
+    @JvmStatic
+    fun trimArtwork() {
+        synchronized(cache) {
+            memoryEpoch.incrementAndGet()
+            cache.evictAll()
+        }
     }
 
     // Stat only (cheap); null if the file doesn't exist.
@@ -42,7 +79,17 @@ object LibraryImageCache {
     }
 
     @JvmStatic
-    fun peek(key: String?): Bitmap? = key?.let { cache.get(it) }
+    fun peek(key: String?): Bitmap? = key?.let {
+        cache.get(it.substringBeforeLast('|'))?.takeIf { cached -> cached.version == it }?.bitmap
+    }
+
+    // Memory-only lookup for the first composition. File validation stays on IO.
+    internal fun peekArtwork(path: String?, width: Int, height: Int): Bitmap? {
+        if (path == null) return null
+        val key = if (width > 0 && height > 0)
+            path + viewportSuffix(width, height) else path + "|thumbnail512"
+        return cache.get(key)?.bitmap
+    }
 
     // Nothing in the Library is ever drawn larger than the screen, and the largest use is a
     // full-screen crop (backdrops). A picture is therefore decoded at a power-of-two reduction as
@@ -62,6 +109,7 @@ object LibraryImageCache {
         while (shortSide / (sample * 2) >= target) {
             sample *= 2
         }
+        while ((bounds.outWidth.toLong() / sample) * (bounds.outHeight.toLong() / sample) > 4_194_304L) sample *= 2
         if (sample == 1) return BitmapFactory.decodeFile(path)
         return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
     }
@@ -69,24 +117,46 @@ object LibraryImageCache {
     fun thumbnailKeyFor(path: String?): String? = keyFor(path)?.plus("|thumbnail512")
     fun loadThumbnail(path: String?): Bitmap? {
         val key = thumbnailKeyFor(path) ?: return null
-        cache.get(key)?.let { return it }
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2
-        val bitmap = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
-        cache.put(key, bitmap)
-        return bitmap
+        return getOrDecode(key, path!! + "|thumbnail512") {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@getOrDecode null
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2
+            BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+        }
     }
 
-    // Decodes (off the main thread!) and caches; returns the cached bitmap when present.
+    // A sized decode uses the actual viewport, not the largest dimension of the device.
+    // Quantized dimensions allow neighbouring requests to share cache entries.
+    private fun sizeBucket(value: Int): Int = ((value.coerceIn(1, 2560) + 63) / 64) * 64
+
+    private fun viewportSuffix(width: Int, height: Int): String =
+        "|view" + sizeBucket(width) + "x" + sizeBucket(height)
+
+    fun viewportKey(path: String?, width: Int, height: Int): String? =
+        keyFor(path)?.plus(viewportSuffix(width, height))
+
+    fun loadViewport(path: String?, width: Int, height: Int): Bitmap? {
+        val key = viewportKey(path, width, height) ?: return null
+        val w = sizeBucket(width)
+        val h = sizeBucket(height)
+        return getOrDecode(key, path!! + viewportSuffix(width, height)) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@getOrDecode null
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= w && bounds.outHeight / (sample * 2) >= h) sample *= 2
+            // Protect against panoramas / extremely tall custom art as well as normal photos.
+            val pixelBudget = (w.toLong() * h * 2).coerceIn(262_144L, 4_194_304L)
+            while ((bounds.outWidth.toLong() / sample) * (bounds.outHeight.toLong() / sample) > pixelBudget) sample *= 2
+            BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+        }
+    }
+
     @JvmStatic
     fun load(path: String?): Bitmap? {
         val key = keyFor(path) ?: return null
-        cache.get(key)?.let { return it }
-        val bitmap = runCatching { decodeForScreen(path!!) }.getOrNull() ?: return null
-        cache.put(key, bitmap)
-        return bitmap
+        return getOrDecode(key, path!!) { decodeForScreen(path) }
     }
 }

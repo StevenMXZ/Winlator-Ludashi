@@ -38,10 +38,6 @@ import androidx.appcompat.widget.SearchView;
 import androidx.fragment.app.Fragment;
 import androidx.preference.PreferenceManager;
 
-import com.winlator.cmod.bigpicture.steamgrid.SteamGridDBApi;
-import com.winlator.cmod.bigpicture.steamgrid.SteamGridGridsResponse;
-import com.winlator.cmod.bigpicture.steamgrid.SteamGridGridsResponseDeserializer;
-import com.winlator.cmod.bigpicture.steamgrid.SteamGridSearchResponse;
 import com.winlator.cmod.container.Container;
 import com.winlator.cmod.container.ContainerManager;
 import com.winlator.cmod.container.Shortcut;
@@ -56,26 +52,18 @@ import com.winlator.cmod.ui.library.LibraryComposeHost;
 import com.winlator.cmod.ui.library.LibraryItem;
 import com.winlator.cmod.ui.library.LibraryImageCache;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import okhttp3.OkHttpClient;
-import retrofit2.Call;
 import retrofit2.Callback;
-import retrofit2.Response;
-import retrofit2.Retrofit;
-import retrofit2.converter.gson.GsonConverterFactory;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -95,8 +83,7 @@ public class ShortcutsFragment extends Fragment {
     private static final int MENU_HORIZONTAL_MODE = 7;
     private static final int MENU_GROUP_LOCK = 8;
     private static final int MENU_GROUP_ORIENTATION_MODE = 9;
-    private static final String STEAMGRID_BASE_URL = "https://www.steamgriddb.com/api/v2/";
-    private static String STEAMGRID_API_KEY = "0324c52513634547a7b32d6d323635d0";
+    private static final String STEAMGRID_API_KEY = "0324c52513634547a7b32d6d323635d0";
     private static final ExecutorService LIBRARY_LOADER = Executors.newSingleThreadExecutor();
     private static final ExecutorService ARTWORK_WORKERS = Executors.newFixedThreadPool(2);
     private final AtomicInteger libraryLoadGeneration = new AtomicInteger();
@@ -137,15 +124,17 @@ public class ShortcutsFragment extends Fragment {
         }
     }
 
-    private ContainerManager manager;
     private SharedPreferences preferences;
     private LibraryComposeController libraryController;
+    private boolean libraryLoaded;
+    private Runnable pendingLibraryAction;
     
     private boolean isGridView = false;
-    private final ArrayList<Shortcut> allShortcuts = new ArrayList<>();
+    private LinkedHashMap<String, Shortcut> shortcutsByPath = new LinkedHashMap<>();
     private final Set<String> artworkRequests = Collections.synchronizedSet(new HashSet<>());
 
     private Shortcut shortcutForIconUpdate;
+    private String customArtworkKind = "icon";
     private ActivityResultLauncher<String> shortcutImportLauncher;
     private ActivityResultLauncher<String> iconPickerLauncher;
     private ActivityResultLauncher<String> contentPickerLauncher;
@@ -163,7 +152,8 @@ public class ShortcutsFragment extends Fragment {
         });
         iconPickerLauncher = registerForActivityResult(new ActivityResultContracts.GetContent(), uri -> {
             if (uri != null && shortcutForIconUpdate != null) {
-                updateShortcutIcon(uri, shortcutForIconUpdate);
+                if ("icon".equals(customArtworkKind)) updateShortcutIcon(uri, shortcutForIconUpdate);
+                else saveCustomArtwork(uri, shortcutForIconUpdate, customArtworkKind);
             }
         });
         contentPickerLauncher = registerForActivityResult(new ActivityResultContracts.GetContent(), uri -> {
@@ -186,7 +176,6 @@ public class ShortcutsFragment extends Fragment {
     @Override
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
-        manager = new ContainerManager(getContext());
         if (getActivity() != null && ((AppCompatActivity) getActivity()).getSupportActionBar() != null) {
             ((AppCompatActivity) getActivity()).getSupportActionBar().setTitle(R.string.library);
         }
@@ -195,13 +184,22 @@ public class ShortcutsFragment extends Fragment {
     @Override
     public void onResume() {
         super.onResume();
+        if (getActivity() instanceof MainActivity && !isHidden()) {
+            MainActivity activity = (MainActivity) getActivity();
+            activity.setDetailMode(false);
+            activity.setMainToolbarVisible(true);
+        }
         requireActivity().invalidateOptionsMenu();
-        if (manager != null && libraryController != null) loadShortcutsList();
+        if (libraryController != null && getView() != null) getView().postDelayed(() -> {
+            if (isResumed() && !isHidden()) loadShortcutsList();
+        }, libraryLoaded ? 150 : 0);
     }
 
     @Nullable
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container, @Nullable Bundle savedInstanceState) {
+        libraryLoaded = false;
+        pendingLibraryAction = null;
         preferences = PreferenceManager.getDefaultSharedPreferences(getContext());
         if (!preferences.getBoolean("enhanced_library_migrated", false)) {
             isGridView = false;
@@ -219,14 +217,12 @@ public class ShortcutsFragment extends Fragment {
                 new LibraryCallbacks() {
                     @Override
                     public void onOpen(@NonNull String shortcutPath) {
-                        Shortcut shortcut = findShortcut(shortcutPath);
-                        if (shortcut != null) openGameDetails(shortcut);
+                        withLoadedShortcut(shortcutPath, ShortcutsFragment.this::openGameDetails);
                     }
 
                     @Override
                     public void onRun(@NonNull String shortcutPath) {
-                        Shortcut shortcut = findShortcut(shortcutPath);
-                        if (shortcut != null) runFromShortcut(shortcut);
+                        withLoadedShortcut(shortcutPath, ShortcutsFragment.this::runFromShortcut);
                     }
 
                     @Override
@@ -236,8 +232,7 @@ public class ShortcutsFragment extends Fragment {
 
                     @Override
                     public void onAction(@NonNull String shortcutPath, @NonNull String action) {
-                        Shortcut shortcut = findShortcut(shortcutPath);
-                        if (shortcut != null) handleShortcutAction(shortcut, action);
+                        withLoadedShortcut(shortcutPath, shortcut -> handleShortcutAction(shortcut, action));
                     }
 
                     @Override
@@ -255,11 +250,11 @@ public class ShortcutsFragment extends Fragment {
     public void onCreateOptionsMenu(@NonNull Menu menu, @NonNull MenuInflater inflater) {
         super.onCreateOptionsMenu(menu, inflater);
 
-        MenuItem viewItem = menu.add(0, MENU_VIEW_MODE, 0, isGridView ? com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.ui_list_view) : com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.ui_grid_view));
+        MenuItem viewItem = menu.add(0, MENU_VIEW_MODE, 2, isGridView ? com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.ui_list_view) : com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.ui_grid_view));
         viewItem.setIcon(R.drawable.ui_ic_view);
         viewItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
 
-        MenuItem searchItem = menu.add(0, MENU_SEARCH, 1, "Search");
+        MenuItem searchItem = menu.add(0, MENU_SEARCH, 0, "Search");
         searchItem.setIcon(R.drawable.ui_ic_search);
         searchItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS |
                 MenuItem.SHOW_AS_ACTION_COLLAPSE_ACTION_VIEW);
@@ -281,7 +276,7 @@ public class ShortcutsFragment extends Fragment {
         });
         searchItem.setActionView(searchView);
 
-        MenuItem addItem = menu.add(0, MENU_FILE_MANAGER, 2, com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.ui_open_file_manager));
+        MenuItem addItem = menu.add(0, MENU_FILE_MANAGER, 1, com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.ui_open_file_manager));
         addItem.setIcon(R.drawable.ui_ic_add);
         addItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
 
@@ -289,6 +284,7 @@ public class ShortcutsFragment extends Fragment {
         SubMenu moreMenu = menu.addSubMenu(0, MENU_MORE, 3, com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.ui_more));
         MenuItem moreItem = moreMenu.getItem();
         moreItem.setIcon(R.drawable.ic_orientation);
+        moreItem.setActionView(new com.winlator.cmod.ui.OrientationOverflowView(activity));
         moreItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
 
         moreMenu.add(0, MENU_IMPORT_SHORTCUT, 0, com.winlator.cmod.ui.UiStrings.get(R.string.ui_preset_import_shortcut));
@@ -348,142 +344,36 @@ public class ShortcutsFragment extends Fragment {
 
     private void fetchCoverFromSteamGrid(Shortcut shortcut, File destFile,
                                           Runnable onSuccess, Runnable onFail) {
-        fetchArtworkFromSteamGrid(shortcut, destFile, "600x900", onSuccess, onFail);
+        if (shortcut == null || getContext() == null) { dispatchArtworkResult(onFail); return; }
+        fetchLocalArtwork(shortcut, destFile, false, false, false, shortcut.name, onSuccess, onFail);
     }
 
-    private void fetchBannerFromSteamGrid(Shortcut shortcut, File destFile,
-                                           Runnable onSuccess, Runnable onFail) {
-        fetchArtworkFromSteamGrid(shortcut, destFile, "920x430", onSuccess, () -> {
-            if (destFile.isFile()) {
-                // Keep the legacy banner when no larger version exists.
-                if (onFail != null) onFail.run();
-            } else {
-                // Some games only have a 460x215 grid on SteamGridDB.
-                fetchArtworkFromSteamGrid(shortcut, destFile, "460x215", onSuccess, onFail);
-            }
-        });
-    }
-
-    private void fetchArtworkFromSteamGrid(Shortcut shortcut, File destFile, String dimensions,
-                                            Runnable onSuccess, Runnable onFail) {
-        Context context = getContext();
-        if (context == null) {
-            dispatchArtworkResult(onFail);
-            return;
-        }
+    public static String artworkKey(Context context, boolean manual) {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context.getApplicationContext());
-        if (!prefs.getBoolean("auto_download_game_artwork", true)) {
-            dispatchArtworkResult(onFail);
-            return;
-        }
+        if (!manual && !prefs.getBoolean("auto_download_game_artwork", true)) return "";
         if (prefs.getBoolean("enable_custom_api_key", false)) {
             String custom = prefs.getString("custom_api_key", "");
-            if (custom != null && !custom.isEmpty()) STEAMGRID_API_KEY = custom;
+            if (custom != null && !custom.trim().isEmpty()) return custom.trim();
         }
-        if (STEAMGRID_API_KEY.isEmpty()) {
+        return STEAMGRID_API_KEY;
+    }
+
+    private void fetchLocalArtwork(Shortcut shortcut, File destFile, boolean background,
+                                   boolean replace, boolean manual, String title,
+                                   Runnable onSuccess, Runnable onFail) {
+        Context context = getContext();
+        if (context == null) { dispatchArtworkResult(onFail); return; }
+        Context app = context.getApplicationContext();
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(app);
+        if (!manual && !prefs.getBoolean("auto_download_game_artwork", true)) {
             dispatchArtworkResult(onFail);
             return;
         }
-
-        Retrofit retrofit = new Retrofit.Builder()
-                .baseUrl(STEAMGRID_BASE_URL)
-                .client(new OkHttpClient())
-                .addConverterFactory(GsonConverterFactory.create())
-                .build();
-
-        SteamGridDBApi api = retrofit.create(SteamGridDBApi.class);
-        api.searchGame("Bearer " + STEAMGRID_API_KEY, shortcut.name)
-                .enqueue(new Callback<SteamGridSearchResponse>() {
-                    @Override
-                    public void onResponse(Call<SteamGridSearchResponse> call,
-                                           Response<SteamGridSearchResponse> response) {
-                        if (response.isSuccessful() && response.body() != null
-                                && response.body().data != null
-                                && !response.body().data.isEmpty()) {
-                            fetchSteamGridArtwork(response.body().data.get(0).id, destFile,
-                                    dimensions, onSuccess, onFail);
-                        } else {
-                            dispatchArtworkResult(onFail);
-                        }
-                    }
-
-                    @Override
-                    public void onFailure(Call<SteamGridSearchResponse> call, Throwable error) {
-                        Log.e(TAG, "SteamGridDB search failed: " + error.getMessage());
-                        dispatchArtworkResult(onFail);
-                    }
-                });
-    }
-
-    private void fetchSteamGridArtwork(int gameId, File destFile, String dimensions,
-                                        Runnable onSuccess, Runnable onFail) {
-        Gson gson = new GsonBuilder()
-                .registerTypeAdapter(SteamGridGridsResponse.class,
-                        new SteamGridGridsResponseDeserializer())
-                .create();
-
-        Retrofit retrofit = new Retrofit.Builder()
-                .baseUrl(STEAMGRID_BASE_URL)
-                .client(new OkHttpClient())
-                .addConverterFactory(GsonConverterFactory.create(gson))
-                .build();
-
-        SteamGridDBApi api = retrofit.create(SteamGridDBApi.class);
-        api.getGridsByGameId("Bearer " + STEAMGRID_API_KEY, gameId,
-                "alternate", dimensions, "static")
-                .enqueue(new Callback<SteamGridGridsResponse>() {
-                    @Override
-                    public void onResponse(Call<SteamGridGridsResponse> call,
-                                           Response<SteamGridGridsResponse> response) {
-                        if (response.isSuccessful() && response.body() != null
-                                && response.body().data != null
-                                && !response.body().data.isEmpty()) {
-                            downloadAndSaveCover(response.body().data.get(0).url,
-                                    destFile, onSuccess, onFail);
-                        } else {
-                            dispatchArtworkResult(onFail);
-                        }
-                    }
-
-                    @Override
-                    public void onFailure(Call<SteamGridGridsResponse> call, Throwable error) {
-                        Log.e(TAG, "SteamGridDB artwork failed: " + error.getMessage());
-                        dispatchArtworkResult(onFail);
-                    }
-                });
-    }
-
-    private void downloadAndSaveCover(String url, File destFile,
-                                       Runnable onSuccess, Runnable onFail) {
+        final String selectedKey = artworkKey(app, manual);
         ARTWORK_WORKERS.execute(() -> {
-            try {
-                HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-                conn.connect();
-                Bitmap bmp = BitmapFactory.decodeStream(conn.getInputStream());
-                if (bmp == null) { dispatchArtworkResult(onFail); return; }
-
-                if (destFile.getParentFile() != null) destFile.getParentFile().mkdirs();
-                // Keep the previous artwork visible until the new download is complete.
-                File pending = new File(destFile.getParentFile(), destFile.getName() + ".download");
-                try {
-                    try (FileOutputStream fos = new FileOutputStream(pending)) {
-                        if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)) {
-                            throw new IOException("Could not encode artwork");
-                        }
-                    }
-                    if (!pending.renameTo(destFile)) {
-                        throw new IOException("Could not replace artwork");
-                    }
-                } finally {
-                    bmp.recycle();
-                    if (pending.exists()) pending.delete();
-                }
-                Log.d(TAG, "SteamGridDB cover salvo: " + destFile.getAbsolutePath());
-                dispatchArtworkResult(onSuccess);
-            } catch (Exception e) {
-                Log.e(TAG, "Falha ao baixar cover do SteamGridDB: " + e.getMessage());
-                dispatchArtworkResult(onFail);
-            }
+            boolean success = com.winlator.cmod.bigpicture.steamgrid.LocalArtworkLookup.fetch(
+                    app, selectedKey, title, destFile, background, replace, manual);
+            dispatchArtworkResult(success ? onSuccess : onFail);
         });
     }
 
@@ -518,12 +408,27 @@ public class ShortcutsFragment extends Fragment {
             ArrayList<Shortcut> shortcuts = new ContainerManager(appContext).loadShortcuts();
             shortcuts.removeIf(shortcut -> shortcut == null || shortcut.file == null || shortcut.file.getName().isEmpty());
             shortcuts.removeIf(shortcut -> !com.winlator.cmod.stores.StoreInstalls.INSTANCE.isPublishedShortcut(appContext, shortcut));
-            Bitmap defaultIcon = BitmapFactory.decodeResource(appContext.getResources(), R.drawable.icon_wine);
-            for (Shortcut shortcut : shortcuts) if (shortcut.icon == null) shortcut.icon = defaultIcon;
+            Bitmap defaultIcon = null;
+            for (Shortcut shortcut : shortcuts) {
+                if (shortcut.icon != null) continue;
+                if (defaultIcon == null) defaultIcon = BitmapFactory.decodeResource(appContext.getResources(), R.drawable.icon_wine);
+                shortcut.icon = defaultIcon;
+            }
+            if (generation != libraryLoadGeneration.get()) return;
+            // Build the first visible model in this worker pass, not a second queue/main-thread round trip.
+            LinkedHashMap<String, Shortcut> indexed = new LinkedHashMap<>();
+            for (Shortcut shortcut : shortcuts) indexed.putIfAbsent(shortcut.file.getPath(), shortcut);
+            ArrayList<LibraryItem> items = buildLibraryItems(shortcuts);
             libraryHandler.post(() -> {
                 if (!isAdded() || libraryController == null || generation != libraryLoadGeneration.get()) return;
-                allShortcuts.clear(); allShortcuts.addAll(shortcuts);
-                publishLibraryItems(); syncDynamicAppShortcuts();
+                libraryModelGeneration.incrementAndGet();
+                shortcutsByPath = indexed;
+                libraryLoaded = true;
+                libraryController.setItems(items);
+                syncDynamicAppShortcuts();
+                Runnable action = pendingLibraryAction;
+                pendingLibraryAction = null;
+                if (action != null && isResumed()) action.run();
             });
         });
     }
@@ -532,43 +437,72 @@ public class ShortcutsFragment extends Fragment {
         libraryLoadGeneration.incrementAndGet(); libraryModelGeneration.incrementAndGet();
         if (libraryController != null) libraryController.dispose();
         libraryController = null;
+        libraryLoaded = false;
+        pendingLibraryAction = null;
+        shortcutsByPath.clear();
         super.onDestroyView();
     }
 
+    // Cached rows are previews only. Re-resolve the latest shortcut before executing an action.
+    private void withLoadedShortcut(String path, java.util.function.Consumer<Shortcut> action) {
+        Runnable request = () -> {
+            Shortcut shortcut = findShortcut(path);
+            if (shortcut != null) action.accept(shortcut);
+        };
+        if (libraryLoaded) request.run();
+        else pendingLibraryAction = request;
+    }
+
     private Shortcut findShortcut(String shortcutPath) {
-        for (Shortcut shortcut : allShortcuts) {
-            if (shortcut.file != null && shortcut.file.getPath().equals(shortcutPath)) return shortcut;
+        return shortcutsByPath.get(shortcutPath);
+    }
+
+    /** Existing editor owns the same shortcut instance as this library. Reuse it unless
+     * a rename/move changed its path or the authoritative list was replaced meanwhile. */
+    public void refreshEditedShortcut(Shortcut shortcut) {
+        if (shortcut == null || !libraryLoaded || !shortcut.file.isFile()
+                || findShortcut(shortcut.file.getPath()) != shortcut) {
+            loadShortcutsList();
+            return;
         }
-        return null;
+        publishLibraryItems();
+        syncDynamicAppShortcuts();
     }
 
     private void publishLibraryItems() {
         if (libraryController == null) return;
-        final ArrayList<Shortcut> snapshot = new ArrayList<>(allShortcuts);
+        final ArrayList<Shortcut> snapshot = new ArrayList<>(shortcutsByPath.values());
         int generation = libraryModelGeneration.incrementAndGet();
         LIBRARY_LOADER.execute(() -> {
             if (generation != libraryModelGeneration.get()) return;
-            ArrayList<LibraryItem> items = new ArrayList<>();
-            File icons = getImagesDir(false), covers = getImagesDir(true), banners = getBannerDir();
-            for (Shortcut shortcut : snapshot) {
-                String baseName = FileUtils.getBasename(shortcut.file.getPath());
-                File userIcon = new File(icons, baseName + ".user.png");
-                File autoIcon = new File(icons, baseName + ".png");
-                File cover = new File(covers, baseName + ".png");
-                File banner = new File(banners, baseName + ".png");
-                String iconPath = userIcon.exists() ? userIcon.getPath() : (autoIcon.exists() ? autoIcon.getPath() : null);
-                items.add(new LibraryItem(shortcut.file.getPath(), shortcut.file.getPath(), shortcut.name,
-                        shortcut.container != null ? shortcut.container.getName() : "",
-                        cover.exists() ? cover.getPath() : null, banner.exists() ? banner.getPath() : null,
-                        iconPath, shortcut.icon, "1".equals(shortcut.getExtra("favorite", "0")), parseLastRunAt(shortcut),
-                        shortcut.container != null ? shortcut.container.getWineVersion() : null,
-                        shortcut.getUseDisplayX() ? "DisplayX" : shortcut.getRendererNative() ? "EGL" : "Vulkan",
-                        com.winlator.cmod.steam.SteamLibrary.shortcutAppId(shortcut)));
-            }
+            ArrayList<LibraryItem> items = buildLibraryItems(snapshot);
             libraryHandler.post(() -> {
                 if (isAdded() && libraryController != null && generation == libraryModelGeneration.get()) libraryController.setItems(items);
             });
         });
+    }
+
+    private ArrayList<LibraryItem> buildLibraryItems(List<Shortcut> shortcuts) {
+        ArrayList<LibraryItem> items = new ArrayList<>();
+        File icons = getImagesDir(false), covers = getImagesDir(true), banners = getBannerDir();
+        for (Shortcut shortcut : shortcuts) {
+            String baseName = FileUtils.getBasename(shortcut.file.getPath());
+            File userIcon = new File(icons, baseName + ".user.png");
+            File autoIcon = new File(icons, baseName + ".png");
+            File cover = new File(covers, baseName + ".user.png");
+            if (!cover.isFile()) cover = new File(covers, baseName + ".png");
+            File banner = new File(banners, baseName + ".user.png");
+            if (!banner.isFile()) banner = new File(banners, baseName + ".png");
+            String iconPath = userIcon.exists() ? userIcon.getPath() : (autoIcon.exists() ? autoIcon.getPath() : null);
+            items.add(new LibraryItem(shortcut.file.getPath(), shortcut.file.getPath(), shortcut.name,
+                    shortcut.container != null ? shortcut.container.getName() : "",
+                    cover.exists() ? cover.getPath() : null, banner.exists() ? banner.getPath() : null,
+                    iconPath, shortcut.icon, "1".equals(shortcut.getExtra("favorite", "0")), parseLastRunAt(shortcut),
+                    shortcut.container != null ? shortcut.container.getWineVersion() : null,
+                    shortcut.getUseDisplayX() ? "DisplayX" : shortcut.getRendererNative() ? "EGL" : "Vulkan",
+                    com.winlator.cmod.steam.SteamLibrary.shortcutAppId(shortcut)));
+        }
+        return items;
     }
 
     private long parseLastRunAt(Shortcut shortcut) {
@@ -581,14 +515,11 @@ public class ShortcutsFragment extends Fragment {
 
     private void requestArtwork(Shortcut shortcut, String kind) {
         String baseName = FileUtils.getBasename(shortcut.file.getPath());
-        File autoIcon = new File(getImagesDir(false), baseName + ".png");
-        File cover = new File(getImagesDir(true), baseName + ".png");
-        File banner = new File(getBannerDir(), baseName + ".png");
-
         if ("cover".equals(kind)) {
-            requestCover(shortcut, cover, autoIcon);
+            File autoIcon = new File(getImagesDir(false), baseName + ".png");
+            requestCover(shortcut, new File(getImagesDir(true), baseName + ".png"), autoIcon);
         } else if ("banner".equals(kind)) {
-            requestBanner(shortcut, banner);
+            requestBanner(shortcut);
         }
     }
 
@@ -611,7 +542,6 @@ public class ShortcutsFragment extends Fragment {
     }
 
     private static boolean isLegacyLowResolutionBanner(File banner) {
-        if (!banner.isFile()) return false;
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         BitmapFactory.decodeFile(banner.getPath(), bounds);
@@ -619,19 +549,31 @@ public class ShortcutsFragment extends Fragment {
         return bounds.outWidth == 460 && bounds.outHeight == 215;
     }
 
-    private void requestBanner(Shortcut shortcut, File banner) {
-        final String bannerKey = "banner:" + shortcut.file.getPath();
-        if ((!banner.isFile() || isLegacyLowResolutionBanner(banner))
-                && artworkRequests.add(bannerKey)) {
-            fetchBannerFromSteamGrid(shortcut, banner, () -> {
+    private void requestBanner(Shortcut shortcut) {
+        Context context = getContext();
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        String bannerKey = "banner:" + shortcut.file.getPath();
+        if (!artworkRequests.add(bannerKey)) return;
+        ARTWORK_WORKERS.execute(() -> {
+            try {
+                String apiKey = artworkKey(app, false);
+                if (apiKey.isEmpty()) return;
+                String base = FileUtils.getBasename(shortcut.file.getPath());
+                File banner = new File(getBannerDir(), base + ".png");
+                boolean exists = banner.isFile();
+                if (exists && !isLegacyLowResolutionBanner(banner)) return;
+                if (com.winlator.cmod.bigpicture.steamgrid.LocalArtworkLookup.fetch(
+                        app, apiKey, shortcut.name, banner, true, exists, false)) {
+                    libraryHandler.post(() -> {
+                        LibraryImageCache.notifyArtworkChanged();
+                        if (isAdded()) refreshArtworkAndLauncherShortcuts(shortcut);
+                    });
+                }
+            } finally {
                 artworkRequests.remove(bannerKey);
-                // The library fragment can be on the back stack while details are visible.
-                new Handler(Looper.getMainLooper()).post(() -> {
-                    LibraryImageCache.notifyArtworkChanged();
-                    if (isAdded()) refreshArtworkAndLauncherShortcuts(shortcut);
-                });
-            }, () -> artworkRequests.remove(bannerKey));
-        }
+            }
+        });
     }
 
     private void openGameDetails(Shortcut shortcut) {
@@ -639,14 +581,124 @@ public class ShortcutsFragment extends Fragment {
             com.winlator.cmod.steam.SteamLibrary.INSTANCE.open(requireContext(), "steam://" + shortcut.getExtra("steamAppId"));
             return;
         }
-        String baseName = FileUtils.getBasename(shortcut.file.getPath());
-        File banner = new File(getBannerDir(), baseName + ".png");
-        if (isLegacyLowResolutionBanner(banner)) requestBanner(shortcut, banner);
+        if (getActivity() instanceof MainActivity) {
+            MainActivity activity = (MainActivity) getActivity();
+            if (activity.isDetailMode()) return;
+            activity.setDetailMode(true);
+            activity.setMainToolbarVisible(false);
+        }
+        requestBanner(shortcut);
+        GameDetailFragment detail = GameDetailFragment.forShortcut(shortcut);
         getParentFragmentManager().beginTransaction()
-                .setCustomAnimations(R.anim.winz_screen_enter, R.anim.winz_screen_exit, R.anim.winz_screen_enter, R.anim.winz_screen_exit)
+                .setReorderingAllowed(true)
+                .setCustomAnimations(R.anim.library_detail_enter, R.anim.winz_screen_exit,
+                        R.anim.winz_screen_enter, R.anim.library_detail_exit)
+                .hide(this)
+                .setMaxLifecycle(this, androidx.lifecycle.Lifecycle.State.STARTED)
+                .add(R.id.FLFragmentContainer, detail)
                 .addToBackStack(null)
-                .replace(R.id.FLFragmentContainer, new GameDetailFragment(shortcut.file.getPath()))
                 .commit();
+    }
+
+    private void showArtworkOptions(Shortcut shortcut) {
+        new AlertDialog.Builder(requireContext())
+                .setTitle(R.string.ui_artwork_menu)
+                .setItems(new CharSequence[]{
+                        getString(R.string.ui_artwork_refresh),
+                        getString(R.string.ui_artwork_search),
+                        getString(R.string.ui_artwork_custom_cover),
+                        getString(R.string.ui_artwork_custom_background),
+                        getString(R.string.ui_artwork_custom_icon),
+                        getString(R.string.ui_artwork_reset_custom)
+                }, (dialog, which) -> {
+                    if (which == 0) refreshArtworkManually(shortcut, shortcut.name);
+                    else if (which == 1) {
+                        android.widget.EditText query = new android.widget.EditText(requireContext());
+                        query.setSingleLine(true);
+                        query.setText(shortcut.name);
+                        new AlertDialog.Builder(requireContext()).setTitle(R.string.ui_artwork_search)
+                                .setView(query).setNegativeButton(R.string.cancel, null)
+                                .setPositiveButton(R.string.ui_artwork_search, (d, w) -> {
+                                    String title = query.getText().toString().trim();
+                                    if (!title.isEmpty()) refreshArtworkManually(shortcut, title);
+                                }).show();
+                    } else if (which == 5) {
+                        new AlertDialog.Builder(requireContext()).setTitle(R.string.ui_artwork_reset_custom)
+                                .setMessage(R.string.ui_artwork_reset_custom_message)
+                                .setNegativeButton(R.string.cancel, null)
+                                .setPositiveButton(R.string.remove, (d, w) -> {
+                                    String base = FileUtils.getBasename(shortcut.file.getPath()) + ".user.png";
+                                    new File(getImagesDir(false), base).delete();
+                                    new File(getImagesDir(true), base).delete();
+                                    new File(getBannerDir(), base).delete();
+                                    LibraryImageCache.notifyArtworkChanged();
+                                    loadShortcutsList();
+                                }).show();
+                    } else {
+                        shortcutForIconUpdate = shortcut;
+                        customArtworkKind = which == 2 ? "cover" : which == 3 ? "banner" : "icon";
+                        iconPickerLauncher.launch("image/*");
+                    }
+                }).show();
+    }
+
+    private void refreshArtworkManually(Shortcut shortcut, String title) {
+        String base = FileUtils.getBasename(shortcut.file.getPath());
+        File cover = new File(getImagesDir(true), base + ".png");
+        File banner = new File(getBannerDir(), base + ".png");
+        // Automatic files only. A failed refresh never removes a previously saved image.
+        for (boolean background : new boolean[]{false, true}) {
+            String requestKey = (background ? "banner:" : "cover:") + shortcut.file.getPath();
+            if (!artworkRequests.add(requestKey)) continue;
+            fetchLocalArtwork(shortcut, background ? banner : cover, background, true, true, title, () -> {
+                artworkRequests.remove(requestKey);
+                LibraryImageCache.notifyArtworkChanged();
+                if (isAdded()) refreshArtworkAndLauncherShortcuts(shortcut);
+            }, () -> {
+                artworkRequests.remove(requestKey);
+                if (isAdded()) Toast.makeText(requireContext(), R.string.ui_artwork_not_found, Toast.LENGTH_SHORT).show();
+            });
+        }
+    }
+
+    private void saveCustomArtwork(Uri uri, Shortcut shortcut, String kind) {
+        Context context = getContext();
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        File directory = "cover".equals(kind) ? getImagesDir(true) : getBannerDir();
+        File dest = new File(directory, FileUtils.getBasename(shortcut.file.getPath()) + ".user.png");
+        ARTWORK_WORKERS.execute(() -> {
+            File pending = null;
+            boolean saved = false;
+            try {
+                pending = File.createTempFile("custom-art-", ".part", directory);
+                try (InputStream input = app.getContentResolver().openInputStream(uri);
+                     OutputStream output = new FileOutputStream(pending)) {
+                    if (input == null) throw new IOException("Image unavailable");
+                    byte[] bytes = new byte[16384];
+                    int count, total = 0;
+                    while ((count = input.read(bytes)) != -1) {
+                        total += count;
+                        if (total > 24 * 1024 * 1024) throw new IOException("Image too large");
+                        output.write(bytes, 0, count);
+                    }
+                }
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(pending.getPath(), bounds);
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw new IOException("Invalid image");
+                saved = pending.renameTo(dest);
+            } catch (Exception ignored) {
+            } finally { if (pending != null) pending.delete(); }
+            final boolean success = saved;
+            dispatchArtworkResult(() -> {
+                if (!isAdded()) return;
+                if (success) {
+                    LibraryImageCache.notifyArtworkChanged();
+                    loadShortcutsList();
+                } else Toast.makeText(requireContext(), R.string.ui_error_saving_icon, Toast.LENGTH_SHORT).show();
+            });
+        });
     }
 
     private void updateShortcutIcon(Uri sourceUri, Shortcut shortcut) {
@@ -773,8 +825,7 @@ public class ShortcutsFragment extends Fragment {
             ShortcutSettingsComposeDialog.show(this, shortcut);
         }
         else if (LibraryComposeHost.ACTION_ICON.equals(action)) {
-            shortcutForIconUpdate = shortcut;
-            iconPickerLauncher.launch("image/*");
+            showArtworkOptions(shortcut);
         }
         else if (LibraryComposeHost.ACTION_REMOVE.equals(action)) {
             com.winlator.cmod.ui.ThemedAlertHost.confirm((androidx.appcompat.app.AppCompatActivity) requireActivity(), getString(R.string.ui_remove_shortcut_title), getString(R.string.do_you_want_to_remove_this_shortcut), getString(R.string.remove), () -> {
@@ -951,7 +1002,7 @@ public class ShortcutsFragment extends Fragment {
         File coverDir = new File(winlatorDir, "covers");
         File bannerDir = new File(winlatorDir, "banners");
 
-        for (Shortcut shortcut : allShortcuts) {
+        for (Shortcut shortcut : shortcutsByPath.values()) {
             if (shortcut == null || shortcut.file == null || shortcut.container == null) continue;
 
             String shortcutPath = shortcut.file.getPath();
@@ -986,6 +1037,7 @@ public class ShortcutsFragment extends Fragment {
             File banner = new File(entry.bannerPath);
             File autoIcon = new File(entry.autoIconPath);
             signature.append(entry.id).append('|')
+                    .append(entry.containerId).append('|').append(entry.shortcutPath).append('|')
                     .append(entry.name).append('|')
                     .append(entry.favorite).append('|')
                     .append(entry.lastRunAt).append('|')
@@ -1051,14 +1103,11 @@ public class ShortcutsFragment extends Fragment {
             if (shortcutManager == null) return;
 
             try {
-                String signature = buildDynamicShortcutSignature(snapshot);
-                if (signature.equals(lastDynamicShortcutSignature)) return;
-
                 int maxCount = shortcutManager.getMaxShortcutCountPerActivity();
                 if (maxCount <= 0 || snapshot.isEmpty()) {
                     if (generation != DYNAMIC_SHORTCUT_SYNC_GENERATION.get()) return;
-                    shortcutManager.removeAllDynamicShortcuts();
-                    lastDynamicShortcutSignature = signature;
+                    if (!"".equals(lastDynamicShortcutSignature)) shortcutManager.removeAllDynamicShortcuts();
+                    lastDynamicShortcutSignature = "";
                     return;
                 }
 
@@ -1071,6 +1120,8 @@ public class ShortcutsFragment extends Fragment {
 
                 ArrayList<ShortcutInfo> dynamicShortcuts = new ArrayList<>();
                 int count = Math.min(maxCount, snapshot.size());
+                String signature = buildDynamicShortcutSignature(snapshot.subList(0, count));
+                if (signature.equals(lastDynamicShortcutSignature)) return;
                 for (int i = 0; i < count; i++) {
                     if (generation != DYNAMIC_SHORTCUT_SYNC_GENERATION.get()) return;
 
@@ -1093,8 +1144,7 @@ public class ShortcutsFragment extends Fragment {
                 }
 
                 if (generation != DYNAMIC_SHORTCUT_SYNC_GENERATION.get()) return;
-                shortcutManager.setDynamicShortcuts(dynamicShortcuts);
-                lastDynamicShortcutSignature = signature;
+                if (shortcutManager.setDynamicShortcuts(dynamicShortcuts)) lastDynamicShortcutSignature = signature;
             } catch (Exception e) {
                 Log.w(TAG, "Unable to sync dynamic app shortcuts", e);
             }

@@ -97,7 +97,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
                     boolean changed = window != hudWindow;
                     if (window != 0) {
                         if (changed || !hudRenderer.equals(sample[2]) || !hudGpu.equals(sample[3])) {
-                            if (hudMode == 2 && modernHud != null) {
+                            if (hudMode >= 2 && modernHud != null) {
                                 modernHud.onRendererDetected(sample[2].isEmpty() ? ((com.winlator.cmod.XServerDisplayActivity)getContext()).getHudGraphicsFallback() : sample[2]);
                                 if (!sample[3].isEmpty()) modernHud.setGpuName(sample[3]);
                             }
@@ -109,7 +109,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
                         }
                         if (!changed && hudTime != 0 && frames >= hudFrames) {
                             long delta = frames - hudFrames;
-                            if (hudMode == 2 && modernHud != null) modernHud.onNativeFrames(delta);
+                            if (hudMode >= 2 && modernHud != null) modernHud.onNativeFrames(delta);
                             if (hudMode == 1 && classicHud != null) classicHud.updateNativeFrames(delta, now - hudTime);
                         }
                     } else if (hudWindow != 0) {
@@ -159,8 +159,16 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         highRefreshRate = PreferenceManager.getDefaultSharedPreferences(context)
                 .getBoolean("high_refresh_rate_mode", false);
         displayManager = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
+        java.io.File cacheDir = null;
+        if (this.backend == 0 && context instanceof com.winlator.cmod.XServerDisplayActivity) {
+            com.winlator.cmod.XServerDisplayActivity activity = (com.winlator.cmod.XServerDisplayActivity) context;
+            if (activity.getContainer() != null) {
+                cacheDir = RenderCache.directory(context, activity.getContainer().id, activity.getShortcut());
+                if (!cacheDir.isDirectory() && !cacheDir.mkdirs()) cacheDir = null;
+            }
+        }
         handle = nativeCreate(inputProxy.screenInfo.width, inputProxy.screenInfo.height, validationEnabled,
-                driverPath, libraryName, nativeLibDir, presentMode, swapRB, this.backend, displayXFlags);
+                driverPath, libraryName, nativeLibDir, presentMode, swapRB, this.backend, displayXFlags, cacheDir != null ? cacheDir.getAbsolutePath() : "");
         setRawInputEnabled(!inputProxy.isRelativeMouseMovement());
         nativeWindowListener(handle, this);
         inputProxy.setXServerView(this);
@@ -354,6 +362,10 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     @Override public void toggleFullscreen() { fullscreen = !fullscreen; updateOptions(); }
     @Override public boolean isFullscreen() { return fullscreen; }
     @Override public void setCursorVisible(boolean value) { cursorVisible = value; updateOptions(); }
+    /** @param insideRgb 0xRRGGBB for the light part of Wine's cursors, @param outlineRgb for the dark part; -1 keeps Wine's colors */
+    public synchronized void setCursorColors(int insideRgb, int outlineRgb) {
+        if (handle != 0) nativeCursorColors(handle, insideRgb, outlineRgb);
+    }
     @Override public void setFpsLimit(int value) { fpsLimit = Math.max(0, value); updateOptions(); }
     @Override public int getFpsLimit() { return fpsLimit; }
     @Override public synchronized void setMagnifierZoom(float value) {
@@ -385,7 +397,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         } else if (rating instanceof WinlatorHUD) {
             modernHud = (WinlatorHUD) rating;
             modernHud.setFrameGenerationSource(this);
-            setHudMode(2);
+            setHudMode(modernHud.isCompleteStyle() ? 3 : 2);
         }
     }
     public synchronized void setHudMode(int mode) {
@@ -408,7 +420,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         }
     }
     @Override public synchronized void setFilterMode(int mode) {
-        filterMode = backend == 2 ? 0 : backend == 1 ? (mode == 1 ? 1 : 0) : Math.max(0, Math.min(5, mode)); applyVisualOptions();
+        filterMode = backend == 2 ? 0 : backend == 1 ? (mode == 1 ? 1 : 0) : Math.max(0, Math.min(6, mode)); applyVisualOptions();
     }
     @Override public synchronized void setPostFXMode(int mode) {
         postFXMode = isVulkanBackend() ? Math.max(0, Math.min(20, mode)) : 0; applyVisualOptions();
@@ -485,13 +497,14 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     private static native void nativeHudEnabled(long handle, boolean enabled);
     private static native String[] nativeHudSnapshot(long handle);
     private static native long nativeCreate(int width, int height, boolean validationEnabled,
-            String driverPath, String libraryName, String nativeLibDir, int presentMode, boolean swapRB, int backend, int displayXFlags);
+            String driverPath, String libraryName, String nativeLibDir, int presentMode, boolean swapRB, int backend, int displayXFlags, String cacheDir);
     private static native void nativeStart(long handle, String socket, String shm);
     private static native void nativeDestroy(long handle);
     private static native void nativeSurface(long handle, Surface surface);
     private static native void nativeInput(long handle, int kind, int a, int b);
     private static native void nativeFrameTimeline(long handle, long id);
     private static native void nativeOptions(long handle, boolean fullscreen, boolean cursor, int fps, float refresh);
+    private static native void nativeCursorColors(long handle, int insideRgb, int outlineRgb);
     private static native void nativeMagnifierZoom(long handle, float zoom);
     private static native void nativeRefreshRates(long handle, int[] rates);
     private static native void nativeDiagnostics(long handle, boolean enabled, boolean commandCacheEnabled);
@@ -500,4 +513,10 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     private static native boolean nativeHasContent(long handle);
     private static native long nativeFocusHandle(long handle);
     private static native boolean nativeHasWindow(long handle, long hwnd);
+
+    @Override public synchronized void readFrameHistory(java.nio.ByteBuffer buffer, boolean enabled) {
+        if (handle != 0) nativeReadFrameHistory(handle, buffer, enabled);
+    }
+    private static native void nativeReadFrameHistory(long handle, java.nio.ByteBuffer buffer, boolean enabled);
+
 }

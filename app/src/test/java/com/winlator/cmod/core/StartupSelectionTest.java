@@ -34,7 +34,7 @@ public class StartupSelectionTest {
     private void writeRegistry(Container container, int eventlogStart) throws Exception {
         StringBuilder text = new StringBuilder("WINE REGISTRY Version 2\n\n");
         for (String set : SETS) {
-            for (String service : new String[]{"Eventlog", "PlugPlay", "UnrelatedService"}) {
+            for (String service : new String[]{"Eventlog", "PlugPlay", "MountMgr", "winebus", "winehid", "Ndis", "nsiproxy", "RpcSs", "FontCache", "SharedGpuResources", "UnrelatedService"}) {
                 text.append("[System\\\\").append(set).append("\\\\Services\\\\")
                     .append(service).append("]\n\"Start\"=dword:")
                     .append(String.format("%08x", service.equals("Eventlog") ? eventlogStart : 3))
@@ -90,5 +90,34 @@ public class StartupSelectionTest {
         assertEquals(timestamp, file.lastModified());
         String text = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
         assertFalse(text.contains("Services\\\\BITS"));
+    }
+
+    @Test public void essentialPreservesNetworkAndControllerServices() throws Exception {
+        Container container = container();
+        WineUtils.applyStartupSelection(container, "1");
+        assertStart(container, "Ndis", 2);
+        assertStart(container, "nsiproxy", 3);
+        for (String service : new String[]{"winebus", "winehid", "PlugPlay", "MountMgr"})
+            assertStart(container, service, 2);
+        for (String service : new String[]{"Eventlog", "RpcSs", "FontCache", "SharedGpuResources"})
+            assertStart(container, service, 4);
+        assertStart(container, "UnrelatedService", 3);
+    }
+
+    @Test public void aggressiveDisablesNetworkAndRestoresAllManagedModes() throws Exception {
+        Container container = container();
+        WineUtils.applyStartupSelection(container, "2");
+        for (String service : new String[]{"Ndis", "nsiproxy", "RpcSs"})
+            assertStart(container, service, 4);
+        for (String service : new String[]{"winebus", "winehid", "PlugPlay", "MountMgr"})
+            assertStart(container, service, 2);
+        WineUtils.applyStartupSelection(container, "1");
+        assertStart(container, "Ndis", 2);
+        assertStart(container, "nsiproxy", 3);
+        WineUtils.applyStartupSelection(container, "0");
+        assertStart(container, "RpcSs", 3);
+        assertStart(container, "Eventlog", 2);
+        assertStart(container, "FontCache", 3);
+        assertStart(container, "SharedGpuResources", 2);
     }
 }

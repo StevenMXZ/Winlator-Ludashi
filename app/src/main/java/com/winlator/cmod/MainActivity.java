@@ -38,6 +38,7 @@ import androidx.core.view.GravityCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentManager;
+import androidx.fragment.app.FragmentTransaction;
 import androidx.preference.PreferenceManager;
 
 import com.google.android.material.navigation.NavigationView;
@@ -74,12 +75,25 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
     private NavigationView navigationView;
     private BottomNavigationView bottomNavigation;
     private View mainToolbar;
+    private boolean detailMode;
+
+    public boolean isDetailMode() { return detailMode; }
     public final PreloaderDialog preloaderDialog = new PreloaderDialog(this);
     private boolean editInputControls = false;
     private int selectedProfileId;
     private Intent notificationService;
     private SharedPreferences sharedPreferences;
-    private ContainerManager containerManager;
+    // Root tabs are retained by FragmentManager, not by static view caches.
+    private Fragment pendingMainFragment;
+    private int previousMainDestination = R.id.main_menu_shortcuts;
+    private int activeMainDestination = R.id.main_menu_shortcuts;
+
+    public int getPreviousMainDestination(int selected) {
+        return selected == activeMainDestination ? previousMainDestination : selected;
+    }
+    private final com.winlator.cmod.ui.MainNavigationCache navigationCache = new com.winlator.cmod.ui.MainNavigationCache();
+
+    public com.winlator.cmod.ui.MainNavigationCache getNavigationCache() { return navigationCache; }
     private boolean isDarkMode;
     private boolean syncingBottomNavigation;
     private boolean orientationLocked;
@@ -95,6 +109,40 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
         channel.setDescription(description);
         NotificationManager notificationManager = getSystemService(NotificationManager.class);
         notificationManager.createNotificationChannel(channel);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        navigationCache.setActive(true);
+        getWindow().getDecorView().postDelayed(() -> {
+            if (getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))
+                SettingsFragment.prewarmComposeModel(this);
+        }, 350);
+    }
+
+    @Override
+    protected void onStop() {
+        navigationCache.setActive(false);
+        super.onStop();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            navigationCache.setActive(false);
+            com.winlator.cmod.ui.library.LibraryImageCache.trimArtwork();
+            releaseHiddenMainTabs();
+        }
+    }
+
+    @Override
+    public void onLowMemory() {
+        navigationCache.setActive(false);
+        com.winlator.cmod.ui.library.LibraryImageCache.trimArtwork();
+        releaseHiddenMainTabs();
+        super.onLowMemory();
     }
 
     @Override
@@ -179,6 +227,16 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
         }
 
         mainToolbar = findViewById(R.id.Toolbar);
+        getSupportFragmentManager().addOnBackStackChangedListener(() -> {
+            Fragment current = getVisibleMainFragment();
+            if (current instanceof GameDetailFragment) {
+                setDetailMode(true);
+                setMainToolbarVisible(false);
+            } else if (current instanceof ShortcutsFragment && getSupportFragmentManager().getBackStackEntryCount() == 0) {
+                setDetailMode(false);
+                setMainToolbarVisible(true);
+            }
+        });
         setSupportActionBar((androidx.appcompat.widget.Toolbar) mainToolbar);
         ActionBar actionBar = getSupportActionBar();
         if (actionBar != null) {
@@ -190,8 +248,6 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
         File winlatorDir = new File(SettingsFragment.DEFAULT_WINLATOR_PATH);
         if (!winlatorDir.exists())
             winlatorDir.mkdirs();
-
-        containerManager = new ContainerManager(this);
 
         Intent intent = getIntent();
         editInputControls = intent.getBooleanExtra("edit_input_controls", false);
@@ -209,7 +265,7 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
             if (selectedMenuItemId > 0) {
                 menuItemId = selectedMenuItemId;
             } else {
-                List<Shortcut> shortcuts = containerManager.loadShortcuts();
+                List<Shortcut> shortcuts = new ContainerManager(this).loadShortcuts();
                 menuItemId = (shortcuts != null && !shortcuts.isEmpty())
                         ? R.id.main_menu_shortcuts
                         : R.id.main_menu_containers;
@@ -274,6 +330,8 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
     @Override
     public void onBackPressed() {
         FragmentManager fragmentManager = getSupportFragmentManager();
+        Fragment current = getVisibleMainFragment();
+        if (current instanceof GameDetailFragment && ((GameDetailFragment) current).closeEditorIfOpen()) return;
         if (fragmentManager.getBackStackEntryCount() > 0) {
             fragmentManager.popBackStack();
             return;
@@ -371,7 +429,7 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
     @Override
     public boolean onOptionsItemSelected(MenuItem menuItem) {
         if (menuItem.getItemId() == android.R.id.home) {
-            Fragment current = getSupportFragmentManager().findFragmentById(R.id.FLFragmentContainer);
+            Fragment current = getVisibleMainFragment();
             if (current instanceof com.winlator.cmod.steam.SteamGameDetailFragment
                     || current instanceof GameDetailFragment
                     || current instanceof ContainerOverviewFragment
@@ -398,10 +456,18 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
     @Override
     public boolean onNavigationItemSelected(@NonNull MenuItem item) {
         setDetailMode(false);
-        selectBottomDestination(item.getItemId());
+        int destinationId = item.getItemId();
+        if (destinationId == R.id.main_menu_shortcuts || destinationId == R.id.main_menu_containers
+                || destinationId == R.id.main_menu_input_controls || destinationId == R.id.main_menu_settings) {
+            if (activeMainDestination != destinationId) {
+                previousMainDestination = activeMainDestination;
+                activeMainDestination = destinationId;
+            }
+        }
+        selectBottomDestination(destinationId);
         FragmentManager fragmentManager = getSupportFragmentManager();
         if (fragmentManager.getBackStackEntryCount() > 0) {
-            fragmentManager.popBackStack(null, FragmentManager.POP_BACK_STACK_INCLUSIVE);
+            fragmentManager.popBackStackImmediate(null, FragmentManager.POP_BACK_STACK_INCLUSIVE);
         }
 
         switch (item.getItemId()) {
@@ -409,19 +475,19 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
                 com.winlator.cmod.steam.SteamLibrary.showMenu(this);
                 break;
             case R.id.main_menu_shortcuts:
-                show(new ShortcutsFragment(), false);
+                show(ShortcutsFragment.class, ShortcutsFragment::new);
                 break;
             case R.id.main_menu_containers:
-                show(new ContainersFragment(), false);
+                show(ContainersFragment.class, ContainersFragment::new);
                 break;
             case R.id.main_menu_input_controls:
-                show(InputControlsFragment.newInstance(selectedProfileId), false);
+                show(InputControlsFragment.class, () -> InputControlsFragment.newInstance(selectedProfileId));
                 break;
             case R.id.main_menu_file_manager:
-                show(new FileManagerFragment(), false);
+                show(FileManagerFragment.class, FileManagerFragment::new);
                 break;
             case R.id.main_menu_settings:
-                show(new SettingsFragment(), false);
+                show(SettingsFragment.class, SettingsFragment::new);
                 break;
             case R.id.main_menu_about:
                 showAboutDialog();
@@ -451,7 +517,7 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
 
     public void setBottomNavigationVisible(boolean visible) {
         if (bottomNavigation == null) return;
-        bottomNavigation.setVisibility((visible && !isLandscapeOrientation()) ? View.VISIBLE : View.GONE);
+        bottomNavigation.setVisibility((visible && !detailMode && !isLandscapeOrientation()) ? View.VISIBLE : View.GONE);
     }
 
     public void setMainToolbarVisible(boolean visible) {
@@ -484,6 +550,7 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
     }
 
     public void setDetailMode(boolean detail) {
+        detailMode = detail;
         setBottomNavigationVisible(!detail);
         ActionBar actionBar = getSupportActionBar();
         if (actionBar != null) {
@@ -492,20 +559,72 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
         }
     }
 
-    private void show(Fragment fragment, boolean reverse) {
-        FragmentManager fragmentManager = getSupportFragmentManager();
-        if (reverse) {
-            fragmentManager.beginTransaction().setReorderingAllowed(true)
-                    .setCustomAnimations(R.anim.slide_in_down, R.anim.slide_out_up)
-                    .replace(R.id.FLFragmentContainer, fragment)
-                    .commit();
-        } else {
-            fragmentManager.beginTransaction().setReorderingAllowed(true)
-                    .setCustomAnimations(R.anim.slide_in_up, R.anim.slide_out_down)
-                    .replace(R.id.FLFragmentContainer, fragment)
-                    .commit();
+    public Fragment getVisibleMainFragment() {
+        java.util.List<Fragment> fragments = getSupportFragmentManager().getFragments();
+        for (int i = fragments.size() - 1; i >= 0; i--) {
+            Fragment fragment = fragments.get(i);
+            if (fragment.isAdded() && !fragment.isHidden() && fragment.getId() == R.id.FLFragmentContainer)
+                return fragment;
         }
+        return null;
+    }
 
+    private static boolean isRetainedMainTab(Fragment fragment) {
+        return fragment instanceof ShortcutsFragment || fragment instanceof ContainersFragment
+                || fragment instanceof InputControlsFragment || fragment instanceof SettingsFragment;
+    }
+
+    private void releaseHiddenMainTabs() {
+        FragmentManager fm = getSupportFragmentManager();
+        if (fm.isStateSaved() || fm.getBackStackEntryCount() != 0 || pendingMainFragment != null) return;
+        FragmentTransaction tx = fm.beginTransaction().setReorderingAllowed(true);
+        boolean changed = false;
+        for (Fragment fragment : fm.getFragments()) {
+            if (fragment.isHidden() && fragment.getId() == R.id.FLFragmentContainer && isRetainedMainTab(fragment)) {
+                tx.remove(fragment);
+                changed = true;
+            }
+        }
+        if (changed) tx.commitNow();
+    }
+
+    private void show(Class<? extends Fragment> type, java.util.function.Supplier<Fragment> createFragment) {
+        FragmentManager fm = getSupportFragmentManager();
+        if (fm.isStateSaved()) return;
+        if (pendingMainFragment != null) fm.executePendingTransactions();
+        Fragment current = getVisibleMainFragment();
+        if (current != null && current.getClass() == type && fm.getBackStackEntryCount() == 0) {
+            drawerLayout.closeDrawer(GravityCompat.START);
+            return;
+        }
+        Fragment target = null;
+        for (Fragment fragment : fm.getFragments()) {
+            if (fragment.getId() == R.id.FLFragmentContainer && fragment.getClass() == type
+                    && isRetainedMainTab(fragment) && fragment.isAdded()) {
+                target = fragment;
+                break;
+            }
+        }
+        FragmentTransaction tx = fm.beginTransaction().setReorderingAllowed(true);
+        if (current != null) tx.setCustomAnimations(R.anim.main_tab_enter, R.anim.main_tab_exit);
+        for (Fragment fragment : fm.getFragments()) {
+            if (fragment == target || fragment.getId() != R.id.FLFragmentContainer || !fragment.isAdded()) continue;
+            if (isRetainedMainTab(fragment)) {
+                tx.hide(fragment);
+                tx.setMaxLifecycle(fragment, androidx.lifecycle.Lifecycle.State.STARTED);
+            } else tx.remove(fragment);
+        }
+        if (target == null) {
+            target = createFragment.get();
+            tx.add(R.id.FLFragmentContainer, target, "main:" + type.getName());
+        } else tx.show(target);
+        tx.setMaxLifecycle(target, androidx.lifecycle.Lifecycle.State.RESUMED);
+        tx.setPrimaryNavigationFragment(target);
+        final Fragment destination = target;
+        pendingMainFragment = destination;
+        tx.runOnCommit(() -> {
+            if (pendingMainFragment == destination) pendingMainFragment = null;
+        }).commit();
         drawerLayout.closeDrawer(GravityCompat.START);
     }
 
@@ -537,10 +656,13 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
     public void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == OPEN_IMAGE_REQUEST_CODE && resultCode == RESULT_OK) {
-            Bitmap bitmap = ImageUtils.getBitmapFromUri(this, data.getData(), 1280);
-            if (bitmap == null) return;
-            File userWallpaperFile = WineThemeManager.getUserWallpaperFile(this);
-            ImageUtils.save(bitmap, userWallpaperFile, Bitmap.CompressFormat.PNG, 100);
+            if (data == null || data.getData() == null) return;
+            final android.net.Uri uri = data.getData();
+            final android.content.Context appContext = getApplicationContext();
+            kotlinx.coroutines.Dispatchers.getIO().dispatch(kotlin.coroutines.EmptyCoroutineContext.INSTANCE, () -> {
+                try { WineThemeManager.importWallpaper(appContext, uri); }
+                catch (java.io.IOException ignored) { }
+            });
         }
     }
 }

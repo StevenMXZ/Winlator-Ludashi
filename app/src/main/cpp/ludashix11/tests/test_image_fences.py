@@ -4,13 +4,14 @@ import pathlib, subprocess, tempfile
 root=pathlib.Path(__file__).resolve().parents[6]
 directory=root/'app/src/main/cpp/winlator/renderer/vulkan'
 source=(directory/'VulkanRendererContext.cpp').read_text()
-start=source.index('void VulkanRendererContext::renderFrame()')
-checked=source.index('} else if (fenceState!=VK_SUCCESS) throw', start)
+start=source.index('void VulkanRendererContext::renderFrame(')
+checked=source.index('} else if (fenceState != VK_SUCCESS) throw', start)
 forget=source.index('NativeForgetCompletedImageFence(imgInFlight, inFlightFences[currentFrame]);',checked)
 acquire=source.index('vk_.AcquireNextImageKHR(',forget)
 reset=source.index('vk_.ResetFences(device,1,&inFlightFences[currentFrame])',acquire)
 assert checked<forget<acquire<reset
 assert '#ifdef LUDASHI_NATIVE_X11' in source[checked:forget]
+assert source.index('if (!slotRetired)', start) < checked
 harness=r'''
 #include "native_composition.h"
 #include <cassert>

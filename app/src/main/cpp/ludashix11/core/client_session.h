@@ -32,7 +32,7 @@ public:
 
     DisplayRuntime* GetServer() const { return &server; }
 
-    void ServiceInput();
+    void ServiceInput(std::unique_lock<std::recursive_mutex>& lock);
     void FlushOutput();
     bool IsWaiting() const { return pendingImport || !await_fences.empty(); }
     bool HasPendingRequests() const { return requestsPending; }
@@ -49,6 +49,7 @@ public:
     sp<ProtocolObject> ShareResource(u32 id) const;
 
     NativeDrawable* GetDrawable(u32 id) const;
+    void UpdatePaintState(PaintState&, u32 mask, const u32* values);
     const sp<NativeDrawable>* FindDrawingStorage(u32 id) const;
     // DRI3 clients may address a GLXWindow wrapper rather than its core X window.
     NativeDrawable* ResolveGLXDrawable(u32 id) const;
@@ -153,7 +154,7 @@ private:
 
     bool CompleteSetup(bool trace);
     void SendSetupReply();
-    bool DispatchBatch(unsigned budget, bool trace);
+    bool DispatchBatch(unsigned budget, bool trace, std::unique_lock<std::recursive_mutex>& lock);
     bool CommandStreamReady();
     void StageFrame(std::span<u8> frame);
     void RouteCommand(u8 opcode);

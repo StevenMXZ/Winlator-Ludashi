@@ -34,11 +34,9 @@ public:
             }
 #endif
             try {
-                context = std::make_unique<VulkanRendererContext>(window, width, height, driver, validation);
-                // This session has its own scene worker. Prevent a second renderer thread
-                // from sampling a producer buffer before native Present has retained it.
-                context->isRunning.store(false); context->dirtyCV.notify_all();
-                if (context->renderThread.joinable()) context->renderThread.join();
+                context = std::make_unique<VulkanRendererContext>(window, width, height, driver, validation,
+                    rendererConfig.pipelineDirectory.c_str());
+                context->frameHistory = rendererConfig.frameHistory.get();
                 context->setVerboseLog(false);
             } catch (...) {
                 ANativeWindow_release(window);
@@ -57,7 +55,7 @@ public:
         context->onSurfaceResized(ANativeWindow_getWidth(context->window), ANativeWindow_getHeight(context->window));
         UpdateTransform();
     }
-    void Options(bool fs, bool visible, int, float rate, float newZoom) override {
+    void Options(bool fs, bool visible, int limit, float rate, float newZoom) override {
         fullscreen = fs; cursor = visible; refresh = rate;
         if (zoom != newZoom) magnifierPan.Reset();
         zoom = newZoom;
@@ -107,7 +105,11 @@ public:
                                             VK_TRUE, 10000000); // bounded shutdown/error latency
         if (result == VK_TIMEOUT) return 0;
         if (result != VK_SUCCESS) throw std::runtime_error("Native Vulkan fence wait failed");
-        return PollCompleted(maxReady);
+        // NativeScreen serializes WaitCompleted, PollCompleted and Drain.
+        // Since the wait succeeded, the head is ready without another driver call.
+        std::lock_guard lock(pendingMutex);
+        RetireFront();
+        return 1 + PollLocked(maxReady - 1);
     }
     size_t PollLocked(size_t maxReady) {
         size_t ready = 0;
@@ -152,7 +154,8 @@ public:
         // Never enter renderFrame's slot wait while the prior submission is still
         // running. Let the producer continue and retain the last valid scene.
         if (!ReadyToDraw()) return false;
-        if (context->isFrameGenerationEnabled())
+        const bool generating = context->isFrameGenerationEnabled();
+        if (generating)
             context->setFrameGenerationSourceCount(frame.frameGenSourceFrames);
         const uint32_t slot = context->currentFrame;
         struct Binding {
@@ -173,13 +176,16 @@ public:
             ~ClearBinding() { context->nativeFrameReady = nullptr; context->nativeFrameReadyData = nullptr; }
         } clearBinding{context.get()};
         const u64 serial = context->slotSerial[slot];
-        context->renderFrame();
+        // A slot removed from pending has a completed fence. If a prior Draw
+        // failed after submission and before registration, ask the driver.
+        context->renderFrame(serial == registeredSerials[slot]);
         if (context->slotSerial[slot] == serial) return false;
         // Retain precisely the scene sampled after acquire, through its GPU fence.
         {
             std::lock_guard lock(pendingMutex);
             pending.push_back({slot, context->device, context->inFlightFences[slot],
                                context->vk_.GetFenceStatus, context->vk_.WaitForFences});
+            registeredSerials[slot] = context->slotSerial[slot];
             pendingSlots.store(pendingSlots.load(std::memory_order_relaxed) | SlotMask(slot),
                                std::memory_order_release);
         }
@@ -188,17 +194,24 @@ public:
 private:
     bool wfgSelected{};
     void UpdateScene(const NativeFrame& frame) {
-        scene.clear();
-        scene.reserve(frame.entries.size());
-        for (const auto& entry : frame.entries) {
+        sceneDirty |= scene.size() != frame.entries.size();
+        scene.resize(frame.entries.size());
+        ++sceneSerial;
+        size_t visibleBindings = 0;
+        for (size_t index = 0; index < scene.size(); ++index) {
+            const auto& entry = frame.entries[index];
             // Java-compatible IDLE does not invalidate scene content. Resource
             // references remain retained independently until this GPU work retires.
             auto& d = *entry.drawable;
-            u64 id = d.ID(); registry.try_emplace(id, entry.drawable);
+            const u64 id = d.ID();
+            auto& binding = registry.try_emplace(id, entry.drawable).first->second;
+            if (binding.lastVisible != sceneSerial) {
+                binding.lastVisible = sceneSerial;
+                ++visibleBindings;
+            }
             if (AHardwareBuffer* ahb = d.HardwareBuffer()) {
-                const auto imported = context->texMap.find(id);
-                if (imported == context->texMap.end() || !imported->second.isAHB ||
-                    imported->second.ahb != ahb) {
+                // NativeDrawable owns one immutable AHB for the lifetime of its ID.
+                if (!binding.revision) {
                     // Optional diagnostics: no cache probe or clock read when disabled.
                     const bool trace = frame.diagnostics;
                     const bool cached = trace && context->ahbImportCache.contains(ahb);
@@ -209,6 +222,7 @@ private:
                     if (updated == context->texMap.end() || !updated->second.isAHB ||
                         updated->second.ahb != ahb)
                         throw std::runtime_error("Native AHB import failed");
+                    binding.revision = 1;
                     if (trace) {
                         if (cached) {
                             ++ahbMetrics.cacheHits;
@@ -230,7 +244,7 @@ private:
                 } else if (frame.diagnostics) {
                     ++ahbMetrics.unchangedDrawables;
                 }
-            } else if (revisions[id] != entry.revision) {
+            } else if (binding.revision != entry.revision) {
                 const auto& pixels = *entry.pixels;
                 // X11's native little-endian 0xAARRGGBB is already BGRA in memory.
                 // VulkanRendererContext's CPU texture is VK_FORMAT_B8G8R8A8_UNORM.
@@ -238,14 +252,23 @@ private:
                 context->updateWindowContent(id, const_cast<u8*>(pixels.data()),
                                              d.GetWidth(), d.GetHeight(), d.GetWidth(),
                                              entry.x, entry.y);
-                revisions[id] = entry.revision;
+                if (context->texMap.find(id) != context->texMap.end()) binding.revision = entry.revision;
             }
-            scene.push_back({static_cast<int64_t>(id), entry.x, entry.y});
+            auto& row = scene[index];
+            if (row.id != static_cast<int64_t>(id) || row.x != entry.x || row.y != entry.y) {
+                row = {static_cast<int64_t>(id), entry.x, entry.y};
+                sceneDirty = true;
+            }
         }
-        for (auto i = registry.begin(); i != registry.end();) {
-            if (i->second.expired()) {
-                context->removeWindow(i->first); revisions.erase(i->first); i = registry.erase(i);
-            } else ++i;
+        // Every selected drawable is retained by the frame. Only scan weak
+        // references when at least one registered drawable is off screen.
+        if (visibleBindings < registry.size()) {
+            for (auto i = registry.begin(); i != registry.end();) {
+                if (i->second.drawable.expired()) {
+                    context->removeWindow(i->first);
+                    i = registry.erase(i);
+                } else ++i;
+            }
         }
         if (frame.cursor && frame.cursorPixels && cursorID != frame.cursor->ID()) {
             const auto& d = *frame.cursor;
@@ -254,7 +277,9 @@ private:
                                        d.GetWidth(), d.GetHeight(), d.GetWidth(), 0, 0);
             cursorID = d.ID();
         }
-        context->swapExternalScene(scene, frame.cursorX, frame.cursorY, cursor && bool(frame.cursor));
+        context->setExternalScene(sceneDirty ? &scene : nullptr, frame.cursorX, frame.cursorY,
+                                  cursor && bool(frame.cursor));
+        sceneDirty = false;
         if (zoom > 1.f && (frame.cursorX != lastCursorX || frame.cursorY != lastCursorY)) {
             lastCursorX = frame.cursorX;
             lastCursorY = frame.cursorY;
@@ -306,6 +331,7 @@ private:
         pendingSlots.store(pendingSlots.load(std::memory_order_relaxed) & ~mask,
                            std::memory_order_release);
     }
+    u64 registeredSerials[std::extent_v<decltype(VulkanRendererContext::slotSerial)>]{};
     int width, height;
     const bool validation;
     const NativeRendererConfig rendererConfig;
@@ -317,8 +343,14 @@ private:
     NativeAHBMetrics ahbMetrics{};
     u32 importLogCount{};
     std::unique_ptr<VulkanRendererContext> context;
-    std::unordered_map<u64, u64> revisions;
-    std::unordered_map<u64, std::weak_ptr<NativeDrawable>> registry;
+    struct BindingState {
+        explicit BindingState(const sp<NativeDrawable>& image) : drawable(image) {}
+        std::weak_ptr<NativeDrawable> drawable;
+        u64 revision{}, lastVisible{};
+    };
+    std::unordered_map<u64, BindingState> registry;
+    bool sceneDirty{true};
+    u64 sceneSerial{};
     std::vector<VulkanRendererContext::RenderEntry> scene;
 };
 std::unique_ptr<NativeRenderer> CreateNativeRenderer(u16 w, u16 h, bool validation, const NativeRendererConfig& config) {

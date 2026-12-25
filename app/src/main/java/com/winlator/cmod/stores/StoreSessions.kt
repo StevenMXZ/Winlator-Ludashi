@@ -46,6 +46,7 @@ object StoreSessions {
     }
     @JvmStatic fun pauseForGame() {
         paused = true
+        com.winlator.cmod.bigpicture.steamgrid.LocalArtworkLookup.cancelPending()
         com.winlator.cmod.steam.SteamLibrary.pauseArtwork()
         LudashiStore.entries.forEach(::cancel)
         processes.values.forEach { it.destroy() }
@@ -224,30 +225,52 @@ object StoreSessions {
     private val artwork = ConcurrentHashMap.newKeySet<String>()
     private val artworkTasks = ConcurrentHashMap<String, Job>()
     private val artworkSlots = kotlinx.coroutines.sync.Semaphore(2)
+    private val artRetry = android.util.LruCache<String, Long>(256)
     fun requestArt(context: Context, path: String) {
         val store = LudashiStore.fromPath(path) ?: return
         if (paused || !store.enabled(context)) return
         val game = allGames(state(store).value).find { it.id == Uri.decode(path.substringAfter("://")) } ?: ItchCatalog.game(Uri.decode(path.substringAfter("://"))) ?: return
         val target = File(context.cacheDir, "${store.id}-art/${game.key}.jpg")
-        if (target.isFile || game.image.isBlank() || !artwork.add(path)) return
+        if (target.isFile || (artRetry.get(path) ?: 0L) > android.os.SystemClock.elapsedRealtime() || !artwork.add(path)) return
         val job = scope.launch(operation(store), start = CoroutineStart.LAZY) {
             artworkSlots.withPermit {
                 try {
                     StoreNetwork.check(context, store)
                     target.parentFile?.mkdirs()
                     val temporary = File(target.parentFile, target.name + ".pending")
-                    val data = StoreNetwork.bytes(context, store, game.image, 20 * 1024 * 1024)
+                    try {
+                        if (game.image.isNotBlank()) {
+                            val data = StoreNetwork.bytes(context, store, game.image, 20 * 1024 * 1024)
+                            StoreNetwork.check(context, store)
+                            temporary.writeBytes(data)
+                            StoreNetwork.check(context, store)
+                            check(temporary.renameTo(target))
+                        }
+                    } catch (cancel: CancellationException) { throw cancel }
+                    catch (_: Exception) { StoreNetwork.check(context, store) }
+                    finally { temporary.delete() }
+                    if (!target.isFile) {
+                        val key = com.winlator.cmod.ShortcutsFragment.artworkKey(context, false)
+                        val activeJob = currentCoroutineContext()[Job]
+                        val allowed = java.util.function.BooleanSupplier {
+                            activeJob?.isActive == true && !paused && live(store) && store.enabled(context)
+                        }
+                        runInterruptible {
+                            com.winlator.cmod.bigpicture.steamgrid.LocalArtworkLookup.storeFallback(context, key, game.title, 0, target, true, allowed) ||
+                                com.winlator.cmod.bigpicture.steamgrid.LocalArtworkLookup.storeFallback(context, key, game.title, 0, target, false, allowed)
+                        }
+                    }
                     StoreNetwork.check(context, store)
-                    temporary.writeBytes(data)
-                    StoreNetwork.check(context, store)
-                    check(temporary.renameTo(target))
-                    state(store).value.installed[game.key]?.let { StoreInstalls.icon(context, game, it.getInt("container")) }
-                    state(store).update { it.copy(revision = it.revision + 1) }
+                    if (target.isFile) {
+                        state(store).value.installed[game.key]?.let { StoreInstalls.icon(context, game, it.getInt("container")) }
+                        state(store).update { it.copy(revision = it.revision + 1) }
+                    }
                 } catch (_: Exception) { }
             }
         }
         artworkTasks[path] = job
         job.invokeOnCompletion {
+            if (!target.isFile && !paused && !job.isCancelled) artRetry.put(path, android.os.SystemClock.elapsedRealtime() + 120_000)
             artwork.remove(path); artworkTasks.remove(path, job); StoreNetwork.stopIfIdle(store)
         }
         if (paused || !live(store)) job.cancel() else job.start()

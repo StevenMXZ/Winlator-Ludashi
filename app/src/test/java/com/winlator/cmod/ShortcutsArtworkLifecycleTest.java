@@ -19,16 +19,29 @@ import static org.robolectric.Shadows.shadowOf;
 public class ShortcutsArtworkLifecycleTest {
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
 
-    @Test public void detachedBannerFallbackFinishesOnceWithoutRequiringContext() throws Exception {
+    @Test public void detachedLocalBannerLookupFinishesOnceWithoutRequiringContext() throws Exception {
         ShortcutsFragment fragment = new ShortcutsFragment();
         AtomicInteger failures = new AtomicInteger();
-        ReflectionHelpers.callInstanceMethod(fragment, "fetchBannerFromSteamGrid",
+        ReflectionHelpers.callInstanceMethod(fragment, "fetchLocalArtwork",
                 ReflectionHelpers.ClassParameter.from(Shortcut.class, null),
                 ReflectionHelpers.ClassParameter.from(File.class, new File(temporary.getRoot(), "banner.png")),
+                ReflectionHelpers.ClassParameter.from(boolean.class, true),
+                ReflectionHelpers.ClassParameter.from(boolean.class, false),
+                ReflectionHelpers.ClassParameter.from(boolean.class, false),
+                ReflectionHelpers.ClassParameter.from(String.class, "Test Game"),
                 ReflectionHelpers.ClassParameter.from(Runnable.class, () -> fail("Unexpected success")),
                 ReflectionHelpers.ClassParameter.from(Runnable.class, failures::incrementAndGet));
         shadowOf(Looper.getMainLooper()).idle();
         assertEquals(1, failures.get());
+    }
+
+    @Test public void detachedBannerRequestDoesNotQueueArtwork() {
+        ShortcutsFragment fragment = new ShortcutsFragment();
+        ReflectionHelpers.callInstanceMethod(fragment, "requestBanner",
+                ReflectionHelpers.ClassParameter.from(Shortcut.class, null));
+        shadowOf(Looper.getMainLooper()).idle();
+        java.util.Set<String> requests = ReflectionHelpers.getField(fragment, "artworkRequests");
+        assertTrue(requests.isEmpty());
     }
 
     @Test public void queuedArtworkRefreshIsSafeAfterFragmentDetaches() {

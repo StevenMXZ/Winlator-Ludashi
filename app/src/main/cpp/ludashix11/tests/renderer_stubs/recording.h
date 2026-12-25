@@ -9,6 +9,8 @@ using VkCommandBuffer = uint64_t;
 using VkImage = uint64_t;
 using VkBuffer = uint64_t;
 using VkPipeline = uint64_t;
+using VkPipelineLayout = uint64_t;
+using VkDescriptorSet = uint64_t;
 using VkResult = int;
 constexpr uint32_t MAX_FRAMES_IN_FLIGHT=2;
 #define vkr_lsfg_process(...) ((void)0)
@@ -79,10 +81,12 @@ public:
     RecordingDispatch vk_;
     uint64_t renderPass{1}, nativeNoClearPass{2}, pipeline{3}, opaquePipeline{4}, pipeLayout{5};
     uint64_t sgsrPipeline{6},fsr1Pipeline{7},postfxPipeline{8},stretchPipeline{9};
+    uint64_t lsrPipeline{16};
     uint64_t lanczosPipeline{15},frameGenRenderPass{13};
     uint64_t cursorImg{10},cursorDS{11};
     int filterMode{},postFXMode{},stretchMode{},stretchProfile{};
     float stretchStrength{},sharpness{};
+    int containerWidth=1280;
     VkExtent2D swapchainExt{1280,720};
     std::vector<uint64_t> swapchainFBs{12};
     std::vector<uint64_t> swapchainImages{30},swapchainViews{31};

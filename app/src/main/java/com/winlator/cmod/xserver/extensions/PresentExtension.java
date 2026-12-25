@@ -171,7 +171,8 @@ public class PresentExtension implements Extension, XResourceManager.OnResourceL
         inputStream.skip(8);
         short xOff = inputStream.readShort();
         short yOff = inputStream.readShort();
-        inputStream.skip(8);
+        inputStream.skip(4); // target CRTC
+        int waitFence = inputStream.readInt();
         int idleFence = inputStream.readInt();
         inputStream.skip(client.getRemainingRequestLength());
 
@@ -181,8 +182,20 @@ public class PresentExtension implements Extension, XResourceManager.OnResourceL
         final Pixmap pixmap = client.xServer.pixmapManager.getPixmap(pixmapId);
         if (pixmap == null) throw new BadPixmap(pixmapId);
 
-        int targetFps = client.xServer.getXServerView() != null
-                ? client.xServer.getXServerView().getFpsLimit() : 0;
+        if (waitFence != 0 && syncExtension.deferPresent(waitFence, () -> {
+            try (XLock lock = xServer.lock(XServer.Lockable.WINDOW_MANAGER, XServer.Lockable.PIXMAP_MANAGER)) {
+                if (xServer.windowManager.getWindow(window.id) != window ||
+                        xServer.pixmapManager.getPixmap(pixmap.id) != pixmap) return;
+                submitPixmap(window, pixmap, serial, idleFence);
+            }
+        })) return;
+        submitPixmap(window, pixmap, serial, idleFence);
+    }
+
+    private void submitPixmap(Window window, Pixmap pixmap, int serial, int idleFence) {
+        xServer.windowManager.triggerOnPresentWindow(window);
+        int targetFps = xServer.getXServerView() != null
+                ? xServer.getXServerView().getFpsLimit() : 0;
         if (targetFps > 1000) targetFps = 1000;
 
         if (targetFps <= 0) {

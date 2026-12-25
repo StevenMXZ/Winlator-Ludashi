@@ -1,0 +1,11 @@
+<resources>
+    <string name="ui_env_custom">Custom</string>
+    <string name="ui_env_variable">Variable</string>
+    <string name="ui_env_enabled">Enabled</string>
+    <string name="ui_env_duplicate">This variable is already added.</string>
+    <string name="ui_env_name_invalid">Use letters, digits and underscores; start with a letter or underscore.</string>
+    <string name="ui_env_value_invalid">Spaces and line breaks are not supported in values.</string>
+    <string name="ui_env_number_invalid">Enter digits only.</string>
+    <string name="ui_env_paste_assignment">Paste variable</string>
+    <string name="ui_env_paste_invalid">Paste one NAME=VALUE assignment without spaces.</string>
+</resources>

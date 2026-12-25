@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <vector>
+#include <array>
 #include "core/protocol_object.h"
 
 namespace ludashi::x11 {
@@ -19,6 +20,11 @@ public:
            NativeDrawable& source, bool premultiplied = true);
 
     void Recolor(uint32_t foreground, uint32_t background);
+
+    // Re-applies the user's cursor colors to a shape cursor created before they were set.
+    void Retint() { Recolor(originForeground, originBackground); }
+
+
     const sp<NativeDrawable>& Image() const { return image; }
     int32_t GetHotspotX() const { return hotX; }
     int32_t GetHotspotY() const { return hotY; }
@@ -35,6 +41,9 @@ private:
     uint16_t height{};
     uint32_t foreground{};
     uint32_t background{};
+    std::array<int32_t, 2> appliedTint{-1, -1};
+    uint32_t originForeground{};
+    uint32_t originBackground{};
 };
 
 } // namespace ludashi::x11

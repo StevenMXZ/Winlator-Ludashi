@@ -29,7 +29,11 @@ public class AddEnvVarDialog extends ContentDialog {
         findViewById(R.id.BTMenu).setOnClickListener((v) -> {
             PopupMenu popupMenu = new PopupMenu(context, v);
             Menu menu = popupMenu.getMenu();
-            for (String[] knownEnvVar : EnvVarsView.knownEnvVars) menu.add(knownEnvVar[0]);
+            for (String[] knownEnvVar : EnvVarsView.knownEnvVars) {
+                if (!"WINE_OFFSCREEN_CHECK_MS".equals(knownEnvVar[0]) && !envVarsView.containsName(knownEnvVar[0])) {
+                    menu.add(knownEnvVar[0]);
+                }
+            }
 
             popupMenu.setOnMenuItemClickListener((menuItem) -> {
                 etName.setText(menuItem.getTitle());

@@ -82,60 +82,40 @@ public abstract class MSBitmap {
     }
 
     public static boolean create(Bitmap bitmap, File outputFile) {
-        int width = bitmap.getWidth();
-        int height = bitmap.getHeight();
-
-        int[] pixels = new int[width * height];
-        bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
-
-        int imageSize = 4 * height * width;
-        int infoHeaderSize = 40;
-        int dataOffset = 54;
-        int bitCount = 32;
-        int planes = 1;
-        int compression = 0;
-        int hr = 0;
-        int vr = 0;
-        int colorsUsed = 0;
-        int colorsImportant = 0;
-        
-        ByteBuffer buffer = ByteBuffer.allocate(dataOffset + imageSize).order(ByteOrder.LITTLE_ENDIAN);
-
-        buffer.putShort((short)0x4d42);
-        buffer.putInt(dataOffset + imageSize);
-        buffer.putInt(0);
-        buffer.putInt(dataOffset);
-
-        buffer.putInt(infoHeaderSize);
-        buffer.putInt(width);
-        buffer.putInt(height);
-        buffer.putShort((short)planes);
-        buffer.putShort((short)bitCount);
-        buffer.putInt(compression);
-        buffer.putInt(imageSize);
-        buffer.putInt(hr);
-        buffer.putInt(vr);
-        buffer.putInt(colorsUsed);
-        buffer.putInt(colorsImportant);
-
-        int rowBytes = 4 * width;
-        for (int y = height - 1, i = 0, j; y >= 0; y--) {
-            for (int x = 0; x < width; x++) {
-                j = dataOffset + y * rowBytes + x * 4;
-                int pixel = pixels[i++];
-                buffer.put(j+0, (byte)Color.blue(pixel));
-                buffer.put(j+1, (byte)Color.green(pixel));
-                buffer.put(j+2, (byte)Color.red(pixel));
-                buffer.put(j+3, (byte)255);
+        int width = bitmap.getWidth(), height = bitmap.getHeight();
+        long imageSize = (long) width * height * 4;
+        if (imageSize > Integer.MAX_VALUE - 54) return false;
+        File stage = null;
+        try {
+            stage = File.createTempFile(".bitmap-", ".tmp", outputFile.getAbsoluteFile().getParentFile());
+            ByteBuffer header = ByteBuffer.allocate(54).order(ByteOrder.LITTLE_ENDIAN);
+            header.putShort((short) 0x4d42).putInt(54 + (int) imageSize).putInt(0).putInt(54);
+            header.putInt(40).putInt(width).putInt(height).putShort((short) 1).putShort((short) 32);
+            header.putInt(0).putInt((int) imageSize).putInt(0).putInt(0).putInt(0).putInt(0);
+            // Small batches avoid both whole-image copies and a JNI call per row.
+            int rowsPerBatch = Math.min(height, 16);
+            int[] pixels = new int[width * rowsPerBatch];
+            byte[] row = new byte[pixels.length * 4];
+            try (java.io.BufferedOutputStream out = new java.io.BufferedOutputStream(new FileOutputStream(stage), 65536)) {
+                out.write(header.array());
+                for (int bottom = height; bottom > 0;) {
+                    int rows = Math.min(rowsPerBatch, bottom);
+                    int top = bottom - rows;
+                    bitmap.getPixels(pixels, 0, width, 0, top, width, rows);
+                    int offset = 0;
+                    for (int y = rows - 1; y >= 0; --y) for (int x = 0; x < width; ++x) {
+                        int pixel = pixels[y * width + x];
+                        row[offset++] = (byte) pixel;
+                        row[offset++] = (byte) (pixel >> 8);
+                        row[offset++] = (byte) (pixel >> 16);
+                        row[offset++] = (byte) 255;
+                    }
+                    out.write(row, 0, offset);
+                    bottom = top;
+                }
             }
-        }
-
-        try (FileOutputStream fos = new FileOutputStream(outputFile)) {
-            fos.write(buffer.array());
-            return true;
-        }
-        catch (IOException e) {
-            return false;
-        }
+            return stage.renameTo(outputFile);
+        } catch (IOException error) { return false; }
+        finally { if (stage != null) stage.delete(); }
     }
 }

@@ -217,59 +217,57 @@ public abstract class WineUtils {
         return true;
     }
 
-public static void changeServicesStatus(Container container, String startupSelection) {
-    final String[] services = {
-        "BITS:3", "Eventlog:2", "HTTP:3", "LanmanServer:3", "NDIS:2",
-        "PlugPlay:4", "RpcSs:4", "scardsvr:3", "Schedule:3",
-        "Spooler:3", "StiSvc:3", "TermService:3",
-        "winebus:2", "winehid:2", "Winmgmt:3", "wuauserv:3"
-    };
+    public static void changeServicesStatus(Container container, String startupSelection) {
+        // One policy for all modes: returning from Aggressive must restore every
+        // managed service, including the network and controller drivers.
+        final String[] services = {
+            "BITS:3", "Eventlog:2", "FontCache:3", "FontCache3.0.0.0:3",
+            "HTTP:3", "LanmanServer:3", "MountMgr:2", "MSIServer:3",
+            "Ndis:2", "nsiproxy:3", "PlugPlay:2", "RpcSs:3",
+            "scardsvr:3", "Schedule:3", "SharedGpuResources:2",
+            "Spooler:3", "StiSvc:3", "TermService:3",
+            "TrkWks:3", "W32Time:3", "winebus:2", "winehid:2",
+            "Winmgmt:3", "wuauserv:3"
+        };
 
-    final String[] aggressiveServices = {
-        "BITS:3", "Eventlog:2", "FontCache:3", "FontCache3.0.0.0:3",
-        "HTTP:3", "LanmanServer:3", "MountMgr:2", "MSIServer:3",
-        "NDIS:2", "nsiproxy:3", "PlugPlay:2", "RpcSs:3",
-        "scardsvr:3", "Schedule:3", "SharedGpuResources:2",
-        "Spooler:3", "StiSvc:3", "TermService:3",
-        "TrkWks:3", "W32Time:3", "Winmgmt:3", "wuauserv:3"
-    };
+        byte selection = Container.STARTUP_SELECTION_NORMAL;
+        try {
+            selection = Byte.parseByte(startupSelection);
+        } catch (NumberFormatException ignored) {}
+        final boolean essential = selection == Container.STARTUP_SELECTION_ESSENTIAL;
+        final boolean aggressive = selection == Container.STARTUP_SELECTION_AGGRESSIVE;
+        File systemRegFile = new File(container.getRootDir(), ".wine/system.reg");
 
-    File systemRegFile = new File(container.getRootDir(), ".wine/system.reg");
-
-    byte selection = Container.STARTUP_SELECTION_NORMAL;
-    try {
-        selection = Byte.parseByte(startupSelection);
-    } catch (NumberFormatException e) {}
-
-    try (WineRegistryEditor registryEditor = new WineRegistryEditor(systemRegFile)) {
-        registryEditor.setCreateKeyIfNotExist(false);
-
-        String[] targetList = (selection == Container.STARTUP_SELECTION_AGGRESSIVE) ? aggressiveServices : services;
-
-        for (String service : targetList) {
-            String name = service.substring(0, service.indexOf(":"));
+        java.util.Map<String, Integer> startupValues = new java.util.LinkedHashMap<>();
+        for (String service : services) {
+            String name = service.substring(0, service.indexOf(':'));
             int value = Character.getNumericValue(service.charAt(service.length() - 1));
+            boolean controller = name.equals("winebus") || name.equals("winehid")
+                    || name.equals("PlugPlay") || name.equals("MountMgr");
+            boolean network = name.equals("Ndis") || name.equals("nsiproxy");
+            if (essential || aggressive) {
+                if (!controller && !(essential && network)) value = 4;
+            }
+            startupValues.put(name, value);
+        }
 
-            if (selection == Container.STARTUP_SELECTION_AGGRESSIVE) {
-                value = 4;
-                if (name.equalsIgnoreCase("winebus") || name.equalsIgnoreCase("winehid") ||
-                    name.equalsIgnoreCase("MountMgr") || name.equalsIgnoreCase("PlugPlay")) {
-                    value = 2;
+        try {
+            WineServiceRegistry.apply(systemRegFile, startupValues);
+        } catch (java.io.IOException ignored) {
+            // Preserve the previous best-effort behavior on storage errors.
+            // Never replace a registry with a partially written file.
+            try (WineRegistryEditor registryEditor = new WineRegistryEditor(systemRegFile)) {
+                registryEditor.setCreateKeyIfNotExist(false);
+                for (java.util.Map.Entry<String, Integer> service : startupValues.entrySet()) {
+                    for (String controlSet : new String[]{"CurrentControlSet", "ControlSet001", "ControlSet002"}) {
+                        String key = "System\\" + controlSet + "\\Services\\" + service.getKey();
+                        if (!service.getValue().equals(registryEditor.getDwordValue(key, "Start", -1)))
+                            registryEditor.setDwordValue(key, "Start", service.getValue());
+                    }
                 }
-            }
-            if (name.equalsIgnoreCase("NDIS")) {
-                name = "Ndis";
-                value = (selection == Container.STARTUP_SELECTION_AGGRESSIVE) ? 4 : 2;
-            }
-
-            for (String controlSet : new String[]{"CurrentControlSet", "ControlSet001", "ControlSet002"}) {
-                String key = "System\\" + controlSet + "\\Services\\" + name;
-                if (registryEditor.getDwordValue(key, "Start", -1) != value)
-                    registryEditor.setDwordValue(key, "Start", value);
             }
         }
     }
-}
 
     /**
      * Configure Wine DirectInput joystick registry keys for all gamepads.

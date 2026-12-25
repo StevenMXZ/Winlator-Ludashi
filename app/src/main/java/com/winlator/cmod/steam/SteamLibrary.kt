@@ -4,6 +4,8 @@ import android.content.Context
 import com.bumptech.glide.Glide
 import com.winlator.cmod.stores.StoreSessions
 import com.winlator.cmod.ui.library.LibraryItem
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -13,10 +15,21 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 object SteamLibrary {
-    private val artworkRevision = androidx.compose.runtime.mutableIntStateOf(0)
-    val artworkVersion get() = artworkRevision.intValue
+    // This singleton can first be initialized after a composition snapshot starts.
+    // Keep its revision outside the Compose snapshot system.
+    private val artworkRevision = MutableStateFlow(0)
+    val artworkChanges = artworkRevision.asStateFlow()
+    val artworkVersion get() = artworkRevision.value
     private val main by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
-    private val invalidateArtwork = Runnable { artworkRevision.intValue++ }
+    private val invalidationQueued = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val invalidateArtwork = Runnable {
+        invalidationQueued.set(false)
+        artworkRevision.value++
+    }
+    private fun publishArtwork() {
+        // Coalesce a burst without continuously postponing visible updates.
+        if (invalidationQueued.compareAndSet(false, true)) main.postDelayed(invalidateArtwork, 150)
+    }
     @JvmStatic fun shortcutAppId(shortcut: com.winlator.cmod.container.Shortcut): Int? = shortcut.getExtra("steamAppId").toIntOrNull()
     private val images = ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS, LinkedBlockingQueue())
     private val requested = ConcurrentHashMap<String, FutureTask<Unit>>()
@@ -84,12 +97,12 @@ object SteamLibrary {
             LibraryItem("steam-$id", "steam://$id",
                 app.optString("name").ifBlank { local?.optString("name").orEmpty() }.ifBlank { "App $id" },
                 if (local != null) "Steam · Installed" else "Steam · Not installed",
-                artwork(context, id, "cover").takeIf { "$id-cover.jpg" in artworkNames }?.path,
-                artwork(context, id, "banner").takeIf { "$id-banner.jpg" in artworkNames }?.path,
+                artwork(context, id, "cover").takeIf { "$id-cover-v2.jpg" in artworkNames }?.path,
+                artwork(context, id, "banner").takeIf { "$id-banner-v2.jpg" in artworkNames }?.path,
                 null, null, preferences.getBoolean("favorite-$id", false), 0L)
         }
     }
-    private fun artwork(context: Context, id: Int, kind: String) = File(context.cacheDir, "steam-art/$id-$kind.jpg")
+    private fun artwork(context: Context, id: Int, kind: String) = File(context.cacheDir, "steam-art/$id-${if (kind == "cover") "cover-v2" else if (kind == "banner") "banner-v2" else kind}.jpg")
 
     internal fun artworkPath(context: Context, id: Int, kind: String) = artwork(context, id, kind).takeIf { it.isFile }?.path
 
@@ -113,12 +126,12 @@ object SteamLibrary {
                 try {
                     val file = request.get(12, java.util.concurrent.TimeUnit.SECONDS)
                     checkActive()
-                    if (file.length() == 0L) return@any false
+                    if (file.length() == 0L || !SteamArtwork.matchesKind(file, type)) return@any false
                     target.parentFile?.mkdirs()
                     val temporary = File.createTempFile("${target.name}-", ".pending", target.parentFile)
                     try { file.copyTo(temporary, true); checkActive(); check(temporary.renameTo(target)) }
                     finally { temporary.delete() }
-                    main.removeCallbacks(invalidateArtwork); main.postDelayed(invalidateArtwork, 500)
+                    publishArtwork()
                     true
                 } catch (_: java.util.concurrent.ExecutionException) { false }
                 catch (_: java.util.concurrent.TimeoutException) { false }
@@ -128,6 +141,11 @@ object SteamLibrary {
                 checkActive()
                 val ownedArt = ownedArtwork(id)
                 val local = runCatching { SteamGames.info(app, id).optJSONObject("common") }.getOrNull()
+                if (type == "banner") {
+                    val candidates = (ownedArt?.let { SteamArtwork.fromSnapshot(it, type) }.orEmpty() +
+                        local?.let { SteamArtwork.fromCommon(id, it, type) }.orEmpty())
+                    if (save(candidates.filter { it.contains("hero", true) } + SteamArtwork.heroCandidates(id))) return@Runnable
+                }
                 if (ownedArt != null && save(SteamArtwork.fromSnapshot(ownedArt, type))) return@Runnable
                 if (local != null && save(SteamArtwork.fromCommon(id, local, type))) return@Runnable
                 if (save(SteamArtwork.urls(SteamArtwork.defaultUrl(id, type)))) return@Runnable
@@ -138,7 +156,20 @@ object SteamLibrary {
                 if (live != null && save(SteamArtwork.fromCommon(id, live, type))) return@Runnable
                 checkActive()
                 val store = runCatching { SteamStoreMetadata.fetch(id) }.getOrNull()
-                if (store != null && save(listOf(store.optString("header_image"), store.optString("capsule_image")).filter(SteamArtwork::isSteamAsset))) return@Runnable
+                if (type == "banner" && store != null && save(listOf(store.optString("header_image"), store.optString("capsule_image")).filter(SteamArtwork::isSteamAsset))) return@Runnable
+                checkActive()
+                val gridKey = com.winlator.cmod.ShortcutsFragment.artworkKey(app, false)
+                val candidate = File(target.parentFile, target.name + ".grid.pending")
+                candidate.delete()
+                try {
+                    if (com.winlator.cmod.bigpicture.steamgrid.LocalArtworkLookup.storeFallback(
+                            app, gridKey, "", id, candidate, type == "banner", { artworkAllowed() }) &&
+                        SteamArtwork.matchesKind(candidate, type)) {
+                        checkActive()
+                        check(candidate.renameTo(target))
+                        publishArtwork()
+                    }
+                } finally { candidate.delete() }
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
             } catch (error: Exception) {

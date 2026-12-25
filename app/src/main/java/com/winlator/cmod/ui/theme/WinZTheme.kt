@@ -1,5 +1,13 @@
 package com.winlator.cmod.ui.theme
 
+import android.os.Build
+import android.content.res.Configuration
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontVariation
 import com.winlator.cmod.ui.uiOptionLabel
 import com.winlator.cmod.ui.uiStr
 import android.R as AndroidR
@@ -52,9 +60,15 @@ enum class WinlatorThemeType(
     AMOLED("amoled", "AMOLED", R.string.ui_pure_black_background_for_oled_displays),
     BLUE("blue", "Blue", R.string.ui_dark_interface_with_cool_blue_accents),
     RED("red", "Red", R.string.ui_dark_interface_with_warm_red_accents),
-    PURPLE("purple", "Purple", R.string.ui_dark_interface_with_rich_purple_accents);
+    PURPLE("purple", "Purple", R.string.ui_dark_interface_with_rich_purple_accents),
+    SYSTEM("system", "System", R.string.ui_ludashi_system_theme),
+    CUSTOM("custom", "Custom", R.string.ui_ludashi_custom_theme);
 
-    val displayName: String get() = uiOptionLabel(nameKey)
+    val displayName: String get() = when (this) {
+        SYSTEM -> uiStr(R.string.ui_ludashi_system)
+        CUSTOM -> uiStr(R.string.ui_ludashi_custom)
+        else -> uiOptionLabel(nameKey)
+    }
     val description: String get() = uiStr(descriptionId)
 
     companion object {
@@ -66,11 +80,66 @@ object WinlatorThemeManager {
     private const val PREF_KEY = "winlator_ui_theme"
     private val currentState = mutableStateOf(WinlatorThemeType.BLACK)
     private var initialized = false
+    private val slotsState = mutableStateOf<List<CustomAppearance?>>(List(3) { null })
+    private val activeSlotState = mutableStateOf(0)
+
+    internal fun customSlots(): List<CustomAppearance?> = slotsState.value
+    internal fun activeCustomSlot(): Int = activeSlotState.value
+    internal fun customAppearance(): CustomAppearance =
+        slotsState.value[activeSlotState.value] ?: CustomAppearance()
+
+    private fun slotPrefix(slot: Int): String =
+        if (slot == 0) "custom_theme_" else "custom_theme_slot_${slot}_"
+
+    internal fun selectCustomSlot(context: Context, slot: Int) {
+        ensureInitialized(context)
+        require(slot in 0..2)
+        if (slotsState.value[slot] == null) return
+        PreferenceManager.getDefaultSharedPreferences(context.applicationContext).edit()
+            .putInt("custom_theme_active_slot", slot)
+            .putString(PREF_KEY, WinlatorThemeType.CUSTOM.id).apply()
+        activeSlotState.value = slot
+        currentState.value = WinlatorThemeType.CUSTOM
+    }
+
+    internal fun setCustomAppearance(context: Context, appearance: CustomAppearance, slot: Int = activeSlotState.value) {
+        ensureInitialized(context)
+        require(slot in 0..2)
+        val value = appearance.normalized()
+        val prefix = slotPrefix(slot)
+        PreferenceManager.getDefaultSharedPreferences(context.applicationContext).edit()
+            .putInt(prefix + "background", value.background)
+            .putInt(prefix + "surface", value.surface)
+            .putInt(prefix + "accent", value.accent)
+            .putInt(prefix + "corners", value.corners)
+            .putBoolean(prefix + "borders", value.borders)
+            .putInt(prefix + "dialog_opacity", value.dialogOpacity)
+            .putInt("custom_theme_active_slot", slot)
+            .putString(PREF_KEY, WinlatorThemeType.CUSTOM.id).apply()
+        slotsState.value = slotsState.value.toMutableList().apply { set(slot, value) }.toList()
+        activeSlotState.value = slot
+        currentState.value = WinlatorThemeType.CUSTOM
+    }
 
     private fun ensureInitialized(context: Context) {
         if (initialized) return
         val prefs = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
-        currentState.value = WinlatorThemeType.fromId(prefs.getString(PREF_KEY, WinlatorThemeType.BLACK.id))
+        val stored = WinlatorThemeType.fromId(prefs.getString(PREF_KEY, WinlatorThemeType.BLACK.id))
+        val defaults = CustomAppearance()
+        slotsState.value = List(3) { slot ->
+            val prefix = slotPrefix(slot)
+            if (!prefs.contains(prefix + "background") && !(slot == 0 && stored == WinlatorThemeType.CUSTOM)) null
+            else CustomAppearance(
+                prefs.getInt(prefix + "background", defaults.background),
+                prefs.getInt(prefix + "surface", defaults.surface),
+                prefs.getInt(prefix + "accent", defaults.accent),
+                prefs.getInt(prefix + "corners", defaults.corners),
+                prefs.getBoolean(prefix + "borders", defaults.borders),
+                prefs.getInt(prefix + "dialog_opacity", defaults.dialogOpacity)
+            ).normalized()
+        }
+        activeSlotState.value = prefs.getInt("custom_theme_active_slot", 0).coerceIn(0, 2)
+        currentState.value = stored
         initialized = true
     }
 
@@ -98,14 +167,18 @@ object WinlatorThemeManager {
 }
 
 private val BlackColors = darkColorScheme(
-    primary = Color(0xFFF4F4F6), onPrimary = Color(0xFF090A0D),
-    primaryContainer = Color(0xFF303138), onPrimaryContainer = Color(0xFFF7F7F8),
-    secondary = Color(0xFFC7C8CF), onSecondary = Color(0xFF111217),
-    secondaryContainer = Color(0xFF24252B), onSecondaryContainer = Color(0xFFE7E7EA),
-    background = Color(0xFF06070A), onBackground = Color(0xFFF5F5F7),
-    surface = Color(0xFF101116), onSurface = Color(0xFFF5F5F7),
-    surfaceVariant = Color(0xFF1C1D23), onSurfaceVariant = Color(0xFFA8A9B1),
-    outline = Color(0xFF41434D), outlineVariant = Color(0xFF2A2B32),
+    primary = Color(0xFFE4E4E8), onPrimary = Color(0xFF101012),
+    primaryContainer = Color(0xFF343438), onPrimaryContainer = Color(0xFFF5F5F6),
+    secondary = Color(0xFFC6C6CE), onSecondary = Color(0xFF19191C),
+    secondaryContainer = Color(0xFF29292E), onSecondaryContainer = Color(0xFFE7E7EA),
+    background = Color(0xFF0D0D0F), onBackground = Color(0xFFF3F3F5),
+    surface = Color(0xFF19191C), onSurface = Color(0xFFF3F3F5),
+    surfaceVariant = Color(0xFF27272B), onSurfaceVariant = Color(0xFFB0B0B8),
+    outline = Color(0xFF525258), outlineVariant = Color(0xFF2B2B30),
+    surfaceDim = Color(0xFF0D0D0F), surfaceBright = Color(0xFF303035),
+    surfaceContainerLowest = Color(0xFF101012), surfaceContainerLow = Color(0xFF17171A),
+    surfaceContainer = Color(0xFF1D1D20), surfaceContainerHigh = Color(0xFF242428),
+    surfaceContainerHighest = Color(0xFF303035),
     error = Color(0xFFFFB4AB), onError = Color(0xFF690005)
 )
 
@@ -115,8 +188,8 @@ private val AmoledColors = darkColorScheme(
     secondary = Color(0xFFD0D0D0), onSecondary = Color.Black,
     secondaryContainer = Color(0xFF101010), onSecondaryContainer = Color(0xFFECECEC),
     background = Color.Black, onBackground = Color(0xFFF7F7F7),
-    surface = Color(0xFF050505), onSurface = Color(0xFFF7F7F7),
-    surfaceVariant = Color(0xFF0D0D0D), onSurfaceVariant = Color(0xFFAAAAAA),
+    surface = Color(0xFF0A0A0A), onSurface = Color(0xFFF7F7F7),
+    surfaceVariant = Color(0xFF151515), onSurfaceVariant = Color(0xFFB0B0B0),
     outline = Color(0xFF383838), outlineVariant = Color(0xFF202020),
     error = Color(0xFFFFB4AB), onError = Color(0xFF690005)
 )
@@ -126,7 +199,7 @@ private val WhiteColors = lightColorScheme(
     primaryContainer = Color(0xFFE1E3E8), onPrimaryContainer = Color(0xFF17191E),
     secondary = Color(0xFF555861), onSecondary = Color.White,
     secondaryContainer = Color(0xFFE7E8EC), onSecondaryContainer = Color(0xFF26282E),
-    background = Color(0xFFF5F6F8), onBackground = Color(0xFF18191D),
+    background = Color(0xFFF0F1F4), onBackground = Color(0xFF18191D),
     surface = Color.White, onSurface = Color(0xFF18191D),
     surfaceVariant = Color(0xFFE8E9ED), onSurfaceVariant = Color(0xFF60636B),
     outline = Color(0xFF92959D), outlineVariant = Color(0xFFD1D3D8),
@@ -169,24 +242,53 @@ private val PurpleColors = darkColorScheme(
     error = Color(0xFFFFB4AB), onError = Color(0xFF690005)
 )
 
-internal fun winlatorColorScheme(theme: WinlatorThemeType): ColorScheme = when (theme) {
+internal fun winlatorColorScheme(theme: WinlatorThemeType, context: Context? = null): ColorScheme = when (theme) {
     WinlatorThemeType.WHITE -> WhiteColors
     WinlatorThemeType.BLACK -> BlackColors
     WinlatorThemeType.AMOLED -> AmoledColors
     WinlatorThemeType.BLUE -> BlueColors
     WinlatorThemeType.RED -> RedColors
     WinlatorThemeType.PURPLE -> PurpleColors
+    WinlatorThemeType.CUSTOM -> customColorScheme(WinlatorThemeManager.customAppearance())
+    WinlatorThemeType.SYSTEM -> {
+        // AppCompat can force an app-local uiMode. System follows Android's actual configuration.
+        val dark = (android.content.res.Resources.getSystem().configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        if (context != null && Build.VERSION.SDK_INT >= 31) {
+            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        } else if (dark) BlackColors else WhiteColors
+    }
 }
 
+// Inter from the upstream rsms/inter project (SIL Open Font License 1.1).
+// Keep Android font fallback for scripts not present in the bundled face.
+@OptIn(ExperimentalTextApi::class)
+private val interfaceFont = FontFamily(
+    Font(R.font.ludashi_inter, FontWeight.Normal, variationSettings = FontVariation.Settings(FontVariation.weight(400))),
+    Font(R.font.ludashi_inter, FontWeight.Medium, variationSettings = FontVariation.Settings(FontVariation.weight(500))),
+    Font(R.font.ludashi_inter, FontWeight.SemiBold, variationSettings = FontVariation.Settings(FontVariation.weight(600))),
+    Font(R.font.ludashi_inter, FontWeight.Bold, variationSettings = FontVariation.Settings(FontVariation.weight(700)))
+)
+
+private fun interfaceStyle(size: Int, leading: Int, weight: FontWeight, tracking: Float = 0f) =
+    TextStyle(fontFamily = interfaceFont, fontWeight = weight, fontSize = size.sp,
+        lineHeight = leading.sp, letterSpacing = tracking.sp)
+
 internal val WinlatorTypography = Typography(
-    displaySmall = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 38.sp, lineHeight = 44.sp, letterSpacing = (-0.6).sp),
-    headlineLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 34.sp, lineHeight = 40.sp),
-    headlineMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 28.sp, lineHeight = 34.sp),
-    titleLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, fontSize = 22.sp, lineHeight = 28.sp),
-    titleMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, lineHeight = 23.sp),
-    bodyLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Normal, fontSize = 16.sp, lineHeight = 23.sp),
-    bodyMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 20.sp),
-    labelLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 20.sp)
+    displayLarge = interfaceStyle(52, 60, FontWeight.SemiBold, -.7f),
+    displayMedium = interfaceStyle(44, 52, FontWeight.SemiBold, -.5f),
+    displaySmall = interfaceStyle(38, 44, FontWeight.SemiBold, -.4f),
+    headlineLarge = interfaceStyle(34, 40, FontWeight.SemiBold, -.35f),
+    headlineMedium = interfaceStyle(28, 34, FontWeight.SemiBold, -.25f),
+    headlineSmall = interfaceStyle(24, 30, FontWeight.SemiBold, -.2f),
+    titleLarge = interfaceStyle(22, 28, FontWeight.Medium, -.2f),
+    titleMedium = interfaceStyle(17, 23, FontWeight.SemiBold),
+    titleSmall = interfaceStyle(14, 20, FontWeight.Medium),
+    bodyLarge = interfaceStyle(16, 23, FontWeight.Normal),
+    bodyMedium = interfaceStyle(14, 20, FontWeight.Normal),
+    bodySmall = interfaceStyle(12, 17, FontWeight.Normal),
+    labelLarge = interfaceStyle(15, 20, FontWeight.Medium),
+    labelMedium = interfaceStyle(13, 18, FontWeight.Medium),
+    labelSmall = interfaceStyle(11, 15, FontWeight.Medium)
 )
 
 internal val WinlatorShapes = Shapes(
@@ -199,11 +301,11 @@ internal val WinlatorShapes = Shapes(
 fun WinlatorTheme(content: @Composable () -> Unit) {
     com.winlator.cmod.ui.UiStrings.install(LocalContext.current)
     val theme = WinlatorThemeManager.currentTheme()
-    val colors = winlatorColorScheme(theme)
+    val colors = rememberThemeColors(theme, LocalContext.current, LocalConfiguration.current.uiMode)
     ConfigureComposeHostFocus()
-    HideSystemBars(theme)
+    HideSystemBars(colors)
     ApplyLegacyChrome(colors)
-    MaterialTheme(colorScheme = colors, typography = WinlatorTypography, shapes = WinlatorShapes) {
+    MaterialTheme(colorScheme = colors, typography = WinlatorTypography, shapes = activeThemeShapes(theme)) {
         Surface(
             color = MaterialTheme.colorScheme.background,
             contentColor = MaterialTheme.colorScheme.onBackground
@@ -249,10 +351,9 @@ private fun ConfigureComposeHostFocus() {
 }
 
 @Composable
-private fun HideSystemBars(theme: WinlatorThemeType) {
+private fun HideSystemBars(colors: ColorScheme) {
     val activity = LocalContext.current.findActivity()
-    val colors = winlatorColorScheme(theme)
-    DisposableEffect(activity, theme) {
+    DisposableEffect(activity, colors) {
         val window = activity?.window
         if (window != null) {
             WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -261,7 +362,7 @@ private fun HideSystemBars(theme: WinlatorThemeType) {
             val controller = WindowInsetsControllerCompat(window, window.decorView)
             controller.hide(WindowInsetsCompat.Type.systemBars())
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            val light = theme == WinlatorThemeType.WHITE
+            val light = colors.background.luminance() > .45f
             controller.isAppearanceLightStatusBars = light
             controller.isAppearanceLightNavigationBars = light
         }
@@ -305,10 +406,16 @@ private fun ApplyLegacyChrome(colors: ColorScheme) {
             val tint = ColorStateList(selectedStates, navColors)
 
             host.findViewById<BottomNavigationView>(R.id.BottomNavigation)?.let { bottom ->
-                ViewCompat.setBackgroundTintList(bottom, ColorStateList.valueOf(surface))
+                if (bottom is com.winlator.cmod.ui.WinZBottomNavigationView) {
+                    bottom.applyNavigationColors(surface, colors.primary.toArgb(), colors.outlineVariant.toArgb())
+                    bottom.itemRippleColor = null
+                    bottom.itemBackgroundResource = 0
+                } else {
+                    ViewCompat.setBackgroundTintList(bottom, ColorStateList.valueOf(surface))
+                    bottom.itemRippleColor = ColorStateList.valueOf(colors.primary.copy(alpha = 0.14f).toArgb())
+                }
                 bottom.itemIconTintList = tint
                 bottom.itemTextColor = tint
-                bottom.itemRippleColor = ColorStateList.valueOf(colors.primary.copy(alpha = 0.14f).toArgb())
             }
 
             host.findViewById<NavigationView>(R.id.NavigationView)?.let { drawer ->

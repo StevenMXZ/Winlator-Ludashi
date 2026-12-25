@@ -1,0 +1,8 @@
+<resources>
+    <style name="EditorWindowAnimation">
+        <item name="android:windowEnterAnimation">@anim/main_tab_enter</item>
+        <item name="android:windowExitAnimation">@anim/main_tab_exit</item>
+    </style>
+    <string name="ui_editor_load_failed">Could not load settings.</string>
+    <string name="ui_editor_retry">Retry</string>
+</resources>

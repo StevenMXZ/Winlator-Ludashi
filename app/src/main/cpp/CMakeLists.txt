@@ -157,6 +157,15 @@ add_custom_command(
     COMMENT "Compiling window_postfx.frag -> window_postfx_frag.h"
 )
 
+foreach(LSR_SHADER window_lsr)
+    add_custom_command(
+        OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${LSR_SHADER}_frag.h
+        COMMAND glslangValidator -V --vn ${LSR_SHADER}_frag_code -x
+                -o ${CMAKE_CURRENT_BINARY_DIR}/${LSR_SHADER}_frag.h
+                ${VULKAN_RENDERER_DIR}/${LSR_SHADER}.frag
+        DEPENDS ${VULKAN_RENDERER_DIR}/${LSR_SHADER}.frag)
+endforeach()
+
 set(VULKAN_CONTEXT_SOURCE ${VULKAN_RENDERER_DIR}/VulkanRendererContext.cpp)
 set(VULKAN_CONTEXT_LEGACY ${CMAKE_CURRENT_BINARY_DIR}/VulkanRendererContext_legacy.cpp)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${VULKAN_CONTEXT_SOURCE})
@@ -226,12 +235,12 @@ string(REPLACE
 
 string(REPLACE
     "auto modeName=[](int m){ return m==1?\"NEAREST\":m==2?\"SGSR\":m==3?\"FSR1\":\"LINEAR\"; };"
-    "auto modeName=[](int m){ return m==1?\"NEAREST\":m==2?\"SGSR\":m==3?\"FSR\":m==4?\"LANCZOS2\":m==5?\"COLOR_BOOST\":\"LINEAR\"; };"
+    "auto modeName=[](int m){ return m==1?\"NEAREST\":m==2?\"SGSR\":m==3?\"FSR\":m==4?\"LANCZOS2\":m==5?\"COLOR_BOOST\":m==6?\"LSR\":\"LINEAR\"; };"
     VULKAN_CONTEXT_TEXT
     "${VULKAN_CONTEXT_TEXT}")
 string(REPLACE
     "filterMode, filterMode==3?\"FSR1\":filterMode==2?\"SGSR\":filterMode==1?\"NEAREST\":\"LINEAR\");"
-    "filterMode, filterMode==5?\"COLOR_BOOST\":filterMode==4?\"LANCZOS2\":filterMode==3?\"FSR\":filterMode==2?\"SGSR\":filterMode==1?\"NEAREST\":\"LINEAR\");"
+    "filterMode, filterMode==6?\"LSR\":filterMode==5?\"COLOR_BOOST\":filterMode==4?\"LANCZOS2\":filterMode==3?\"FSR\":filterMode==2?\"SGSR\":filterMode==1?\"NEAREST\":\"LINEAR\");"
     VULKAN_CONTEXT_TEXT
     "${VULKAN_CONTEXT_TEXT}")
 
@@ -248,6 +257,8 @@ add_subdirectory(lsfg-import)
 add_library(vulkan_renderer SHARED
         winlator/renderer/vulkan/vulkan_jni.cpp
         ${VULKAN_CONTEXT_LEGACY}
+        winlator/renderer/vulkan/VulkanRendererLsr.cpp
+        ${CMAKE_CURRENT_BINARY_DIR}/window_lsr_frag.h
         winlator/renderer/vulkan/VulkanRendererFilters.cpp
         winlator/renderer/vulkan/VulkanRendererWfg.cpp
         winlator/renderer/vulkan/VulkanRendererPipelineOpt.cpp

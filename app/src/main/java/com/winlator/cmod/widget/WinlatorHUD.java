@@ -180,6 +180,41 @@ public class WinlatorHUD extends View {
                 });
             };
 
+    private volatile boolean completeStyle;
+    private final FrameIntervals productionIntervals = new FrameIntervals();
+    private final float[] completeGraph = new float[120];
+    private java.nio.ByteBuffer historyBuffer;
+    private final HudFrequencyReader frequencies = new HudFrequencyReader();
+    private volatile String cpuFrequency = "—", gpuFrequency = "—";
+    private int completeLayout, completeCount;
+    private boolean completeHorizontal;
+    private float completeUnit;
+    private String completeGpuName = "", completeGpuOriginal;
+    private volatile int completeMask = 0x3fff;
+    private String completeSourceLabel = "";
+    private long completeStatsTime;
+    private final Paint completeMuted = new Paint(TEXT_FLAGS);
+    private String completeTotalText = "";
+    private String completeAverage = "—", completeP99 = "—", completeJitter = "—";
+    private final Paint completeTitle = new Paint(TEXT_FLAGS);
+    private final Paint completeBar = new Paint(TEXT_FLAGS);
+    private final Paint completeText = new Paint(TEXT_FLAGS);
+    private final Paint completeLabel = new Paint(TEXT_FLAGS);
+    private final Paint completeDetailText = new Paint(TEXT_FLAGS);
+    private final Paint completeDetailLabel = new Paint(TEXT_FLAGS);
+    private final Paint completeDivider = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final int[] completeKinds = new int[8];
+    private final String[] completeRows = new String[8];
+    private final String[] completeValues = new String[8];
+    private final Paint[] completeColors = new Paint[8];
+    private final float[] completePercent = new float[8];
+    private int completeRowsCount;
+    public static final int[] COMPLETE_LABELS = {com.winlator.cmod.R.string.hud_original_fps, com.winlator.cmod.R.string.hud_total_fps,
+        com.winlator.cmod.R.string.hud_average, com.winlator.cmod.R.string.hud_p99, com.winlator.cmod.R.string.hud_jitter,
+        com.winlator.cmod.R.string.hud_history, com.winlator.cmod.R.string.hud_gpu_usage, com.winlator.cmod.R.string.hud_cpu_usage,
+        com.winlator.cmod.R.string.hud_ram_usage, com.winlator.cmod.R.string.hud_power, com.winlator.cmod.R.string.hud_cpu_temp,
+        com.winlator.cmod.R.string.hud_battery_temp, com.winlator.cmod.R.string.hud_gpu_name, com.winlator.cmod.R.string.hud_renderer,
+        com.winlator.cmod.R.string.hud_cpu_frequency, com.winlator.cmod.R.string.hud_gpu_frequency};
     private final AtomicInteger frameAccum = new AtomicInteger(0);
     private long lastFpsNs = 0;
     private float snapFps = 0;
@@ -223,6 +258,7 @@ public class WinlatorHUD extends View {
         redrawScheduled = false;
         try {
             snapshot();
+            if (completeStyle) snapshotComplete();
             invalidate();
         } catch (Exception ignored) {}
         if (getVisibility() == VISIBLE) scheduleRedraw();
@@ -247,6 +283,24 @@ public class WinlatorHUD extends View {
         detectGpuPathsOnce();
         detectGpuNameOnce();
         loadPrefs();
+        completeTitle.set(pVal);
+        completeTitle.setColor(C_WHITE);
+        completeTitle.setTextSize(TS * 2.1f);
+        completeTitle.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        completeText.set(pVal);
+        completeText.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        completeText.setTextSize(TS * 1.1f);
+        completeLabel.set(completeText);
+        completeDetailText.set(completeText);
+        completeDetailLabel.set(completeText);
+        completeDivider.setColor(C_SEP);
+        completeDivider.setAlpha(130);
+        completeDivider.setStrokeWidth(Math.max(1f, density));
+        completeMuted.set(pVal);
+        completeMuted.setColor(Color.LTGRAY);
+        completeMuted.setTextSize(TSR);
+        completeLayout = prefs.getInt("complete_layout", 0);
+        completeMask = prefs.getInt("complete_mask", 0x3fff);
         refreshBackendRenderer(false);
         setLayerType(LAYER_TYPE_HARDWARE, null);
     }
@@ -418,6 +472,7 @@ public class WinlatorHUD extends View {
     public void onFrame() {
         if (!rendererActive && !userEnabled) return;
         frameAccum.incrementAndGet();
+        if (completeStyle && userEnabled && (completeMask & 60) != 0) productionIntervals.add(System.nanoTime());
     }
 
     public void onNativeFrames(long count) {
@@ -446,11 +501,26 @@ public class WinlatorHUD extends View {
 
     private void readStats() {
         int mask = showMask;
+        if (completeStyle) {
+            mask = (completeEnabled(6) ? SHOW_GPU_USAGE : 0) | (completeEnabled(7) ? SHOW_CPU_USAGE : 0)
+                | (completeEnabled(8) ? SHOW_RAM : 0) | (completeEnabled(9) ? SHOW_POWER : 0)
+                | (completeEnabled(10) ? SHOW_CPU_TEMP : 0) | (completeEnabled(11) ? SHOW_BATTERY_TEMP : 0);
+        }
         if ((mask & SHOW_GPU_USAGE) != 0 && userEnabled && isShown()) readGpu();
         else KgslLoadFallback.stop();
         if ((mask & (SHOW_CPU_USAGE | SHOW_CPU_TEMP)) != 0) readCpu();
         if ((mask & SHOW_RAM) != 0) readRam();
         if ((mask & (SHOW_POWER | SHOW_BATTERY_TEMP | SHOW_CHARGE_STATE)) != 0) readBattery();
+        if (completeStyle) {
+            if (completeEnabled(14)) {
+                long khz = frequencies.cpuKhz();
+                cpuFrequency = khz > 0 ? String.format(Locale.US, frequencies.cpuRequested ? "%.2f GHz (req.)" : "%.2f GHz", khz / 1e6) : "—";
+            }
+            if (completeEnabled(15)) {
+                long hz = frequencies.gpuHz();
+                gpuFrequency = hz > 0 ? (hz / 1_000_000) + " MHz" : "—";
+            }
+        }
     }
 
     private void readGpu() {
@@ -723,6 +793,7 @@ public class WinlatorHUD extends View {
         lastFpsNs = now;
 
         strFps = Integer.toString(Math.max(0, Math.round(snapFps)));
+        if (completeStyle) return;
         float width = pVal.measureText(strFps + generatedFpsText);
         if (width != wDynFps) {
             wDynFps = width;
@@ -741,6 +812,7 @@ public class WinlatorHUD extends View {
                 lastBgAlpha = targetAlpha;
             }
 
+            if (completeStyle) { drawComplete(canvas); return; }
             if (vertical) drawVertical(canvas);
             else drawHorizontal(canvas);
         } catch (Exception ignored) {}
@@ -1120,6 +1192,46 @@ public class WinlatorHUD extends View {
 
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        if (completeStyle) {
+            int available = getResources().getDisplayMetrics().widthPixels;
+            if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED)
+                available = Math.min(available, MeasureSpec.getSize(widthMeasureSpec));
+            boolean previousHorizontal = completeHorizontal;
+            completeHorizontal = completeLayout == 1 && available >= TS * 40;
+            int width = Math.min(available, (int) (TS * (completeHorizontal ? 64 : 27)));
+            float unit = Math.min(TS, width / (completeHorizontal ? 64f : 27f));
+            boolean textGeometryChanged = unit != completeUnit || previousHorizontal != completeHorizontal;
+            completeUnit = unit;
+            float pad = PAD * 1.5f * completeUnit / TS;
+            if (textGeometryChanged) {
+                completeText.setTextSize(completeUnit * (completeHorizontal ? 1.55f : 1.8f));
+                completeLabel.setTextSize(completeText.getTextSize());
+                completeDetailText.setTextSize(completeUnit * 1.35f);
+                completeDetailLabel.setTextSize(completeDetailText.getTextSize());
+                completeTitle.setTextSize(completeUnit * (completeHorizontal ? 2.3f : 2.5f));
+                completeMuted.setTextSize(completeUnit * .8f);
+                completeDivider.setStrokeWidth(Math.max(1f, completeUnit / 12));
+            }
+            float height;
+            if (completeHorizontal) height = pad * 2 +
+                (completeHeaderVisible() ? completeUnit * 2.7f : 0) + completeMiddleHeight() +
+                (completeFooterCount() > 0 ? completeUnit * 2.7f : 0);
+            else {
+                height = pad * 2;
+                if (completeLayout != 2 && (completeEnabled(12) || completeEnabled(13))) height += completeUnit * 2.7f;
+                if (completeEnabled(0) || completeEnabled(1) || completeEnabled(2)) height += completeUnit * 3.2f;
+                if ((completeMask & 60) != 0) height += completeUnit * (completeEnabled(5) ? 3.2f : 1.6f);
+                if (completeLayout != 2) {
+                    if (completeEnabled(3) || completeEnabled(4)) height += completeUnit * 2.7f;
+                    for (int i = 6; i <= 11; i++) {
+                        boolean frequency = i == 6 && completeEnabled(15) || i == 7 && completeEnabled(14);
+                        if (completeEnabled(i) || frequency) height += completeUnit * (i <= 8 && completeEnabled(i) ? 3.6f : 2.7f);
+                    }
+                }
+            }
+            setMeasuredDimension(width, (int) Math.ceil(height));
+            return;
+        }
         float lineH = TS + PAD * 2;
         float width = vertical ? measureVerticalReserved() : measureHorizontalReserved();
         float height = vertical ? (countVerticalRows() * lineH + PAD) : lineH;
@@ -1179,6 +1291,12 @@ public class WinlatorHUD extends View {
                     savePosition();
                 } else if (touchDownMs > 0
                         && System.currentTimeMillis() - touchDownMs < 300) {
+                    if (completeStyle) {
+                        completeLayout = (completeLayout + 1) % 3;
+                        prefs.edit().putInt("complete_layout", completeLayout).apply();
+                        requestRelayout();
+                        return true;
+                    }
                     vertical = !vertical;
                     prefs.edit().putBoolean(KEY_VERT, vertical).apply();
                     requestRelayout();
@@ -1230,6 +1348,7 @@ public class WinlatorHUD extends View {
 
     private void stopStatsThread() {
         if (statsHandler != null) {
+            statsHandler.post(frequencies::close);
             statsHandler.removeCallbacks(statsRunnable);
             statsHandler.post(KgslLoadFallback::stop);
         } else KgslLoadFallback.stop();
@@ -1254,7 +1373,7 @@ public class WinlatorHUD extends View {
     private void scheduleRedraw() {
         if (!redrawScheduled) {
             redrawScheduled = true;
-            uiHandler.postDelayed(redrawRunnable, 400);
+            uiHandler.postDelayed(redrawRunnable, completeStyle && completeEnabled(5) && completeCount > 0 ? 100 : 400);
         }
     }
 
@@ -1264,6 +1383,7 @@ public class WinlatorHUD extends View {
         if (visibility == VISIBLE && userEnabled) {
             scheduleRedraw();
         } else {
+            if (completeStyle && frameGenerationSource != null) frameGenerationSource.readFrameHistory(null, false);
             if (statsHandler != null) statsHandler.post(KgslLoadFallback::stop);
             uiHandler.removeCallbacks(redrawRunnable);
             redrawScheduled = false;
@@ -1273,6 +1393,8 @@ public class WinlatorHUD extends View {
     @Override
     protected void onWindowVisibilityChanged(int visibility) {
         super.onWindowVisibilityChanged(visibility);
+        if (visibility != VISIBLE && completeStyle && frameGenerationSource != null)
+            frameGenerationSource.readFrameHistory(null, false);
         if (visibility == VISIBLE && userEnabled) {
             uiHandler.removeCallbacks(redrawRunnable);
             redrawScheduled = false;
@@ -1361,6 +1483,7 @@ public class WinlatorHUD extends View {
 
     public void disableByUser(boolean savePrefs) {
         userEnabled = false;
+        if (completeStyle && frameGenerationSource != null) frameGenerationSource.readFrameHistory(null, false);
         stopStatsThread();
         if (savePrefs) prefs.edit().putBoolean(KEY_VIS, false).apply();
         uiHandler.removeCallbacks(redrawRunnable);
@@ -1531,6 +1654,10 @@ public class WinlatorHUD extends View {
     }
 
     public void forceReset() {
+        if (completeStyle) {
+            completeLayout = 0; completeMask = 0x3fff;
+            prefs.edit().remove("complete_layout").remove("complete_mask").remove("complete_source").apply();
+        }
         showMask = SHOW_DEFAULT;
         hudAlpha = 1.0f;
         vertical = false;
@@ -1599,6 +1726,7 @@ public class WinlatorHUD extends View {
     }
 
     private void resetFpsTracking() {
+        productionIntervals.reset();
         frameAccum.set(0);
         snapFps = 0;
         generatedFpsText = "";
@@ -1625,6 +1753,305 @@ public class WinlatorHUD extends View {
                 return SHOW_RAM;
             default:
                 return 0;
+        }
+    }
+
+    public boolean isCompleteStyle() { return completeStyle; }
+    public void setCompleteStyle(boolean enabled) {
+        if (completeStyle && !enabled && frameGenerationSource != null) frameGenerationSource.readFrameHistory(null, false);
+        if (completeStyle != enabled) { productionIntervals.reset(); }
+        completeStyle = enabled;
+        if (enabled && historyBuffer == null) historyBuffer = java.nio.ByteBuffer.allocateDirect(513 * Long.BYTES)
+                .order(java.nio.ByteOrder.nativeOrder());
+        requestRelayout();
+    }
+    private boolean completeEnabled(int index) { return (completeMask & (1 << index)) != 0; }
+    public static boolean isCompleteOptionEnabled(Context context, int index) {
+        return (context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt("complete_mask", 0x3fff) & (1 << index)) != 0;
+    }
+    public void setCompleteOption(int index, boolean enabled) {
+        completeMask = enabled ? completeMask | (1 << index) : completeMask & ~(1 << index);
+        prefs.edit().putInt("complete_mask", completeMask).apply();
+        if ((completeMask & 60) == 0 && frameGenerationSource != null) frameGenerationSource.readFrameHistory(null, false);
+        completeStatsTime = 0;
+        snapshotComplete(); requestRelayout();
+    }
+    public int getCompleteLayout() { return completeLayout; }
+    public void setCompleteLayout(int value) {
+        completeLayout = value;
+        prefs.edit().putInt("complete_layout", value).apply(); requestRelayout();
+    }
+    private void snapshotComplete() {
+        if (frameGenerationSource != null && (completeMask & 60) != 0) {
+            historyBuffer.clear();
+            historyBuffer.putLong(0, 0);
+            frameGenerationSource.readFrameHistory(historyBuffer, userEnabled && (completeMask & 60) != 0);
+            long reported = historyBuffer.getLong(0);
+            if (reported < 0) productionIntervals.reset();
+            int count = (int) Math.min(512, Math.abs(reported));
+            for (int i = 0; i < count; i++) {
+                productionIntervals.add(historyBuffer.getLong((1 + i) * 8));
+            }
+        }
+        long now = System.nanoTime();
+        FrameIntervals selected = productionIntervals;
+        completeCount = selected.snapshot(completeGraph, now);
+        if (now - completeStatsTime < 400_000_000L) return;
+        completeStatsTime = now;
+        completeSourceLabel = com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.hud_production);
+        completeTotalText = frameGenerationActive ? (completeEnabled(0) ? generatedFpsText.replace(" -> ", " → ") : "Total " + generatedFpsText.replace(" -> ", "")) : "";
+        if (completeCount > 0 && !Float.isFinite(selected.mean)) completeSourceLabel += " · " +
+            com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.hud_incomplete);
+        boolean measured = completeCount > 0 && Float.isFinite(selected.mean);
+        completeAverage = measured ? String.format(Locale.US, "%.1f ms", selected.mean) : "—";
+        completeP99 = measured ? String.format(Locale.US, "%.1f ms", selected.p99) : "—";
+        completeJitter = measured ? String.format(Locale.US, "%.2f ms", selected.jitter) : "—";
+        if (!gpuNameLabel.equals(completeGpuOriginal)) {
+            completeGpuOriginal = gpuNameLabel;
+            String name = gpuNameLabel.replace("(TM)", "").replace("(R)", "").replace("  ", " ").trim();
+            if (name.startsWith("(Turnip ")) {
+                name = name.substring(8);
+                if (name.endsWith(")")) name = name.substring(0, name.length() - 1);
+            } else if (name.startsWith("Turnip ")) name = name.substring(7);
+            completeGpuName = name.trim();
+        }
+        completeRowsCount = 0;
+        if (completeEnabled(6) || completeEnabled(15)) completeRow(6, "GPU", completeUsageValue(6, 15, strGpu, gpuFrequency), pGpuUsage, completeEnabled(6) ? snapGpu : -1);
+        if (completeEnabled(7) || completeEnabled(14)) completeRow(7, "CPU", completeUsageValue(7, 14, strCpuUsage, cpuFrequency), pCpu, completeEnabled(7) ? snapCpu : -1);
+        if (completeEnabled(8)) completeRow(8, "RAM", strRam, pRam, snapRam);
+        if (completeEnabled(9)) completeRow(9, "PWR", strPwr, pBat, -1);
+        if (completeEnabled(10)) completeRow(10, com.winlator.cmod.ui.UiStrings.get(com.winlator.cmod.R.string.hud_cpu_temp).toUpperCase(Locale.ROOT), strCpuTemp, pTmp, -1);
+        if (completeEnabled(11)) completeRow(11, "BAT", strTmp, pTmp, -1);
+    }
+    private String completeUsageValue(int usage, int frequency, String value, String clock) {
+        return completeEnabled(usage) ? (completeEnabled(frequency) ? value + " " + clock : value) : clock;
+    }
+    private void completeRow(int kind, String label, String value, Paint color, int percent) {
+        completeKinds[completeRowsCount] = kind;
+        completeRows[completeRowsCount] = label;
+        completeValues[completeRowsCount] = value;
+        completeColors[completeRowsCount] = color;
+        completePercent[completeRowsCount++] = percent;
+    }
+    private float completeGap() { return PAD * completeUnit / TS; }
+    private boolean completeHeaderVisible() {
+        return (completeMask & ((7 << 6) | (15 << 12))) != 0;
+    }
+    private int completeFooterCount() {
+        return Integer.bitCount(completeMask & ((3 << 3) | (7 << 9)));
+    }
+    private float completeMiddleHeight() {
+        return (completeMask & 39) != 0 ? completeUnit * 3.4f : (completeMask & 24) != 0 ? completeUnit * 1.6f : 0;
+    }
+
+    private void completeRule(Canvas canvas, float left, float right, float y) {
+        canvas.drawLine(left, y, right, y, completeDivider);
+    }
+
+    private void completeSplit(Canvas canvas, float x, float top, float height) {
+        canvas.drawLine(x, top + completeUnit * .55f, x, top + height - completeUnit * .55f, completeDivider);
+    }
+
+    // All geometry is bounded by the chosen layout, never by live numeric values.
+    private void completeCell(Canvas canvas, String label, String value, int color,
+                              float left, float right, float baseline, boolean rightAligned) {
+        completeCell(canvas, label, value, color, left, right, baseline, rightAligned, completeText, completeLabel);
+    }
+    private void completeDetailCell(Canvas canvas, String label, String value, int color,
+                                    float left, float right, float baseline, boolean rightAligned) {
+        completeCell(canvas, label, value, color, left, right, baseline, rightAligned, completeDetailText, completeDetailLabel);
+    }
+    private void completeCell(Canvas canvas, String label, String value, int color,
+                              float left, float right, float baseline, boolean rightAligned, Paint textPaint, Paint labelPaint) {
+        canvas.save();
+        canvas.clipRect(left, baseline - completeUnit * 1.6f, right, baseline + completeUnit * .4f);
+        labelPaint.setColor(color);
+        canvas.drawText(label, left, baseline, labelPaint);
+        if (value != null) {
+            float x = rightAligned ? right - textPaint.measureText(value)
+                : left + labelPaint.measureText(label) + completeGap();
+            // Reserve a gap even for unusually long driver/frequency strings.
+            float minimum = left + labelPaint.measureText(label) + completeGap();
+            canvas.drawText(value, Math.max(minimum, x), baseline, textPaint);
+        }
+        canvas.restore();
+    }
+
+    private boolean completeFpsVisible() { return completeEnabled(0) || completeEnabled(1); }
+
+    private void completeFps(Canvas canvas, float left, float right, float top, float height) {
+        float baseline = top + height * .5f - (completeTitle.ascent() + completeTitle.descent()) * .5f;
+        canvas.save(); canvas.clipRect(left, top, right, top + height);
+        float x = left;
+        if (completeEnabled(0)) {
+            canvas.drawText(strFps, x, baseline, completeTitle);
+            x += completeTitle.measureText(strFps);
+        }
+        if (completeEnabled(1) && frameGenerationActive) {
+            canvas.drawText(completeTotalText, x, baseline, completeTitle);
+            x += completeTitle.measureText(completeTotalText);
+        }
+        if (!completeEnabled(0) && completeEnabled(1) && !frameGenerationActive) {
+            canvas.drawText("—", x, baseline, completeTitle);
+            x += completeTitle.measureText("—");
+        }
+        if (completeFpsVisible()) {
+            completeLabel.setColor(C_FPS);
+            canvas.drawText("FPS", x + completeGap(), baseline, completeLabel);
+        }
+        canvas.restore();
+    }
+
+    private void completeHistory(Canvas canvas, float left, float right, float top, float height) {
+        if (completeEnabled(5)) {
+            float bottom = top + height - completeUnit * 1.25f;
+            float graphHeight = Math.max(completeUnit, height - completeUnit * 1.7f);
+            float step = (right - left) / completeGraph.length;
+            float mean = productionIntervals.mean;
+            float threshold = Float.isFinite(mean) ? Math.max(1f, mean) * 1.5f : 33.333f;
+            float previousX = 0, previousY = 0;
+            boolean connected = false;
+            completeBar.setStrokeWidth(Math.max(1f, completeUnit / 9));
+            for (int i = 0; i < completeCount; i++) {
+                float sample = completeGraph[i];
+                if (!Float.isFinite(sample)) { connected = false; continue; }
+                float x = left + (i + completeGraph.length - completeCount) * step;
+                float y = bottom - Math.min(1f, sample / 50f) * graphHeight;
+                completeBar.setColor(sample > threshold ? C_BATT : C_FPS);
+                if (connected) canvas.drawLine(previousX, previousY, x, y, completeBar);
+                previousX = x; previousY = y; connected = true;
+            }
+        }
+        if ((completeMask & 60) != 0) {
+            canvas.save(); canvas.clipRect(left, top, right, top + height);
+            canvas.drawText(completeSourceLabel, left, top + height - completeUnit * .25f, completeMuted);
+            canvas.restore();
+        }
+    }
+
+    private void drawCompleteHorizontal(Canvas canvas, float pad, float right) {
+        float top = pad, headerHeight = completeHeaderVisible() ? completeUnit * 2.7f : 0;
+        float middleHeight = completeMiddleHeight();
+        float weights = (completeEnabled(12) ? 1.5f : 0) + (completeEnabled(13) ? .9f : 0);
+        for (int i = 0; i < completeRowsCount; i++) if (completeKinds[i] <= 8)
+            weights += completeKinds[i] == 7 && completeEnabled(14) ? 2.9f : 1.2f;
+        float unit = weights > 0 ? (right - pad) / weights : 0;
+        float x = pad;
+        if (completeEnabled(12)) {
+            float end = x + unit * 1.5f;
+            completeCell(canvas, completeGpuName, null, C_GPU_NAME, x, end - completeGap(), top + completeUnit * 1.7f, false);
+            x = end;
+        }
+        if (completeEnabled(13)) {
+            if (x > pad) completeSplit(canvas, x, top, headerHeight);
+            float end = x + unit * .9f;
+            completeCell(canvas, strRend, null, C_REND, x + (x > pad ? completeGap() : 0), end - completeGap(), top + completeUnit * 1.7f, false);
+            x = end;
+        }
+        for (int i = 0; i < completeRowsCount; i++) if (completeKinds[i] <= 8) {
+            if (x > pad) completeSplit(canvas, x, top, headerHeight);
+            float end = x + unit * (completeKinds[i] == 7 && completeEnabled(14) ? 2.9f : 1.2f);
+            completeCell(canvas, completeRows[i], completeValues[i], completeColors[i].getColor(),
+                x + (x > pad ? completeGap() : 0), end - completeGap(), top + completeUnit * 1.7f, false);
+            x = end;
+        }
+        if (headerHeight > 0) completeRule(canvas, pad, right, top += headerHeight);
+        boolean fps = completeFpsVisible();
+        float fpsRight = pad + (right - pad) * (frameGenerationActive ? .3f : .18f);
+        x = pad;
+        if (fps) { completeFps(canvas, pad, fpsRight - completeGap(), top, middleHeight); x = fpsRight; }
+        if (completeEnabled(2)) {
+            if (x > pad) completeSplit(canvas, x, top, middleHeight);
+            float end = x + (right - pad) * .16f;
+            canvas.drawText(completeAverage, x + (x > pad ? completeGap() : 0), top + middleHeight * .6f, completeText);
+            x = end;
+        }
+        if ((completeMask & 60) != 0) {
+            if (x > pad) completeSplit(canvas, x, top, middleHeight);
+            completeHistory(canvas, x + (x > pad ? completeGap() : 0), right, top + completeUnit * .2f, middleHeight - completeUnit * .3f);
+        }
+        if (middleHeight > 0) {
+            top += middleHeight;
+            if (completeFooterCount() > 0) completeRule(canvas, pad, right, top);
+        }
+        int footerCount = completeFooterCount();
+        float footerWeight = (completeEnabled(3) ? 1.1f : 0) + (completeEnabled(4) ? 1.35f : 0)
+            + (completeEnabled(9) ? .85f : 0) + (completeEnabled(10) ? 1.25f : 0) + (completeEnabled(11) ? .95f : 0);
+        float footerUnit = footerCount > 0 ? (right - pad) / footerWeight : 0;
+        x = pad;
+        if (completeEnabled(3)) {
+            float cell = footerUnit * 1.1f;
+            completeDetailCell(canvas, "P99", completeP99, 0xffd7c2a1, x, x + cell - completeGap(), top + completeUnit * 1.8f, false); x += cell;
+        }
+        if (completeEnabled(4)) {
+            float cell = footerUnit * 1.35f;
+            if (x > pad) completeSplit(canvas, x, top, completeUnit * 2.7f);
+            completeDetailCell(canvas, "Jitter", completeJitter, 0xffd7c2a1, x + (x > pad ? completeGap() : 0), x + cell - completeGap(), top + completeUnit * 1.8f, false); x += cell;
+        }
+        for (int i = 0; i < completeRowsCount; i++) if (completeKinds[i] > 8) {
+            float cell = footerUnit * (completeKinds[i] == 9 ? .85f : completeKinds[i] == 10 ? 1.25f : .95f);
+            if (x > pad) completeSplit(canvas, x, top, completeUnit * 2.7f);
+            completeDetailCell(canvas, completeRows[i], completeValues[i], completeColors[i].getColor(),
+                x + (x > pad ? completeGap() : 0), x + cell - completeGap(), top + completeUnit * 1.8f, false); x += cell;
+        }
+    }
+
+    private void drawComplete(Canvas canvas) {
+        float pad = completeGap() * 1.5f, right = getWidth() - pad;
+        bgRect.set(0, 0, getWidth(), getHeight());
+        canvas.drawRoundRect(bgRect, CORNER * completeUnit / TS, CORNER * completeUnit / TS, pBg);
+        if (completeHorizontal) { drawCompleteHorizontal(canvas, pad, right); return; }
+        float y = pad;
+        if (completeLayout != 2 && (completeEnabled(12) || completeEnabled(13))) {
+            float split = completeEnabled(12) && completeEnabled(13) ? pad + (right - pad) * .7f : right;
+            if (completeEnabled(12)) completeCell(canvas, completeGpuName, null, C_GPU_NAME, pad, split - completeGap(), y + completeUnit * 1.8f, false);
+            if (completeEnabled(13)) {
+                if (completeEnabled(12)) completeSplit(canvas, split, y, completeUnit * 2.7f);
+                completeCell(canvas, strRend, null, C_REND, completeEnabled(12) ? split + completeGap() : pad, right, y + completeUnit * 1.8f, false);
+            }
+            completeRule(canvas, pad, right, y += completeUnit * 2.7f);
+        }
+        if (completeEnabled(0) || completeEnabled(1) || completeEnabled(2)) {
+            float split = pad + (right - pad) * (frameGenerationActive ? .68f : .52f);
+            completeFps(canvas, pad, completeEnabled(2) ? split - completeGap() : right, y, completeUnit * 3.2f);
+            if (completeEnabled(2)) {
+                boolean fps = completeFpsVisible();
+                if (fps) completeSplit(canvas, split, y, completeUnit * 3.2f);
+                completeCell(canvas, completeAverage, null, C_WHITE, fps ? split + completeGap() : pad, right, y + completeUnit * 2.3f, false);
+            }
+            completeRule(canvas, pad, right, y += completeUnit * 3.2f);
+        }
+        if ((completeMask & 60) != 0) {
+            float height = completeUnit * (completeEnabled(5) ? 3.2f : 1.6f);
+            completeHistory(canvas, pad, right, y, height);
+            completeRule(canvas, pad, right, y += height);
+        }
+        if (completeLayout == 2) return;
+        if (completeEnabled(3) || completeEnabled(4)) {
+            float split = pad + (right - pad) * .48f;
+            if (completeEnabled(3)) completeDetailCell(canvas, "P99", completeP99, 0xffd7c2a1, pad, completeEnabled(4) ? split - completeGap() : right, y + completeUnit * 1.9f, false);
+            if (completeEnabled(4)) {
+                if (completeEnabled(3)) completeSplit(canvas, split, y, completeUnit * 2.7f);
+                completeDetailCell(canvas, "Jitter", completeJitter, 0xffd7c2a1, completeEnabled(3) ? split + completeGap() : pad, right, y + completeUnit * 1.9f, false);
+            }
+            completeRule(canvas, pad, right, y += completeUnit * 2.7f);
+        }
+        for (int i = 0; i < completeRowsCount; i++) {
+            int kind = completeKinds[i];
+            boolean bar = kind <= 8 && completeEnabled(kind);
+            float height = completeUnit * (bar ? 3.6f : 2.7f);
+            completeCell(canvas, completeRows[i], completeValues[i], completeColors[i].getColor(), pad, right, y + completeUnit * 1.8f, true);
+            if (bar) {
+                float barY = y + completeUnit * 2.65f, barHeight = Math.max(1f, completeUnit * .16f);
+                completeBar.setColor(C_SEP);
+                canvas.drawRect(pad, barY, right, barY + barHeight, completeBar);
+                if (completePercent[i] >= 0) {
+                    completeBar.setColor(completeColors[i].getColor());
+                    canvas.drawRect(pad, barY, pad + (right - pad) * Math.min(100, completePercent[i]) / 100f, barY + barHeight, completeBar);
+                }
+            }
+            y += height;
+            if (i + 1 < completeRowsCount) completeRule(canvas, pad, right, y);
         }
     }
 }

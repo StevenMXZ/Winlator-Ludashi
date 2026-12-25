@@ -6,6 +6,7 @@
 #include "core/window_node.h"
 #include "core/window_tree.h"
 #include "core/atom_catalog.h"
+#include "core/pointer_sprite.h"
 #include "native_screen.h"
 #include <map>
 
@@ -84,7 +85,7 @@ extern "C" JNIEXPORT void JNICALL JNI_NAME(nativeWindowListener)(JNIEnv* env, jc
     server->Windows().onWindowMapped = [listener, &atoms = server->Atoms()](ludashi::x11::WindowNode* window) { listener->notify(window, atoms); };
 }
 extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeCreate)(JNIEnv* env, jclass, jint width, jint height, jboolean validation,
-        jstring driverPath, jstring libraryName, jstring nativeLibDir, jint presentMode, jboolean swapRB, jint backend, jint flags) {
+        jstring driverPath, jstring libraryName, jstring nativeLibDir, jint presentMode, jboolean swapRB, jint backend, jint flags, jstring cacheDir) {
     try {
         if (width < 1 || height < 1 || width > 16384 || height > 16384)
             throw std::runtime_error("Invalid native X11 resolution");
@@ -92,6 +93,11 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeCreate)(JNIEnv* env, jclass, j
         if (!path.text || !library.text || !nativeLib.text) return 0;
         ludashi::x11::NativeRendererConfig config;
         config.driverPath = path.text; config.libraryName = library.text; config.nativeLibDir = nativeLib.text;
+        if (backend == 0) {
+            JavaString cache(env, cacheDir);
+            if (!cache.text) return 0;
+            config.pipelineDirectory = cache.text;
+        }
         config.swapRB = swapRB == JNI_TRUE; config.presentMode = presentMode == 1 ? 1 : 2;
         config.backend = backend == 2 ? ludashi::x11::NativeRendererConfig::Backend::DisplayX
                 : backend == 1 ? ludashi::x11::NativeRendererConfig::Backend::EGL : ludashi::x11::NativeRendererConfig::Backend::Vulkan;
@@ -142,6 +148,14 @@ extern "C" JNIEXPORT void JNICALL JNI_NAME(nativeOptions)(JNIEnv*, jclass, jlong
                                                           jboolean cursor, jint fps, jfloat refresh) {
     auto server = session(handle); if (!server) return;
     server->GetScreen().SetOptions(fullscreen, cursor, fps, refresh);
+}
+extern "C" JNIEXPORT void JNICALL JNI_NAME(nativeCursorColors)(JNIEnv*, jclass, jlong handle, jint inside, jint outline) {
+    auto server = session(handle); if (!server) return;
+    auto lock = server->Lock();
+    server->GetScreen().SetCursorColors(inside, outline);
+    // The default cursor is created with the server, before the colors are known.
+    if (auto* root = server->Windows().GetRootWindow())
+        if (auto* cursor = root->GetCursor()) cursor->Retint();
 }
 extern "C" JNIEXPORT void JNICALL JNI_NAME(nativeMagnifierZoom)(JNIEnv*, jclass, jlong handle, jfloat zoom) {
     auto server = session(handle); if (!server) return;
@@ -291,3 +305,11 @@ extern "C" JNIEXPORT jobjectArray JNICALL JNI_NAME(nativeHudSnapshot)(JNIEnv* en
     return result;
 }
 
+
+extern "C" JNIEXPORT void JNICALL JNI_NAME(nativeReadFrameHistory)(JNIEnv* env, jclass, jlong handle, jobject buffer, jboolean enabled) {
+    auto server = session(handle); if (!server) return;
+    auto& history = *server->RendererConfig().frameHistory;
+    history.Enable(enabled);
+    if (buffer && env->GetDirectBufferCapacity(buffer) >= static_cast<jlong>((FrameHistory::capacity + 1) * sizeof(int64_t)))
+        history.Read(static_cast<int64_t*>(env->GetDirectBufferAddress(buffer)));
+}

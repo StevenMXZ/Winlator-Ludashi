@@ -1,0 +1,3 @@
+<alpha xmlns:android="http://schemas.android.com/apk/res/android"
+    android:fromAlpha="1" android:toAlpha="0" android:duration="100"
+    android:interpolator="@android:interpolator/fast_out_slow_in"/>

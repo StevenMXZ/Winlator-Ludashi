@@ -5,7 +5,6 @@ import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.os.Bundle;
-import android.os.Environment;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -19,9 +18,6 @@ import androidx.fragment.app.Fragment;
 import com.winlator.cmod.container.ContainerManager;
 import com.winlator.cmod.container.Shortcut;
 import com.winlator.cmod.contentdialog.ContentDialog;
-import com.winlator.cmod.contents.ContentsManager;
-import com.winlator.cmod.core.FileUtils;
-import com.winlator.cmod.core.WineInfo;
 import com.winlator.cmod.ui.library.GameDetailCallbacks;
 import com.winlator.cmod.ui.library.GameDetailComposeHost;
 import com.winlator.cmod.ui.library.GameSavesComposeDialog;
@@ -30,24 +26,45 @@ import com.winlator.cmod.ui.shortcut.ShortcutSettingsComposeDialog;
 import java.io.File;
 
 public class GameDetailFragment extends Fragment {
-    private final String shortcutPath;
+    private static final String ARG_SHORTCUT_PATH = "shortcut_path";
     private Shortcut shortcut;
+    private Runnable closeEditor;
 
-    public GameDetailFragment() {
-        this("");
+    public void setEditorCloseAction(@Nullable Runnable action) { closeEditor = action; }
+
+    public boolean closeEditorIfOpen() {
+        if (closeEditor == null) return false;
+        closeEditor.run();
+        return true;
     }
 
+    public GameDetailFragment() {}
+
     public GameDetailFragment(String shortcutPath) {
-        this.shortcutPath = shortcutPath;
+        Bundle args = new Bundle();
+        args.putString(ARG_SHORTCUT_PATH, shortcutPath);
+        setArguments(args);
+    }
+
+    public static GameDetailFragment forShortcut(Shortcut shortcut) {
+        GameDetailFragment fragment = new GameDetailFragment(shortcut.file.getPath());
+        fragment.shortcut = shortcut;
+        return fragment;
     }
 
     @Nullable
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup parent,
                              @Nullable Bundle savedInstanceState) {
-        ContainerManager manager = new ContainerManager(requireContext());
-        File requestedShortcut = new File(shortcutPath);
-        if (requestedShortcut.isFile()) {
+        String path = getArguments() == null ? "" : getArguments().getString(ARG_SHORTCUT_PATH, "");
+        File requestedShortcut = new File(path);
+        if (shortcut != null && (!requestedShortcut.isFile() || !shortcut.file.equals(requestedShortcut))) {
+            shortcut = null;
+        }
+        // Normal entry already has the authoritative loaded shortcut. Restore from disk only
+        // for process recreation or callers that supplied just a path.
+        if (shortcut == null && requestedShortcut.isFile()) {
+            ContainerManager manager = new ContainerManager(requireContext());
             for (com.winlator.cmod.container.Container container : manager.getContainers()) {
                 if (container.getDesktopDir().equals(requestedShortcut.getParentFile())) {
                     shortcut = new Shortcut(container, requestedShortcut);
@@ -61,27 +78,17 @@ public class GameDetailFragment extends Fragment {
             return new FrameLayout(requireContext());
         }
 
-        ((AppCompatActivity) requireActivity()).getSupportActionBar().setTitle(shortcut.name);
-        String baseName = FileUtils.getBasename(shortcut.file.getPath());
-        File userArtwork = new File(Environment.getExternalStorageDirectory(),
-                "Winlator/icons/" + baseName + ".user.png");
-        File banner = new File(Environment.getExternalStorageDirectory(),
-                "Winlator/banners/" + baseName + ".png");
-        File cover = new File(Environment.getExternalStorageDirectory(),
-                "Winlator/covers/" + baseName + ".png");
-        String artworkPath = userArtwork.isFile() ? userArtwork.getPath()
-                : banner.isFile() ? banner.getPath()
-                : cover.isFile() ? cover.getPath() : null;
+        applyDetailChrome();
         Bitmap fallback = shortcut.icon;
 
         View content = GameDetailComposeHost.create(
                 requireContext(),
                 shortcut.name,
                 buildEnvironmentSubtitle(),
-                artworkPath,
                 fallback,
                 "1".equals(shortcut.getExtra("favorite", "0")),
                 shortcut,
+                this,
                 new GameDetailCallbacks() {
                     @Override
                     public void onPlay() {
@@ -122,20 +129,11 @@ public class GameDetailFragment extends Fragment {
                     }
                 }
         );
-        content.post(this::applyDetailChrome);
         return content;
     }
 
     private String buildEnvironmentSubtitle() {
         String runtime = shortcut.container.getWineVersion();
-        try {
-            ContentsManager contents = new ContentsManager(requireContext());
-            contents.syncContents();
-            WineInfo info = WineInfo.fromIdentifier(requireContext(), contents, runtime);
-            String version = info.fullVersion();
-            if (version.endsWith(".0")) version = version.substring(0, version.length() - 2);
-            runtime = ("proton".equalsIgnoreCase(info.type) ? "Proton " : "Wine ") + version + " " + info.getArch();
-        } catch (Exception ignored) {}
         String renderer = shortcut.getUseDisplayX() ? "DisplayX" : shortcut.getRendererNative() ? "EGL" : "Vulkan";
         return runtime + "  •  " + renderer;
     }
@@ -184,14 +182,7 @@ public class GameDetailFragment extends Fragment {
         applyDetailChrome();
     }
 
-    @Override
-    public void onPause() {
-        if (!isLandscape() && getActivity() instanceof MainActivity) {
-            ((MainActivity) getActivity()).setDetailMode(false);
-            ((MainActivity) getActivity()).setBottomNavigationVisible(true);
-            ((MainActivity) getActivity()).setMainToolbarVisible(true);
-        }
-        super.onPause();
-    }
+    // The activity derives root visibility from the committed navigation destination.
+    // Pausing for a dialog, rotation or backgrounding must not restore root chrome.
 }
 

@@ -44,6 +44,7 @@ struct Fixture {
     uint64_t cmdBufs[2]{1,2}, cursorImg{},cursorDS{},curUpload{};
     bool nativeCommandCacheEnabled{true};
     bool useFrameGeneration{},hasCurUpload{},curVis{},swapRB{},nativeTrace{true},throwRecord{};
+    float sharpness{}, stretchStrength{}, stretchProfile{};
     int filterMode{},postFXMode{},stretchMode{},device{};
     uint32_t currentFrame{},imgIdx{},generatedCount{};
     float ox{},oy{},sx{1},sy{1},cw{1280},ch{720};
@@ -115,7 +116,12 @@ int main() {
     auto four=f.Select(); assert(f.Select()==four);
     f.frameDraws.push_back(background); general(); f.frameDraws.resize(1);
     f.filterMode=1; auto nearest=f.Select(); assert(f.Select()==nearest); f.filterMode=0;
-    for(auto option : {&f.filterMode,&f.postFXMode,&f.stretchMode}) { *option=2; general(); *option=0; }
+    for(auto option : {&f.filterMode,&f.postFXMode,&f.stretchMode}) {
+        *option=2; auto effect=f.Select(); auto count=f.recordings;
+        assert(f.Select()==effect && f.recordings==count);
+        f.sharpness+=.1f; assert(f.Select()!=effect && f.recordings==count+1);
+        *option=0;
+    }
     f.useFrameGeneration=true; general(); f.useFrameGeneration=false;
     f.nativeCommandCacheEnabled=false; general(); f.nativeCommandCacheEnabled=true;
     // A failed recording is not published. Failed allocation uses general CB.

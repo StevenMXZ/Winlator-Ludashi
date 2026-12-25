@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="themes_browse">Baixar temas</string>
+    <string name="theme_download">Baixar</string>
+    <string name="theme_use">Usar</string>
+    <string name="theme_downloading">Baixando…</string>
+    <string name="theme_download_failed">Não foi possível baixar o tema.</string>
+</resources>

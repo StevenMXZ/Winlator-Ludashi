@@ -2,6 +2,19 @@
 
 package com.winlator.cmod.ui.container
 
+import androidx.compose.material3.OutlinedButton
+import com.winlator.cmod.ui.settings.EditorCategoryStrip
+import com.winlator.cmod.ui.settings.EditorCategory
+import com.winlator.cmod.ui.settings.EditorAlertDialog
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyListState
+import com.winlator.cmod.ui.settings.EditorOpeningScreen
+import com.winlator.cmod.ui.settings.EditorGpuNames
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import com.winlator.cmod.ui.uiOptionLabel
 import com.winlator.cmod.ui.uiStr
 
@@ -26,12 +39,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
@@ -75,6 +88,8 @@ import com.winlator.cmod.core.ImageUtils
 import com.winlator.cmod.core.StringUtils
 import com.winlator.cmod.core.WineInfo
 import com.winlator.cmod.core.WineRegistryEditor
+import com.winlator.cmod.core.CursorTintStore
+import com.winlator.cmod.core.MsstylesStore
 import com.winlator.cmod.core.WineThemeManager
 import com.winlator.cmod.fexcore.FEXCorePreset
 import com.winlator.cmod.fexcore.FEXCorePresetManager
@@ -139,9 +154,11 @@ private class ContainerEditorStateV2(
     manager: ContainerManager,
     val editing: Container?
 ) {
-    private val preferredDriver = if (GPUInformation.isDriverSupported(DefaultVersion.WRAPPER_ADRENO, context)) {
-        DefaultVersion.WRAPPER_ADRENO
-    } else DefaultVersion.WRAPPER
+    private val preferredDriver by lazy {
+        if (GPUInformation.isDriverSupported(DefaultVersion.WRAPPER_ADRENO, context)) {
+            DefaultVersion.WRAPPER_ADRENO
+        } else DefaultVersion.WRAPPER
+    }
 
     var runtime by mutableStateOf(editing?.wineVersion.orEmpty())
     var name by mutableStateOf(editing?.name ?: "Container-${manager.nextContainerId}")
@@ -167,7 +184,12 @@ private class ContainerEditorStateV2(
     )
     var soundFont by mutableStateOf(editing?.getMIDISoundFont().orEmpty())
     var fullscreen by mutableStateOf(editing?.isFullscreenStretched ?: false)
-    var desktopTheme by mutableStateOf(if (editing?.desktopTheme.orEmpty().startsWith("LIGHT", true)) "Light" else "Dark")
+    var desktopTheme by mutableStateOf(themeStateOrDefault(context, themeStateFromValue(editing?.desktopTheme)))
+    var importedThemes by mutableStateOf(MsstylesStore.list(context))
+    private val savedCursorColors = CursorTintStore.get(editing)
+    var cursorInside by mutableIntStateOf(savedCursorColors[0])
+    var cursorOutline by mutableIntStateOf(savedCursorColors[1])
+    var desktopColor by mutableIntStateOf(desktopColorFromValue(editing?.desktopTheme))
     var desktopBackground by mutableStateOf(if (editing?.desktopTheme.orEmpty().contains(",COLOR,", true)) "Solid Color" else "Image")
     var wallpaperStamp by mutableStateOf(
         WineThemeManager.getUserWallpaperFile(context).takeIf { it.isFile }?.lastModified() ?: 0L
@@ -196,6 +218,7 @@ private class ContainerEditorStateV2(
     var displayXDynamicRange by mutableStateOf(editing?.getDisplayXDynamicRange() ?: "sdr")
     var displayXPresentMode by mutableStateOf(editing?.getDisplayXPresentMode() ?: "auto")
     var displayXPrecisePresentation by mutableStateOf(editing?.getDisplayXPrecisePresentation() ?: false)
+    var fpsLimit by mutableStateOf(com.winlator.cmod.widget.FpsLimitSettings.read(editing, null))
     var frameGenEngine by mutableStateOf(if (editing?.getExtra("frameGenEngine", "lsfg") == "wfg") "wfg" else "lsfg")
     var frameGenEnabled by mutableStateOf((editing?.getExtra("frameGen", "0") ?: "0") == "1")
     var frameGenMultiplier by mutableIntStateOf(
@@ -219,6 +242,7 @@ private class ContainerEditorStateV2(
         }
     )
     var freedrenoVersion by mutableStateOf(editing?.getExtra("freedrenoVersion", "Bundled") ?: "Bundled")
+    var gladioVersion by mutableStateOf(editing?.getExtra("gladioVersion", "Bundled") ?: "Bundled")
     var driverVersion by mutableStateOf(readConfig(graphicsConfig, "version", ';').ifBlank { preferredDriver })
     var blacklistedExtensions by mutableStateOf(readConfig(graphicsConfig, "blacklistedExtensions", ';'))
     var vulkanVersion by mutableStateOf(readConfig(graphicsConfig, "vulkanVersion", ';').ifBlank { "1.3" })
@@ -323,11 +347,11 @@ private class ContainerEditorStateV2(
 
     fun fingerprint(): String = listOf(
         name, screen, audio, audioOptions.toSortedMap(), builtinDecoder, softwareDecoding, hudMode, locale, soundFont,
-        fullscreen, desktopTheme, desktopBackground, wallpaperStamp, mouseWarp, drives,
+        fullscreen, desktopTheme, cursorInside, cursorOutline, desktopColor, desktopBackground, wallpaperStamp, mouseWarp, drives,
         displayServer, renderer, rendererPresentMode, rendererDriver, filterMode, surfaceFormat, trueDisplayX,
         displayXPerformanceMode, displayXPresentAtRefreshRate, displayXPresentMode, displayXDynamicRange,
-        displayXPrecisePresentation, frameGenEngine, frameGenEnabled, frameGenMultiplier,
-        frameGenTargetRate, frameGenFlowScale, graphicsDriver, freedrenoVersion, graphicsConfig,
+        displayXPrecisePresentation, fpsLimit, frameGenEngine, frameGenEnabled, frameGenMultiplier,
+        frameGenTargetRate, frameGenFlowScale, graphicsDriver, freedrenoVersion, gladioVersion, graphicsConfig,
         wrapper, wrapperConfig, emulator, fexVersion, boxVersion, fexPreset, boxPreset, exclusive, xinput, dinput,
         forceSsbs, syncCpu, startup, openGlDefaultInitialized, envVars,
         cpu64.joinToString(), cpu32.joinToString(), components.entries.sortedBy { it.key }.joinToString()
@@ -335,12 +359,50 @@ private class ContainerEditorStateV2(
 }
 
 @Composable
-internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -> Unit) {
+internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -> Unit,
+                               initialManager: ContainerManager? = null) {
     val context = LocalContext.current
-    val manager = remember { ContainerManager(context) }
-    val contents = remember { ContentsManager(context).apply { syncContents() } }
-    val editing = remember(editId) { editId?.let(manager::getContainerById) }
-    val state = remember(editing?.id) { ContainerEditorStateV2(context, manager, editing) }
+    var attempt by remember(editId) { mutableIntStateOf(0) }
+    val loaded by produceState<Result<ContainerEditorLoad>?>(null, editId, attempt) {
+        value = null
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val manager = initialManager?.takeIf { attempt == 0 && editId != null &&
+                    it.getContainerById(editId)?.configFile?.isFile == true } ?: ContainerManager(context)
+                val editing = editId?.let { manager.getContainerById(it) ?: error("Container missing") }
+                val contents = ContentsManager(context).apply { syncContents() }
+                val state = ContainerEditorStateV2(context, manager, editing)
+                val initialArm64 = editing?.let {
+                    runCatching { WineInfo.fromIdentifier(context, contents, it.wineVersion).isArm64EC }.getOrDefault(false)
+                }
+                ContainerEditorLoad(manager, contents, editing, state, initialArm64)
+            }
+        }
+    }
+    val data = loaded?.getOrNull()
+    if (data == null) {
+        EditorOpeningScreen(uiStr(if (editId == null) R.string.ui_new_container else R.string.ui_container_settings),
+            loaded?.isFailure == true, onBack, { attempt++ })
+        return
+    }
+    ContainerEditorContent(data, onBack, onCreated)
+}
+
+private data class ContainerEditorLoad(
+    val manager: ContainerManager,
+    val contents: ContentsManager,
+    val editing: Container?,
+    val state: ContainerEditorStateV2,
+    val initialArm64: Boolean?
+)
+
+@Composable
+private fun ContainerEditorContent(data: ContainerEditorLoad, onBack: () -> Unit, onCreated: () -> Unit) {
+    val context = LocalContext.current
+    val manager = data.manager
+    val contents = data.contents
+    val editing = data.editing
+    val state = data.state
     val scope = rememberCoroutineScope()
 
     var category by remember { mutableStateOf("General") }
@@ -351,6 +413,7 @@ internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -
     var creating by remember { mutableStateOf(false) }
 
     val runtimeOptions by produceState<List<WineRuntimeOption>>(emptyList(), revision) {
+        value = loadWineRuntimeOptions(context, refreshRemote = false)
         value = loadWineRuntimeOptions(context)
     }
     LaunchedEffect(runtimeOptions, editing?.id) {
@@ -358,15 +421,17 @@ internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -
     }
     LaunchedEffect(editing?.id, state.driverVersion) {
         if (!state.openGlDefaultInitialized) {
-            if (isTurnipDriver(state.driverVersion)) state.selectGraphicsDriver("freedreno")
+            if (isTurnipDriver(state.driverVersion) && !state.graphicsDriver.equals("gladio", true)) state.selectGraphicsDriver("freedreno")
             state.openGlDefaultInitialized = true
         }
     }
 
     val selectedRuntimeLabel = runtimeOptions.firstOrNull { it.id == state.runtime }?.label.orEmpty()
-    val arm64 = selectedRuntimeLabel.contains("arm64ec", true) || runCatching {
-        state.runtime.isNotBlank() && WineInfo.fromIdentifier(context, contents, state.runtime).isArm64EC
-    }.getOrDefault(false)
+    val arm64 = remember(state.runtime, selectedRuntimeLabel, revision) {
+        selectedRuntimeLabel.contains("arm64ec", true) || (data.initialArm64 ?: runCatching {
+            state.runtime.isNotBlank() && WineInfo.fromIdentifier(context, contents, state.runtime).isArm64EC
+        }.getOrDefault(false))
+    }
 
     LaunchedEffect(arm64, editing?.id) {
         if (editing == null) {
@@ -385,16 +450,27 @@ internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -
     val wrapperEntries = remember { context.resources.getStringArray(R.array.dxwrapper_entries).toList() }
     val audioEntries = remember { context.resources.getStringArray(R.array.audio_driver_entries).toList() }
     val localeEntries = remember { listOf("Default") + context.resources.getStringArray(R.array.some_lc_all).toList() }
-    val soundFonts = remember(revision) { loadContainerSoundFontsV2(context) }
-    val gpuNames = remember { loadContainerGpuNamesV2(context) }
-    val fexPresets = remember { FEXCorePresetManager.getPresets(context).associate { it.id to it.name } }
-    val boxPresets = remember { Box64PresetManager.getPresets("box64", context).associate { it.id to it.name } }
+    val soundFonts by produceState(listOf("Disabled", MidiManager.DEFAULT_SF2_FILE), revision) {
+        value = withContext(Dispatchers.IO) { loadContainerSoundFontsV2(context) }
+    }
+    val gpuNames by produceState(listOf("Device")) {
+        value = withContext(Dispatchers.IO) { EditorGpuNames.load(context) }
+    }
+    val fexPresets by produceState<Map<String, String>>(emptyMap()) {
+        value = withContext(Dispatchers.IO) { FEXCorePresetManager.getPresets(context).associate { it.id to it.name } }
+    }
+    val boxPresets by produceState<Map<String, String>>(emptyMap()) {
+        value = withContext(Dispatchers.IO) { Box64PresetManager.getPresets("box64", context).associate { it.id to it.name } }
+    }
 
-    val catalog by produceState<SettingsCatalog?>(null, arm64, revision, state.dxvkVersion, state.vkd3dVersion, state.driverVersion) {
-        value = loadSettingsCatalog(
-            context, arm64, state.dxvkVersion, state.vkd3dVersion,
-            state.fexVersion, state.boxVersion, state.driverVersion
-        )
+    val catalog by produceState<SettingsCatalog?>(null, arm64, revision, state.dxvkVersion, state.vkd3dVersion, state.driverVersion, state.fexVersion, state.boxVersion) {
+        val dxvk = state.dxvkVersion
+        val vkd3d = state.vkd3dVersion
+        val fex = state.fexVersion
+        val box = state.boxVersion
+        val driver = state.driverVersion
+        value = loadSettingsCatalog(context, arm64, dxvk, vkd3d, fex, box, driver, refreshRemote = false)
+        value = loadSettingsCatalog(context, arm64, dxvk, vkd3d, fex, box, driver)
     }
 
     fun installRuntime(type: String, version: String, done: (String) -> Unit) {
@@ -422,7 +498,7 @@ internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -
             if (installedId == null) Toast.makeText(context, uiStr(R.string.ui_unable_to_install_1_s, option.label), Toast.LENGTH_LONG).show()
             else {
                 state.runtime = installedId
-                contents.syncContents()
+                withContext(Dispatchers.IO) { contents.syncContents() }
                 revision++
             }
         }
@@ -452,6 +528,12 @@ internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -
         }
     }
 
+    var savedMouseWarp by remember(editing) {
+        mutableStateOf(editing?.takeIf {
+            state.openGlDefaultInitialized && it.getExtra("autoMesaGlVersionOverride", "0") != "1"
+        }?.getExtra("mouseWarpOverride", "disable"))
+    }
+
     val gameDefaultsPreserved = remember(editing?.id) { booleanArrayOf(false) }
     fun saveExisting(container: Container) {
         if (!gameDefaultsPreserved[0]) {
@@ -466,6 +548,7 @@ internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -
         container.setCPUListWoW64(state.cpu32.indices.filter { state.cpu32[it] }.joinToString(","))
         container.setSyncCpuTopology(state.syncCpu)
         container.putExtra("freedrenoVersion", state.freedrenoVersion)
+        container.putExtra("gladioVersion", state.gladioVersion)
         container.setGraphicsDriver(state.graphicsDriver)
         container.setGraphicsDriverConfig(state.graphicsConfig)
         container.putExtra("displayServer", if (state.displayServer == "X++") "native" else "java")
@@ -481,6 +564,8 @@ internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -
         container.setDisplayXDynamicRange(state.displayXDynamicRange)
         container.setDisplayXPresentMode(state.displayXPresentMode)
         container.setDisplayXPrecisePresentation(state.displayXPrecisePresentation)
+        container.putExtra("nativeFpsLimit", state.fpsLimit.toString())
+        container.putExtra("nativeFpsLimiterEnabled", if (state.fpsLimit > 0) "1" else "0")
         container.putExtra("frameGenEngine", state.frameGenEngine)
         container.putExtra("frameGen", if (state.frameGenEnabled) "1" else "0")
         container.putExtra("frameGenMultiplier", state.frameGenMultiplier.toString())
@@ -509,7 +594,8 @@ internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -
         container.setBox64Preset(state.boxPreset)
         container.setFEXCoreVersion(state.fexVersion)
         container.setFEXCorePreset(state.fexPreset)
-        container.setDesktopTheme(containerDesktopThemeValueV2(state.desktopTheme, state.desktopBackground, state.wallpaperStamp))
+        container.setDesktopTheme(containerDesktopThemeValueV2(state.desktopTheme, state.desktopBackground, state.wallpaperStamp, state.desktopColor))
+        CursorTintStore.set(container, state.cursorInside, state.cursorOutline)
         container.setMidiSoundFont(state.soundFont)
         container.setLC_ALL(state.locale)
         container.putExtra("hudMode", state.hudMode.toString())
@@ -517,13 +603,32 @@ internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -
         container.putExtra("openGlDefaultInitialized", if (state.openGlDefaultInitialized) "1" else "0")
         container.putExtra("autoMesaGlVersionOverride", "0")
         container.saveData()
-        applyMouseWarp(container)
+        if (savedMouseWarp != state.mouseWarp) {
+            applyMouseWarp(container)
+            savedMouseWarp = state.mouseWarp
+        }
     }
 
-    val fingerprint = state.fingerprint()
-    LaunchedEffect(editing?.id, fingerprint, arm64) {
-        if (editing != null) runCatching { saveExisting(editing) }
+    // Keep migration writes, but do not serialize every setting merely for opening an
+    // already initialized editor. A final synchronous flush protects immediate Back.
+    val initialSaveRequired = remember(editing) {
+        editing != null && (!state.openGlDefaultInitialized ||
+            editing.getExtra("autoMesaGlVersionOverride", "0") == "1")
     }
+    val lastSaved = remember(editing) {
+        mutableStateOf(if (initialSaveRequired) null else state.fingerprint())
+    }
+    fun flushExisting() {
+        if (editing == null || !state.openGlDefaultInitialized) return
+        val current = state.fingerprint()
+        if (current != lastSaved.value) {
+            runCatching { saveExisting(editing) }.onSuccess { lastSaved.value = current }
+        }
+    }
+    val latestFlush by rememberUpdatedState { flushExisting() }
+    val fingerprint = state.fingerprint()
+    LaunchedEffect(editing?.id, fingerprint, arm64) { flushExisting() }
+    DisposableEffect(editing) { onDispose { latestFlush() } }
 
     fun createContainer() {
         if (creating || state.runtime.isBlank()) return
@@ -566,15 +671,19 @@ internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -
                 put("box64Preset", state.boxPreset)
                 put("fexcoreVersion", state.fexVersion)
                 put("fexcorePreset", state.fexPreset)
-                put("desktopTheme", containerDesktopThemeValueV2(state.desktopTheme, state.desktopBackground, state.wallpaperStamp))
+                put("desktopTheme", containerDesktopThemeValueV2(state.desktopTheme, state.desktopBackground, state.wallpaperStamp, state.desktopColor))
                 put("wineVersion", state.runtime)
                 put("midiSoundFont", state.soundFont)
                 put("lc_all", state.locale)
-                put("extraData", JSONObject(state.audioOptions.toMap()).put("freedrenoVersion", state.freedrenoVersion)
+                put("extraData", JSONObject(state.audioOptions.toMap()).put("freedrenoVersion", state.freedrenoVersion).put("gladioVersion", state.gladioVersion)
                     .put("builtinDecoder", state.builtinDecoder)
                     .put("softwareDecoding", if (state.softwareDecoding) "1" else "0")
                     .put("hudMode", state.hudMode.toString())
                     .put("mouseWarpOverride", state.mouseWarp)
+                    .apply {
+                        if (state.cursorInside != CursorTintStore.DEFAULT_INSIDE || state.cursorOutline != CursorTintStore.DEFAULT_OUTLINE)
+                            put("cursorColors", "${state.cursorInside and 0xffffff},${state.cursorOutline and 0xffffff}")
+                    }
                     .put("displayServer", if (state.displayServer == "X++") "native" else "java")
                     .put("useDisplayX", if (state.renderer == "DisplayX") "1" else "0")
                     .put("surfaceFormat", state.surfaceFormat)
@@ -584,6 +693,8 @@ internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -
                     .put("displayXDynamicRange", state.displayXDynamicRange)
                     .put("displayXPresentMode", state.displayXPresentMode)
                     .put("displayXPrecisePresentation", if (state.displayXPrecisePresentation) "1" else "0")
+                    .put("nativeFpsLimit", state.fpsLimit.toString())
+                    .put("nativeFpsLimiterEnabled", if (state.fpsLimit > 0) "1" else "0")
                     .put("frameGenEngine", state.frameGenEngine)
                     .put("frameGen", if (state.frameGenEnabled) "1" else "0")
                     .put("frameGenMultiplier", state.frameGenMultiplier.toString())
@@ -608,13 +719,34 @@ internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -
 
     val runtimeChoices = if (editing == null) runtimeOptions else runtimeOptions.filter { it.id == state.runtime }
 
+    val wallpaperScope = rememberCoroutineScope()
+    var importingWallpaper by remember { mutableStateOf(false) }
+    val wallpaperPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) wallpaperScope.launch {
+            importingWallpaper = true
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { WineThemeManager.importWallpaper(context, uri) }
+                }
+                result.onSuccess { stamp ->
+                    state.desktopBackground = "Image"
+                    state.wallpaperStamp = stamp
+                }.onFailure {
+                    Toast.makeText(context, uiStr(R.string.ui_unable_to_set_wallpaper_image), Toast.LENGTH_SHORT).show()
+                }
+            } finally { importingWallpaper = false }
+        }
+    }
+
+    val pageStates = remember { mutableMapOf<String, LazyListState>() }
+    val pageScroll = pageStates.getOrPut(category) { LazyListState() }
     Scaffold(
         modifier = Modifier.fillMaxSize().imePadding(),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 title = { Text(if (editing == null) uiStr(R.string.ui_new_container) else state.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, null) } }
+                navigationIcon = { IconButton(onClick = { flushExisting(); onBack() }) { Icon(Icons.Outlined.ArrowBack, null) } }
             )
         },
         bottomBar = {
@@ -646,82 +778,56 @@ internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(10.dp),
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        item {
-                            Text(
-                                uiStr(R.string.ui_container_settings),
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(8.dp)
-                            )
-                        }
-                        items(categories) { item -> ContainerNavItemV2(item, category == item) { category = item } }
+                        Text(
+                            uiStr(R.string.ui_container_settings),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                        EditorCategoryStrip(categories.map { EditorCategory(it, uiOptionLabel(it)) }, category, vertical = true, onSelect = { category = it })
                     }
                 }
                 LazyColumn(
                     Modifier.weight(1f).fillMaxHeight(),
+                    state = pageScroll,
                     contentPadding = PaddingValues(bottom = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    item(category) {
-                        ContainerCategoryV2(
-                            category, state, runtimeChoices, arm64, screenEntries, graphicsEntries,
-                            wrapperEntries, audioEntries, localeEntries, soundFonts, gpuNames, fexPresets,
-                            boxPresets, catalog, installing, ::installWine, ::installDriver, ::installRuntime
-                        )
-                    }
+                    ContainerCategoryV2(
+                        category, state, runtimeChoices, arm64, screenEntries, graphicsEntries,
+                        wrapperEntries, audioEntries, localeEntries, soundFonts, gpuNames, fexPresets,
+                        boxPresets, catalog, installing, ::installWine, ::installDriver, ::installRuntime,
+                        context, importingWallpaper, { wallpaperPicker.launch("image/*") }
+                    )
                 }
             }
         } else {
             Column(Modifier.fillMaxSize().padding(padding)) {
-                LazyRow(
-                    Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    items(categories) { item -> ContainerNavItemV2(item, category == item) { category = item } }
-                }
+                EditorCategoryStrip(categories.map { EditorCategory(it, uiOptionLabel(it)) }, category, vertical = false, onSelect = { category = it })
                 LazyColumn(
                     Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                    state = pageScroll,
                     contentPadding = PaddingValues(bottom = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    item(category) {
-                        ContainerCategoryV2(
-                            category, state, runtimeChoices, arm64, screenEntries, graphicsEntries,
-                            wrapperEntries, audioEntries, localeEntries, soundFonts, gpuNames, fexPresets,
-                            boxPresets, catalog, installing, ::installWine, ::installDriver, ::installRuntime
-                        )
-                    }
+                    ContainerCategoryV2(
+                        category, state, runtimeChoices, arm64, screenEntries, graphicsEntries,
+                        wrapperEntries, audioEntries, localeEntries, soundFonts, gpuNames, fexPresets,
+                        boxPresets, catalog, installing, ::installWine, ::installDriver, ::installRuntime,
+                        context, importingWallpaper, { wallpaperPicker.launch("image/*") }
+                    )
                 }
             }
         }
     }
 }
 
-@Composable
-private fun ContainerNavItemV2(label: String, selected: Boolean, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        color = if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
-    ) {
-        Text(
-            uiOptionLabel(label),
-            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-        )
-    }
-}
-
 @Suppress("LongParameterList")
-@Composable
-private fun ContainerCategoryV2(
+private fun LazyListScope.ContainerCategoryV2(
     category: String,
     s: ContainerEditorStateV2,
     runtimes: List<WineRuntimeOption>,
@@ -739,393 +845,470 @@ private fun ContainerCategoryV2(
     installing: Set<String>,
     installWine: (WineRuntimeOption) -> Unit,
     installDriver: (DriverOption) -> Unit,
-    installRuntime: (String, String, (String) -> Unit) -> Unit
+    installRuntime: (String, String, (String) -> Unit) -> Unit,
+    context: Context,
+    importingWallpaper: Boolean,
+    pickWallpaper: () -> Unit
 ) {
-    val context = LocalContext.current
-    val wallpaperPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            runCatching {
-                val bitmap = ImageUtils.getBitmapFromUri(context, uri, 1280) ?: error(uiStr(R.string.ui_unable_to_decode_image))
-                val target = WineThemeManager.getUserWallpaperFile(context)
-                target.parentFile?.mkdirs()
-                if (!ImageUtils.save(bitmap, target, Bitmap.CompressFormat.PNG, 100)) error(uiStr(R.string.ui_unable_to_save_image))
-                val stamp = target.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
-                s.desktopBackground = "Image"
-                s.wallpaperStamp = stamp
-            }.onFailure {
-                Toast.makeText(context, uiStr(R.string.ui_unable_to_set_wallpaper_image), Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
     when (category) {
-        "General" -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SettingsCard {
-                SettingText(uiStr(R.string.name), s.name) { s.name = it }
-                SettingsDivider()
-                SettingWineRuntimeChoice(uiStr(R.string.ui_wine_proton), s.runtime, runtimes, installing, installWine) { s.runtime = it }
-            }
-            SettingsCard {
-                AudioDriverOptions(
-                    s.audio,
-                    audioEntries,
-                    value = { s.audioOptions[it].orEmpty() },
-                    onDriverChanged = { s.audio = it },
-                    onOptionsConfirmed = { s.audioOptions.putAll(it) }
-                )
-                SettingsDivider()
-                val hudEntries = listOf("Off", "Classic", "Modern")
-                SettingChoice(uiStr(R.string.ui_winlator_hud), hudEntries.getOrElse(s.hudMode) { "Off" }, hudEntries) {
-                    s.hudMode = hudEntries.indexOf(it).coerceAtLeast(0)
-                }
-            }
-            SettingsCard {
-                SettingToggle(uiStr(R.string.ui_dxvk_hud), !envValue(s.envVars, "DXVK_HUD").isNullOrBlank()) {
-                    s.setEnvironment(envPut(s.envVars, "DXVK_HUD", if (it) "fps,devinfo,gpuload,version" else null))
-                }
-            }
-            SettingsCard {
-                SettingChoice(uiStr(R.string.ui_locale_lc_all), localeDisplayValue(s.locale), localeEntries) {
-                    s.locale = normalizeLocaleValue(it)
-                }
-                SettingsDivider()
-                SettingChoice(uiStr(R.string.midi_sound_font), s.soundFont.ifBlank { "Disabled" }, soundFonts) {
-                    s.soundFont = if (it == "Disabled") "" else it
-                }
-                SettingsDivider()
-                SettingToggle(uiStr(R.string.ui_fullscreen_stretched), s.fullscreen) { s.fullscreen = it }
-            }
-            SettingsCard {
-                SettingChoice(uiStr(R.string.ui_desktop_theme), s.desktopTheme, listOf("Dark", "Light")) { s.desktopTheme = it }
-                SettingsDivider()
-                SettingChoice(uiStr(R.string.ui_desktop_background), s.desktopBackground, listOf("Image", "Solid Color")) { s.desktopBackground = it }
-                if (s.desktopBackground == "Image") {
+        "General" -> {
+            item(key = "general-0") {
+                SettingsCard {
+                    SettingText(uiStr(R.string.name), s.name) { s.name = it }
                     SettingsDivider()
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                uiStr(R.string.ui_wallpaper_image),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                if (s.wallpaperStamp > 0L) uiStr(R.string.ui_custom_image) else uiStr(R.string.ui_default_wallpaper),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                        TextButton(onClick = { wallpaperPicker.launch("image/*") }) {
-                            Text(if (s.wallpaperStamp > 0L) uiStr(R.string.ui_change) else uiStr(R.string.ui_choose))
-                        }
-                    }
-                }
-                SettingsDivider()
-                SettingChoice(uiStr(R.string.mouse_warp_override), s.mouseWarp, listOf("disable", "enable", "force")) { s.mouseWarp = it }
-            }
-        }
-
-        "Video" -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SettingsCard {
-                var customScreenSelected by remember {
-                    mutableStateOf(screenEntries.none { normalizeResolution(it).equals(s.screen, true) })
-                }
-                val shownScreen = if (customScreenSelected) "Custom"
-                else screenEntries.firstOrNull { normalizeResolution(it).equals(s.screen, true) } ?: "Custom"
-                SettingChoice(uiStr(R.string.screen_size), shownScreen, screenEntries) {
-                    if (it.equals("Custom", true)) {
-                        customScreenSelected = true
+                    if (s.editing == null) {
+                        SettingWineRuntimeChoice(uiStr(R.string.ui_wine_proton), s.runtime, runtimes, installing, installWine) { s.runtime = it }
                     } else {
-                        customScreenSelected = false
-                        s.screen = normalizeResolution(it)
-                    }
-                }
-                if (shownScreen == "Custom") {
-                    SettingsDivider()
-                    SettingText(uiStr(R.string.ui_custom_resolution), s.screen) { s.screen = it }
-                }
-                SettingsDivider()
-                SettingChoice(uiStr(R.string.ui_display_server), s.displayServer,
-                    listOf("X11", "X++")) { s.displayServer = it }
-                SettingsDivider()
-                SettingChoice(uiStr(R.string.ui_renderer), s.renderer, listOf("Vulkan", "EGL", "DisplayX")) {
-                    s.renderer = it
-                    s.surfaceFormat = if (it == "DisplayX") "rgba8" else "bgra8"
-                    if (it == "EGL" && s.filterMode > 1) s.filterMode = 0
-                }
-                SettingsDivider()
-                SettingChoice(
-                    uiStr(R.string.ui_surface_format),
-                    if (s.surfaceFormat == "bgra8") "BGRA" else "RGBA",
-                    listOf("RGBA", "BGRA")
-                ) { s.surfaceFormat = if (it == "BGRA") "bgra8" else "rgba8" }
-                if (s.renderer == "DisplayX") {
-                    SettingsDivider()
-                    SettingChoice(uiStr(R.string.ui_displayx_backend), if (s.trueDisplayX) "DisplayX+" else "X11", listOf("X11", "DisplayX+")) {
-                        s.trueDisplayX = it == "DisplayX+"
-                    }
-                    SettingsDivider()
-                    SettingToggle(uiStr(R.string.ui_performance_mode), s.displayXPerformanceMode) {
-                        s.displayXPerformanceMode = it
-                    }
-                    SettingsDivider()
-                    SettingToggle(uiStr(R.string.ui_present_at_refresh_rate), s.displayXPresentAtRefreshRate) {
-                        s.displayXPresentAtRefreshRate = it
-                    }
-                    SettingsDivider()
-                    SettingChoice(uiStr(R.string.ui_present_mode), s.displayXPresentMode, listOf("auto", "mailbox", "fifo")) {
-                        s.displayXPresentMode = it
-                    }
-                    if (s.trueDisplayX) {
-                        SettingsDivider()
-                        SettingChoice(uiStr(R.string.ui_dynamic_range), s.displayXDynamicRange.uppercase(), listOf("SDR", "HDR")) {
-                            s.displayXDynamicRange = it.lowercase()
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp)) {
+                            Text(uiStr(R.string.ui_wine_proton), style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(runtimes.firstOrNull { it.id == s.runtime }?.label ?: s.runtime,
+                                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                } else {
-                    if (s.renderer != "EGL") {
-                        SettingsDivider()
-                        SettingChoice(uiStr(R.string.ui_present_mode), s.rendererPresentMode, listOf("fifo", "mailbox")) {
-                            s.rendererPresentMode = it
+                }
+            }
+            item(key = "general-1") {
+                SettingsCard {
+                    AudioDriverOptions(
+                        s.audio,
+                        audioEntries,
+                        value = { s.audioOptions[it].orEmpty() },
+                        onDriverChanged = { s.audio = it },
+                        onOptionsConfirmed = { s.audioOptions.putAll(it) }
+                    )
+                    SettingsDivider()
+                    val hudEntries = listOf("Off", "Classic", "Modern", "Complete")
+                    SettingChoice(uiStr(R.string.ui_winlator_hud), hudEntries.getOrElse(s.hudMode) { "Off" }, hudEntries) {
+                        s.hudMode = hudEntries.indexOf(it).coerceAtLeast(0)
+                    }
+                }
+            }
+            item(key = "general-2") {
+                SettingsCard {
+                    SettingToggle(uiStr(R.string.ui_dxvk_hud), !envValue(s.envVars, "DXVK_HUD").isNullOrBlank()) {
+                        s.setEnvironment(envPut(s.envVars, "DXVK_HUD", if (it) "fps,devinfo,gpuload,version" else null))
+                    }
+                }
+            }
+            item(key = "general-3") {
+                SettingsCard {
+                    SettingChoice(uiStr(R.string.ui_locale_lc_all), localeDisplayValue(s.locale), localeEntries) {
+                        s.locale = normalizeLocaleValue(it)
+                    }
+                    SettingsDivider()
+                    SettingChoice(uiStr(R.string.midi_sound_font), s.soundFont.ifBlank { "Disabled" }, soundFonts) {
+                        s.soundFont = if (it == "Disabled") "" else it
+                    }
+                    SettingsDivider()
+                    SettingToggle(uiStr(R.string.ui_fullscreen_stretched), s.fullscreen) { s.fullscreen = it }
+                }
+            }
+            item(key = "general-4") {
+                SettingsCard {
+                    SettingChoice(
+                        uiStr(R.string.ui_desktop_theme),
+                        themeEntryLabel(s.desktopTheme),
+                        themeEntries(s.importedThemes)
+                    ) { s.desktopTheme = themeStateFromEntry(it) }
+                    ThemeImportRow(
+                        selectedState = s.desktopTheme,
+                        onImported = {
+                            s.importedThemes = MsstylesStore.list(context)
+                            s.desktopTheme = WineThemeManager.MSSTYLES_PREFIX + it
+                        },
+                        onRemoved = {
+                            s.importedThemes = MsstylesStore.list(context)
+                            s.desktopTheme = "Dark"
                         }
-                        catalog?.let { c ->
-                            SettingsDivider()
-                            SettingMappedChoice(uiStr(R.string.ui_renderer_driver), s.rendererDriver, c.rendererDrivers) {
-                                s.rendererDriver = it
+                    )
+                    SettingsDivider()
+                    CursorColorsEditor(s.cursorInside, s.cursorOutline) { inside, outline ->
+                        s.cursorInside = inside
+                        s.cursorOutline = outline
+                    }
+                    SettingsDivider()
+                    SettingChoice(uiStr(R.string.ui_desktop_background), s.desktopBackground, listOf("Image", "Solid Color")) { s.desktopBackground = it }
+                    if (s.desktopBackground == "Image") {
+                        SettingsDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    uiStr(R.string.ui_wallpaper_image),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    if (s.wallpaperStamp > 0L) uiStr(R.string.ui_custom_image) else uiStr(R.string.ui_default_wallpaper),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            TextButton(enabled = !importingWallpaper, onClick = pickWallpaper) {
+                                Text(if (s.wallpaperStamp > 0L) uiStr(R.string.ui_change) else uiStr(R.string.ui_choose))
                             }
                         }
+                    } else {
+                        SettingsDivider()
+                        DesktopColorEditor(s.desktopColor) { s.desktopColor = it }
                     }
                     SettingsDivider()
-                    val filters = if (s.renderer == "EGL") listOf("Bilinear", "Nearest neighbor")
-                    else listOf(
-                        "Bilinear",
-                        "Nearest neighbor",
-                        "Snapdragon Super Resolution",
-                        "AMD FidelityFX Super Resolution",
-                        "Lanczos 2 (16-tap)",
-                        "Color Boost"
-                    )
-                    SettingChoice(uiStr(R.string.ui_texture_filter), filters.getOrElse(s.filterMode) { filters.first() }, filters) {
-                        s.filterMode = filters.indexOf(it).coerceAtLeast(0)
+                    SettingChoice(uiStr(R.string.mouse_warp_override), s.mouseWarp, listOf("disable", "enable", "force")) { s.mouseWarp = it }
+                }
+            }
+        }
+
+        "Video" -> {
+            item(key = "video-0") {
+                SettingsCard {
+                    var customScreenSelected by rememberSaveable {
+                        mutableStateOf(screenEntries.none { normalizeResolution(it).equals(s.screen, true) })
+                    }
+                    val shownScreen = if (customScreenSelected) "Custom"
+                    else screenEntries.firstOrNull { normalizeResolution(it).equals(s.screen, true) } ?: "Custom"
+                    SettingChoice(uiStr(R.string.screen_size), shownScreen, screenEntries) {
+                        if (it.equals("Custom", true)) {
+                            customScreenSelected = true
+                        } else {
+                            customScreenSelected = false
+                            s.screen = normalizeResolution(it)
+                        }
+                    }
+                    if (shownScreen == "Custom") {
+                        SettingsDivider()
+                        SettingText(uiStr(R.string.ui_custom_resolution), s.screen) { s.screen = it }
+                    }
+                    SettingsDivider()
+                    SettingChoice(uiStr(R.string.ui_display_server), s.displayServer,
+                        listOf("X11", "X++")) { s.displayServer = it }
+                    SettingsDivider()
+                    SettingChoice(uiStr(R.string.ui_renderer), s.renderer, listOf("Vulkan", "EGL", "DisplayX")) {
+                        s.renderer = it
+                        s.surfaceFormat = if (it == "DisplayX") "rgba8" else "bgra8"
+                        if (it == "EGL" && s.filterMode > 1) s.filterMode = 0
+                    }
+                    if (s.displayServer == "X++" && s.renderer == "Vulkan") {
+                        SettingsDivider()
+                        val scope = rememberCoroutineScope()
+                        TextButton(enabled = s.editing != null, onClick = {
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) {
+                                    runCatching { s.editing?.let { com.winlator.cmod.widget.RenderCache.reset(context, it.id, null) } }.isSuccess
+                                }
+                                Toast.makeText(context, uiStr(if (ok) R.string.xpp_cache_reset_done else R.string.xpp_cache_reset_failed),
+                                    Toast.LENGTH_SHORT).show()
+                            }
+                        }) { Text(uiStr(R.string.render_cache_reset)) }
+                    }
+                    SettingsDivider()
+                    SettingChoice(
+                        uiStr(R.string.ui_surface_format),
+                        if (s.surfaceFormat == "bgra8") "BGRA" else "RGBA",
+                        listOf("RGBA", "BGRA")
+                    ) { s.surfaceFormat = if (it == "BGRA") "bgra8" else "rgba8" }
+                    if (s.displayServer == "X++" && s.renderer == "Vulkan") {
+                        SettingsDivider()
+                        com.winlator.cmod.ui.settings.RendererFpsOptions(s.fpsLimit, { s.fpsLimit = it })
+                    }
+                    if (s.renderer == "DisplayX") {
+                        SettingsDivider()
+                        SettingChoice(uiStr(R.string.ui_displayx_backend), if (s.trueDisplayX) "DisplayX+" else "X11", listOf("X11", "DisplayX+")) {
+                            s.trueDisplayX = it == "DisplayX+"
+                        }
+                        SettingsDivider()
+                        SettingToggle(uiStr(R.string.ui_performance_mode), s.displayXPerformanceMode) {
+                            s.displayXPerformanceMode = it
+                        }
+                        SettingsDivider()
+                        SettingToggle(uiStr(R.string.ui_present_at_refresh_rate), s.displayXPresentAtRefreshRate) {
+                            s.displayXPresentAtRefreshRate = it
+                        }
+                        SettingsDivider()
+                        SettingChoice(uiStr(R.string.ui_present_mode), s.displayXPresentMode, listOf("auto", "mailbox", "fifo")) {
+                            s.displayXPresentMode = it
+                        }
+                        if (s.trueDisplayX) {
+                            SettingsDivider()
+                            SettingChoice(uiStr(R.string.ui_dynamic_range), s.displayXDynamicRange.uppercase(), listOf("SDR", "HDR")) {
+                                s.displayXDynamicRange = it.lowercase()
+                            }
+                        }
+                    } else {
+                        if (s.renderer != "EGL") {
+                            SettingsDivider()
+                            SettingChoice(uiStr(R.string.ui_present_mode), s.rendererPresentMode, listOf("fifo", "mailbox")) {
+                                s.rendererPresentMode = it
+                            }
+                            catalog?.let { c ->
+                                SettingsDivider()
+                                SettingMappedChoice(uiStr(R.string.ui_renderer_driver), s.rendererDriver, c.rendererDrivers) {
+                                    s.rendererDriver = it
+                                }
+                            }
+                        }
+                        SettingsDivider()
+                        val filters = if (s.renderer == "EGL") listOf("Bilinear", "Nearest neighbor")
+                        else listOf(
+                            "Bilinear",
+                            "Nearest neighbor",
+                            "Snapdragon Super Resolution",
+                            "AMD FidelityFX Super Resolution",
+                            "Lanczos 2 (16-tap)",
+                            "Color Boost", "LSR"
+                        )
+                        SettingChoice(uiStr(R.string.ui_texture_filter), filters.getOrElse(s.filterMode) { filters.first() }, filters) {
+                            s.filterMode = filters.indexOf(it).coerceAtLeast(0)
+                        }
                     }
                 }
             }
             if (s.renderer == "Vulkan") {
-                FrameGenerationSettings(
-                    engine = s.frameGenEngine,
-                    onEngineChanged = { s.frameGenEngine = it },
-                    enabled = s.frameGenEnabled,
-                    multiplier = s.frameGenMultiplier,
-                    targetRate = s.frameGenTargetRate,
-                    flowScale = s.frameGenFlowScale,
-                    onEnabledChanged = { s.frameGenEnabled = it },
-                    onMultiplierChanged = { s.frameGenMultiplier = it },
-                    onTargetRateChanged = { s.frameGenTargetRate = it },
-                    onFlowScaleChanged = { s.frameGenFlowScale = it },
-                )
+                item(key = "video-1") {
+                    FrameGenerationSettings(
+                        engine = s.frameGenEngine,
+                        onEngineChanged = { s.frameGenEngine = it },
+                        enabled = s.frameGenEnabled,
+                        multiplier = s.frameGenMultiplier,
+                        targetRate = s.frameGenTargetRate,
+                        flowScale = s.frameGenFlowScale,
+                        onEnabledChanged = { s.frameGenEnabled = it },
+                        onMultiplierChanged = { s.frameGenMultiplier = it },
+                        onTargetRateChanged = { s.frameGenTargetRate = it },
+                        onFlowScaleChanged = { s.frameGenFlowScale = it },
+                    )
+                }
             }
-            SettingsCard {
-                SettingChoice(
-                    uiStr(R.string.graphics_driver),
-                    graphicsEntries.firstOrNull { StringUtils.parseIdentifier(it).equals(s.graphicsDriver, true) } ?: s.graphicsDriver,
-                    graphicsEntries
-                ) { s.selectGraphicsDriver(StringUtils.parseIdentifier(it)) }
-                if (s.graphicsDriver.equals("freedreno", true)) {
-                    SettingsDivider()
-                    SettingMappedChoice("Freedreno OpenGL", s.freedrenoVersion,
-                        com.winlator.cmod.contents.OpenGLDriverManager(context).versionLabels(s.freedrenoVersion)) { s.freedrenoVersion = it }
-                }
-                catalog?.let { c ->
-                    SettingsDivider()
-                    SettingDriverChoice(uiStr(R.string.ui_driver_version), s.driverVersion, c.drivers, installing, installDriver) {
-                        s.driverVersion = it
-                        s.graphics("version", it)
+            item(key = "video-2") {
+                SettingsCard {
+                    SettingChoice(
+                        uiStr(R.string.graphics_driver),
+                        graphicsEntries.firstOrNull { StringUtils.parseIdentifier(it).equals(s.graphicsDriver, true) } ?: s.graphicsDriver,
+                        graphicsEntries
+                    ) { s.selectGraphicsDriver(StringUtils.parseIdentifier(it)) }
+                    if (s.graphicsDriver.equals("freedreno", true)) {
+                        SettingsDivider()
+                        SettingMappedChoice("Freedreno OpenGL", s.freedrenoVersion,
+                            com.winlator.cmod.contents.OpenGLDriverManager(context).versionLabels(s.freedrenoVersion)) { s.freedrenoVersion = it }
+                    }
+                    if (s.graphicsDriver.equals("gladio", true)) {
+                        SettingsDivider()
+                        SettingMappedChoice("Gladio", s.gladioVersion,
+                            com.winlator.cmod.contents.GladioPackageManager(context).versionLabels(s.gladioVersion)) { s.gladioVersion = it }
+                    }
+                    catalog?.let { c ->
+                        SettingsDivider()
+                        SettingDriverChoice(uiStr(R.string.ui_driver_version), s.driverVersion, c.drivers, installing, installDriver) {
+                            s.driverVersion = it
+                            s.graphics("version", it)
+                        }
+                        SettingsDivider()
+                        ContainerVulkanExtensionsV2(context, s.driverVersion, s.blacklistedExtensions) {
+                            s.graphics("blacklistedExtensions", it)
+                        }
+                        SettingsDivider()
+                    }
+                    SettingChoice(uiStr(R.string.graphics_driver_vulkan_version), s.vulkanVersion, listOf("1.1", "1.2", "1.3")) {
+                        s.vulkanVersion = it; s.graphics("vulkanVersion", it)
                     }
                     SettingsDivider()
-                    ContainerVulkanExtensionsV2(context, s.driverVersion, s.blacklistedExtensions) {
-                        s.graphics("blacklistedExtensions", it)
+                    SettingChoice(uiStr(R.string.gpu_name), s.gpuName, gpuNames) { s.gpuName = it; s.graphics("gpuName", it) }
+                    SettingsDivider()
+                    SettingChoice(uiStr(R.string.max_device_memory), s.maxMemory, listOf("0", "512", "1024", "2048", "4096", "8192", "12288", "16384")) {
+                        s.maxMemory = it; s.graphics("maxDeviceMemory", it)
                     }
                     SettingsDivider()
-                }
-                SettingChoice(uiStr(R.string.graphics_driver_vulkan_version), s.vulkanVersion, listOf("1.1", "1.2", "1.3")) {
-                    s.vulkanVersion = it; s.graphics("vulkanVersion", it)
-                }
-                SettingsDivider()
-                SettingChoice(uiStr(R.string.gpu_name), s.gpuName, gpuNames) { s.gpuName = it; s.graphics("gpuName", it) }
-                SettingsDivider()
-                SettingChoice(uiStr(R.string.max_device_memory), s.maxMemory, listOf("0", "512", "1024", "2048", "4096", "8192", "12288", "16384")) {
-                    s.maxMemory = it; s.graphics("maxDeviceMemory", it)
-                }
-                SettingsDivider()
-                SettingChoice(uiStr(R.string.ui_driver_present_mode), s.driverPresentMode, listOf("mailbox", "fifo", "immediate", "relaxed")) {
-                    s.driverPresentMode = it; s.graphics("presentMode", it)
-                }
-                SettingsDivider()
-                SettingToggle(uiStr(R.string.ui_sync_frame), s.syncFrame) { s.syncFrame = it; s.graphics("syncFrame", if (it) "1" else "0") }
-                SettingsDivider()
-                SettingToggle(uiStr(R.string.ui_disable_present_wait), s.disablePresentWait) {
-                    s.disablePresentWait = it; s.graphics("disablePresentWait", if (it) "1" else "0")
-                }
-                SettingsDivider()
-                SettingChoice(uiStr(R.string.ui_resource_type), s.resourceType, listOf("auto", "dmabuf", "ahb", "opaque")) {
-                    s.resourceType = it; s.graphics("resourceType", it)
-                }
-                SettingsDivider()
-                SettingChoice(uiStr(R.string.ui_bcn_emulation), s.bcn, listOf("none", "partial", "full", "auto")) {
-                    s.bcn = it; s.graphics("bcnEmulation", it)
-                }
-                SettingsDivider()
-                SettingChoice(uiStr(R.string.ui_bcn_emulation_type), s.bcnType, listOf("software", "compute")) {
-                    s.bcnType = it; s.graphics("bcnEmulationType", it)
-                }
-                SettingsDivider()
-                SettingToggle(uiStr(R.string.ui_bcn_emulation_cache), s.bcnCache) {
-                    s.bcnCache = it; s.graphics("bcnEmulationCache", if (it) "1" else "0")
+                    SettingChoice(uiStr(R.string.ui_driver_present_mode), s.driverPresentMode, listOf("mailbox", "fifo", "immediate", "relaxed")) {
+                        s.driverPresentMode = it; s.graphics("presentMode", it)
+                    }
+                    SettingsDivider()
+                    SettingToggle(uiStr(R.string.ui_sync_frame), s.syncFrame) { s.syncFrame = it; s.graphics("syncFrame", if (it) "1" else "0") }
+                    SettingsDivider()
+                    SettingToggle(uiStr(R.string.ui_disable_present_wait), s.disablePresentWait) {
+                        s.disablePresentWait = it; s.graphics("disablePresentWait", if (it) "1" else "0")
+                    }
+                    SettingsDivider()
+                    SettingChoice(uiStr(R.string.ui_resource_type), s.resourceType, listOf("auto", "dmabuf", "ahb", "opaque")) {
+                        s.resourceType = it; s.graphics("resourceType", it)
+                    }
+                    SettingsDivider()
+                    SettingChoice(uiStr(R.string.ui_bcn_emulation), s.bcn, listOf("none", "partial", "full", "auto")) {
+                        s.bcn = it; s.graphics("bcnEmulation", it)
+                    }
+                    SettingsDivider()
+                    SettingChoice(uiStr(R.string.ui_bcn_emulation_type), s.bcnType, listOf("software", "compute")) {
+                        s.bcnType = it; s.graphics("bcnEmulationType", it)
+                    }
+                    SettingsDivider()
+                    SettingToggle(uiStr(R.string.ui_bcn_emulation_cache), s.bcnCache) {
+                        s.bcnCache = it; s.graphics("bcnEmulationCache", if (it) "1" else "0")
+                    }
                 }
             }
         }
 
-        "Compatibility" -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SettingsCard {
-                val shownWrapper = wrapperEntries.firstOrNull { StringUtils.parseIdentifier(it).equals(s.wrapper, true) } ?: s.wrapper
-                SettingChoice(uiStr(R.string.dxwrapper), shownWrapper, wrapperEntries) { s.wrapper = StringUtils.parseIdentifier(it) }
-                if (s.wrapper.contains("dxvk", true)) catalog?.let { c ->
-                    val dxvkCatalog = filterDxvkForVkd3d(c.dxvk, s.vkd3dVersion)
-                    SettingsDivider()
-                    SettingInstallChoice(uiStr(R.string.dxvk_version), s.dxvkVersion, dxvkCatalog, installing, "DXVK", { v ->
-                        installRuntime("DXVK", v) { installed -> s.selectDxvkVersion(installed) }
-                    }) { s.selectDxvkVersion(it) }
-                    SettingsDivider()
-                    SettingInstallChoice(uiStr(R.string.vkd3d_version), s.vkd3dVersion, c.vkd3d, installing, "VKD3D", { v ->
-                        installRuntime("VKD3D", v) { installed ->
-                            s.vkd3dVersion = installed
-                            s.wrapperValue("vkd3dVersion", installed)
-                            if (isVkd3dEnabled(installed) && !isDxvkCompatibleWithVkd3d(s.dxvkVersion)) {
+        "Compatibility" -> {
+            item(key = "compatibility-0") {
+                SettingsCard {
+                    val shownWrapper = wrapperEntries.firstOrNull { StringUtils.parseIdentifier(it).equals(s.wrapper, true) } ?: s.wrapper
+                    SettingChoice(uiStr(R.string.dxwrapper), shownWrapper, wrapperEntries) { s.wrapper = StringUtils.parseIdentifier(it) }
+                    if (s.wrapper.contains("dxvk", true)) catalog?.let { c ->
+                        val dxvkCatalog = filterDxvkForVkd3d(c.dxvk, s.vkd3dVersion)
+                        SettingsDivider()
+                        SettingInstallChoice(uiStr(R.string.dxvk_version), s.dxvkVersion, dxvkCatalog, installing, "DXVK", { v ->
+                            installRuntime("DXVK", v) { installed -> s.selectDxvkVersion(installed) }
+                        }) { s.selectDxvkVersion(it) }
+                        SettingsDivider()
+                        SettingInstallChoice(uiStr(R.string.vkd3d_version), s.vkd3dVersion, c.vkd3d, installing, "VKD3D", { v ->
+                            installRuntime("VKD3D", v) { installed ->
+                                s.vkd3dVersion = installed
+                                s.wrapperValue("vkd3dVersion", installed)
+                                if (isVkd3dEnabled(installed) && !isDxvkCompatibleWithVkd3d(s.dxvkVersion)) {
+                                    c.dxvk.all.firstOrNull { candidate -> isDxvkCompatibleWithVkd3d(candidate) && candidate in c.dxvk.installed }?.let(s::selectDxvkVersion)
+                                }
+                            }
+                        }) {
+                            s.vkd3dVersion = it
+                            s.wrapperValue("vkd3dVersion", it)
+                            if (isVkd3dEnabled(it) && !isDxvkCompatibleWithVkd3d(s.dxvkVersion)) {
                                 c.dxvk.all.firstOrNull { candidate -> isDxvkCompatibleWithVkd3d(candidate) && candidate in c.dxvk.installed }?.let(s::selectDxvkVersion)
                             }
                         }
-                    }) {
-                        s.vkd3dVersion = it
-                        s.wrapperValue("vkd3dVersion", it)
-                        if (isVkd3dEnabled(it) && !isDxvkCompatibleWithVkd3d(s.dxvkVersion)) {
-                            c.dxvk.all.firstOrNull { candidate -> isDxvkCompatibleWithVkd3d(candidate) && candidate in c.dxvk.installed }?.let(s::selectDxvkVersion)
+                        SettingsDivider()
+                        SettingChoice(uiStr(R.string.vkd3d_feature_level), s.vkd3dLevel, listOf("12_0", "12_1", "12_2", "11_1", "11_0", "10_1", "10_0", "9_3", "9_2", "9_1")) {
+                            s.vkd3dLevel = it; s.wrapperValue("vkd3dLevel", it)
+                        }
+                        SettingsDivider()
+                        SettingText(uiStr(R.string.frame_rate), s.frameRate) {
+                            s.frameRate = it.filter(Char::isDigit).take(4); s.wrapperValue("framerate", s.frameRate.ifBlank { "0" })
+                        }
+                        SettingsDivider()
+                        SettingToggle(uiStr(R.string.ui_max_frame_latency), s.maxFrameLatency) {
+                            s.maxFrameLatency = it; s.wrapperValue("maxFrameLatency", if (it) "1" else "0")
+                        }
+                        val asyncMode = dxvkAsyncMode(s.dxvkVersion)
+                        if (asyncMode != DxvkAsyncMode.NONE) {
+                            SettingsDivider()
+                            SettingToggle(uiStr(R.string.ui_async), s.async) { s.async = it; s.wrapperValue("async", if (it) "1" else "0") }
+                        }
+                        if (asyncMode == DxvkAsyncMode.GPL_ASYNC) {
+                            SettingsDivider()
+                            SettingToggle(uiStr(R.string.ui_async_cache), s.asyncCache) { s.asyncCache = it; s.wrapperValue("asyncCache", if (it) "1" else "0") }
+                        }
+                        SettingsDivider()
+                        DDrawWrapperChoice(s.ddrawWrapper) {
+                            s.ddrawWrapper = it; s.wrapperValue("ddrawrapper", it)
                         }
                     }
-                    SettingsDivider()
-                    SettingChoice(uiStr(R.string.vkd3d_feature_level), s.vkd3dLevel, listOf("12_0", "12_1", "12_2", "11_1", "11_0", "10_1", "10_0", "9_3", "9_2", "9_1")) {
-                        s.vkd3dLevel = it; s.wrapperValue("vkd3dLevel", it)
-                    }
-                    SettingsDivider()
-                    SettingText(uiStr(R.string.frame_rate), s.frameRate) {
-                        s.frameRate = it.filter(Char::isDigit).take(4); s.wrapperValue("framerate", s.frameRate.ifBlank { "0" })
-                    }
-                    SettingsDivider()
-                    SettingToggle(uiStr(R.string.ui_max_frame_latency), s.maxFrameLatency) {
-                        s.maxFrameLatency = it; s.wrapperValue("maxFrameLatency", if (it) "1" else "0")
-                    }
-                    val asyncMode = dxvkAsyncMode(s.dxvkVersion)
-                    if (asyncMode != DxvkAsyncMode.NONE) {
+                }
+            }
+            item(key = "compatibility-1") {
+                SettingsCard {
+                    if (arm64) {
+                        SettingChoice(uiStr(R.string.ui_32_bit_emulator), s.emulator, listOf("FEXCore", "WOWBox64")) { s.emulator = it }
+                        catalog?.let { c ->
+                            SettingsDivider()
+                            SettingInstallChoice(uiStr(R.string.fexcore_version), s.fexVersion, c.fex, installing, "FEXCore", { v ->
+                                installRuntime("FEXCore", v) { installed -> s.fexVersion = installed }
+                            }) { s.fexVersion = it }
+                        }
                         SettingsDivider()
-                        SettingToggle(uiStr(R.string.ui_async), s.async) { s.async = it; s.wrapperValue("async", if (it) "1" else "0") }
-                    }
-                    if (asyncMode == DxvkAsyncMode.GPL_ASYNC) {
+                        SettingMappedChoice(uiStr(R.string.fexcore_preset), s.fexPreset, fexPresets) { s.fexPreset = it }
                         SettingsDivider()
-                        SettingToggle(uiStr(R.string.ui_async_cache), s.asyncCache) { s.asyncCache = it; s.wrapperValue("asyncCache", if (it) "1" else "0") }
+                        SettingToggle(uiStr(R.string.ui_force_ssbs_cpu_speed_fix), s.forceSsbs) { s.forceSsbs = it }
                     }
-                    SettingsDivider()
-                    DDrawWrapperChoice(s.ddrawWrapper) {
-                        s.ddrawWrapper = it; s.wrapperValue("ddrawrapper", it)
-                    }
-                }
-            }
-            SettingsCard {
-                if (arm64) {
-                    SettingChoice(uiStr(R.string.ui_32_bit_emulator), s.emulator, listOf("FEXCore", "WOWBox64")) { s.emulator = it }
-                    catalog?.let { c ->
+                    if (!arm64 || s.emulator == "WOWBox64") {
+                        catalog?.let { c ->
+                            val type = if (arm64) "WOWBox64" else "Box64"
+                            val versions = if (arm64) c.wow else c.box
+                            if (arm64) SettingsDivider()
+                            SettingInstallChoice(uiStr(R.string.ui_1_s_version, type), s.boxVersion, versions, installing, type, { v ->
+                                installRuntime(type, v) { installed -> s.boxVersion = installed }
+                            }) { s.boxVersion = it }
+                        }
                         SettingsDivider()
-                        SettingInstallChoice(uiStr(R.string.fexcore_version), s.fexVersion, c.fex, installing, "FEXCore", { v ->
-                            installRuntime("FEXCore", v) { installed -> s.fexVersion = installed }
-                        }) { s.fexVersion = it }
+                        SettingMappedChoice(uiStr(R.string.box64_preset), s.boxPreset, boxPresets) { s.boxPreset = it }
+                    }
+                }
+            }
+        }
+
+        "Input" -> {
+            item(key = "input-0") {
+                SettingsCard {
+                    SettingToggle(uiStr(R.string.ui_exclusive_input), s.exclusive) { enabled ->
+                        s.exclusive = enabled
+                        if (!enabled) {
+                            s.xinput = true; s.dinput = true
+                        } else if (s.xinput && s.dinput) s.dinput = false
                     }
                     SettingsDivider()
-                    SettingMappedChoice(uiStr(R.string.fexcore_preset), s.fexPreset, fexPresets) { s.fexPreset = it }
-                    SettingsDivider()
-                    SettingToggle(uiStr(R.string.ui_force_ssbs_cpu_speed_fix), s.forceSsbs) { s.forceSsbs = it }
-                }
-                if (!arm64 || s.emulator == "WOWBox64") {
-                    catalog?.let { c ->
-                        val type = if (arm64) "WOWBox64" else "Box64"
-                        val versions = if (arm64) c.wow else c.box
-                        if (arm64) SettingsDivider()
-                        SettingInstallChoice(uiStr(R.string.ui_1_s_version, type), s.boxVersion, versions, installing, type, { v ->
-                            installRuntime(type, v) { installed -> s.boxVersion = installed }
-                        }) { s.boxVersion = it }
+                    SettingToggle(uiStr(R.string.ui_enable_xinput), s.xinput, s.exclusive) {
+                        s.xinput = it; if (s.exclusive && it && s.dinput) s.dinput = false
                     }
                     SettingsDivider()
-                    SettingMappedChoice(uiStr(R.string.box64_preset), s.boxPreset, boxPresets) { s.boxPreset = it }
+                    SettingToggle(uiStr(R.string.ui_enable_dinput), s.dinput, s.exclusive) {
+                        s.dinput = it; if (s.exclusive && it && s.xinput) s.xinput = false
+                    }
                 }
             }
         }
 
-        "Input" -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SettingsCard {
-                SettingToggle(uiStr(R.string.ui_exclusive_input), s.exclusive) { enabled ->
-                    s.exclusive = enabled
-                    if (!enabled) {
-                        s.xinput = true; s.dinput = true
-                    } else if (s.xinput && s.dinput) s.dinput = false
-                }
-                SettingsDivider()
-                SettingToggle(uiStr(R.string.ui_enable_xinput), s.xinput, s.exclusive) {
-                    s.xinput = it; if (s.exclusive && it && s.dinput) s.dinput = false
-                }
-                SettingsDivider()
-                SettingToggle(uiStr(R.string.ui_enable_dinput), s.dinput, s.exclusive) {
-                    s.dinput = it; if (s.exclusive && it && s.xinput) s.xinput = false
-                }
+        "Storage" -> {
+            item(key = "storage-0") {
+                DriveLettersEditorV2(
+                    initialDrives = s.drives,
+                    subtitle = uiStr(R.string.ui_changes_are_saved_with_this_container)
+                ) { s.drives = it }
             }
         }
 
-        "Storage" -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            DriveLettersEditorV2(
-                initialDrives = s.drives,
-                subtitle = uiStr(R.string.ui_changes_are_saved_with_this_container)
-            ) { s.drives = it }
+        "Environment" -> {
+            item(key = "environment-0") {
+                EnvironmentVariablesEditor(cleanContainerEnvironment(s.envVars), onChanged = { s.setEnvironment(it) })
+            }
         }
 
-        "Environment" -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            EnvironmentVariablesEditor(cleanContainerEnvironment(s.envVars), onChanged = { s.setEnvironment(it) })
-        }
-
-        else -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SettingsCard {
-                val startupEntries = listOf(
-                    "Normal (Load all services)",
-                    "Essential (Load only essential services)",
-                    "Aggressive (Stop services on startup)"
-                )
-                SettingChoice(uiStr(R.string.startup_selection), startupEntries[s.startup.coerceIn(0, 2)], startupEntries) {
-                    s.startup = startupEntries.indexOf(it).coerceAtLeast(0)
+        else -> {
+            item(key = "advanced-0") {
+                SettingsCard {
+                    val startupEntries = listOf(
+                        "Normal (Load all services)",
+                        "Essential (Load only essential services)",
+                        "Aggressive (Stop services on startup)"
+                    )
+                    SettingChoice(uiStr(R.string.startup_selection), startupEntries[s.startup.coerceIn(0, 2)], startupEntries) {
+                        s.startup = startupEntries.indexOf(it).coerceAtLeast(0)
+                    }
                 }
             }
-            SettingsCard {
-                SettingToggle(uiStr(R.string.ui_sync_cpu_topology), s.syncCpu) { s.syncCpu = it }
-                SettingsDivider()
-                CpuSelectorRow(uiStr(R.string.processor_affinity), s.cpu64) { index, checked -> s.cpu64[index] = checked }
-                SettingsDivider()
-                CpuSelectorRow(uiStr(R.string.processor_affinity_32_bit_apps), s.cpu32) { index, checked -> s.cpu32[index] = checked }
+            item(key = "advanced-1") {
+                SettingsCard {
+                    SettingToggle(uiStr(R.string.ui_sync_cpu_topology), s.syncCpu) { s.syncCpu = it }
+                    SettingsDivider()
+                    CpuSelectorRow(uiStr(R.string.processor_affinity), s.cpu64) { index, checked -> s.cpu64[index] = checked }
+                    SettingsDivider()
+                    CpuSelectorRow(uiStr(R.string.processor_affinity_32_bit_apps), s.cpu32) { index, checked -> s.cpu32[index] = checked }
+                }
             }
-            com.winlator.cmod.ui.settings.CodecsSettings(s.builtinDecoder, s.softwareDecoding,
-                { s.builtinDecoder = it }, { s.softwareDecoding = it })
-            SettingsCard { com.winlator.cmod.components.WindowsComponentsEntry(s.editing) }
-            SettingsCard {
-                containerComponentRowsV2.forEachIndexed { index, (key, label) ->
-                    val entries = listOf("Builtin (Wine)", "Native (Windows)")
-                    val selected = entries[(s.components[key] ?: 0).coerceIn(0, 1)]
-                    SettingChoice(label, selected, entries) { s.components[key] = entries.indexOf(it).coerceAtLeast(0) }
-                    if (index != containerComponentRowsV2.lastIndex) SettingsDivider()
+            item(key = "advanced-2") {
+                com.winlator.cmod.ui.settings.CodecsSettings(s.builtinDecoder, s.softwareDecoding,
+                    { s.builtinDecoder = it }, { s.softwareDecoding = it })
+            }
+            item(key = "advanced-3") {
+                SettingsCard { com.winlator.cmod.components.WindowsComponentsEntry(s.editing) }
+            }
+            item(key = "advanced-4") {
+                SettingsCard {
+                    containerComponentRowsV2.forEachIndexed { index, (key, label) ->
+                        val entries = listOf("Builtin (Wine)", "Native (Windows)")
+                        val selected = entries[(s.components[key] ?: 0).coerceIn(0, 1)]
+                        SettingChoice(label, selected, entries) { s.components[key] = entries.indexOf(it).coerceAtLeast(0) }
+                        if (index != containerComponentRowsV2.lastIndex) SettingsDivider()
+                    }
                 }
             }
         }
@@ -1139,8 +1322,11 @@ private fun ContainerVulkanExtensionsV2(
     blacklisted: String,
     onChanged: (String) -> Unit
 ) {
-    val extensions = remember(driver) {
-        runCatching { GPUInformation.enumerateExtensions(driver, context).toList().sorted() }.getOrDefault(emptyList())
+    val extensions by produceState<List<String>>(emptyList(), driver) {
+        value = emptyList()
+        value = withContext(Dispatchers.IO) {
+            runCatching { GPUInformation.enumerateExtensions(driver, context).toList().sorted() }.getOrDefault(emptyList())
+        }
     }
     if (extensions.isEmpty()) {
         SettingText(uiStr(R.string.ui_disabled_vulkan_extensions), blacklisted, 2) { onChanged(it.replace(" ", "")) }
@@ -1159,14 +1345,14 @@ private fun ContainerVulkanExtensionsV2(
         val selected = remember(blacklisted, open, extensions) {
             mutableStateListOf<String>().apply { addAll(extensions.filter { it !in disabled }) }
         }
-        AlertDialog(
+        EditorAlertDialog(
             onDismissRequest = { open = false },
             confirmButton = {
-                TextButton(onClick = {
+                Button(onClick = {
                     onChanged(extensions.filterNot { it in selected }.joinToString(",")); open = false
                 }) { Text(uiStr(R.string.ui_done)) }
             },
-            dismissButton = { TextButton(onClick = { open = false }) { Text(uiStr(R.string.cancel)) } },
+            dismissButton = { OutlinedButton(onClick = { open = false }) { Text(uiStr(R.string.cancel)) } },
             title = { Text(uiStr(R.string.ui_vulkan_extensions)) },
             text = {
                 LazyColumn(Modifier.heightIn(max = 460.dp)) {
@@ -1185,18 +1371,6 @@ private fun ContainerVulkanExtensionsV2(
             }
         )
     }
-}
-
-private fun loadContainerGpuNamesV2(context: Context): List<String> {
-    val result = linkedSetOf("Device")
-    runCatching {
-        val array = JSONArray(FileUtils.readString(context, "gpu_cards.json"))
-        for (index in 0 until array.length()) {
-            val name = array.optJSONObject(index)?.optString("name").orEmpty()
-            if (name.isNotBlank()) result.add(name)
-        }
-    }
-    return result.toList()
 }
 
 private fun loadContainerSoundFontsV2(context: Context): List<String> {
@@ -1219,11 +1393,11 @@ private fun serializeContainerComponentsV2(values: Map<String, Int>): String = c
     "$key=${values[key] ?: 0}"
 }
 
-private fun containerDesktopThemeValueV2(theme: String, background: String, wallpaperStamp: Long): String {
-    val themeId = if (theme.equals("Light", true)) WineThemeManager.Theme.LIGHT else WineThemeManager.Theme.DARK
+private fun containerDesktopThemeValueV2(theme: String, background: String, wallpaperStamp: Long, color: Int): String {
+    val themeId = themeIdFromState(theme)
     val backgroundId = if (background.equals("Solid Color", true)) WineThemeManager.BackgroundType.COLOR else WineThemeManager.BackgroundType.IMAGE
     return if (backgroundId == WineThemeManager.BackgroundType.IMAGE)
-        "$themeId,$backgroundId,#0277bd,$wallpaperStamp"
+        "$themeId,$backgroundId,${desktopColorHex(color)},$wallpaperStamp"
     else
-        "$themeId,$backgroundId,#0277bd"
+        "$themeId,$backgroundId,${desktopColorHex(color)}"
 }

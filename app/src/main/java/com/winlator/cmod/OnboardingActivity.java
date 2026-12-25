@@ -28,6 +28,7 @@ import com.winlator.cmod.contents.ContentProfile;
 import com.winlator.cmod.contents.ContentsManager;
 import com.winlator.cmod.contents.LocalDriverArchive;
 import com.winlator.cmod.contents.RemoteDriverCatalog;
+import com.winlator.cmod.contents.ComponentCatalogCache;
 import com.winlator.cmod.core.DefaultVersion;
 import com.winlator.cmod.core.OpenGLDriverDefaults;
 import com.winlator.cmod.core.ProtonPackageManager;
@@ -84,6 +85,8 @@ public class OnboardingActivity extends AppCompatActivity {
 
     private final OkHttpClient http = new OkHttpClient();
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final ExecutorService catalogNetwork = Executors.newFixedThreadPool(3);
+    private final java.util.concurrent.atomic.AtomicInteger catalogGeneration = new java.util.concurrent.atomic.AtomicInteger();
     private final ArrayList<ComponentItem> catalog = new ArrayList<>();
     private final ArrayList<RemoteDriverCatalog.Entry> remoteDrivers = new ArrayList<>();
 
@@ -107,7 +110,6 @@ public class OnboardingActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         preferences = PreferenceManager.getDefaultSharedPreferences(this);
         contentsManager = new ContentsManager(this);
-        contentsManager.syncContents();
         adrenotoolsManager = new AdrenotoolsManager(this);
 
         componentManagerMode = getIntent().getBooleanExtra(EXTRA_COMPONENT_MANAGER, false);
@@ -125,7 +127,7 @@ public class OnboardingActivity extends AppCompatActivity {
                 coreReady,
                 coreProgress,
                 WineRuntimeGuard.isBundledMainInstalled(this),
-                WineRuntimeGuard.isInUse(this, WineInfo.MAIN_WINE_VERSION.identifier()),
+                true, // Pessimistic until the worker checks container usage.
                 componentManagerMode,
                 new OnboardingCallbacks() {
                     @Override
@@ -189,7 +191,6 @@ public class OnboardingActivity extends AppCompatActivity {
                 }
         );
 
-        syncComposeCatalog();
         loadCatalog();
         loadRemoteDrivers();
         if (!coreReady) startCoreInstallation();
@@ -197,6 +198,9 @@ public class OnboardingActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        catalogGeneration.incrementAndGet();
+        catalogNetwork.shutdownNow();
+        http.dispatcher().cancelAll();
         io.shutdownNow();
         super.onDestroy();
     }
@@ -281,30 +285,53 @@ public class OnboardingActivity extends AppCompatActivity {
         });
     }
 
+
+    private void enqueueCatalogWork(Runnable task) {
+        if (io.isShutdown()) return;
+        try { io.execute(task); }
+        catch (java.util.concurrent.RejectedExecutionException ignored) {}
+    }
+
+    // Accessed only by the serial catalog worker.
+    private String appliedProfiles;
+    private String appliedFreedreno;
+
     private void loadCatalog() {
-        io.execute(() -> {
-            try {
-                String url = preferences.getString("downloadable_contents_url", ContentsManager.REMOTE_PROFILES);
-                try (Response response = http.newCall(new Request.Builder().url(url).build()).execute()) {
-                    if (response.isSuccessful() && response.body() != null) {
-                        contentsManager.setRemoteProfiles(response.body().string());
-                    }
-                }
-            } catch (Exception ignored) {
-            }
-            try (Response response = http.newCall(new Request.Builder()
-                    .url(ContentsManager.FREEDRENO_RELEASES).build()).execute()) {
-                if (response.isSuccessful() && response.body() != null) {
-                    contentsManager.setFreedrenoReleases(response.body().string());
-                }
-            } catch (Exception error) {
-                android.util.Log.w("OnboardingActivity", "Unable to load Freedreno releases", error);
-            }
+        final String url = preferences.getString("downloadable_contents_url", ContentsManager.REMOTE_PROFILES);
+        enqueueCatalogWork(() -> {
+            String cached = ComponentCatalogCache.read(this, "profiles", url);
+            String freedreno = ComponentCatalogCache.read(this, "freedreno", ContentsManager.FREEDRENO_RELEASES);
+            if (cached != null) contentsManager.setRemoteProfiles(cached, false);
+            if (freedreno != null) contentsManager.setFreedrenoReleases(freedreno, false);
+            appliedProfiles = cached;
+            appliedFreedreno = freedreno;
             contentsManager.syncContents();
             rebuildCatalog();
-            runOnUiThread(() -> {
-                syncComposeCatalog();
-                maybeAutoInstall();
+            publishCatalogSnapshot();
+        });
+        // Network fetches are independent. Only the serial I/O worker mutates the local catalog.
+        catalogNetwork.execute(() -> {
+            String json = ComponentCatalogCache.refresh(this, "profiles", url);
+            enqueueCatalogWork(() -> {
+                if (json != null && !json.equals(appliedProfiles)) {
+                    appliedProfiles = json;
+                    contentsManager.setRemoteProfiles(json);
+                    rebuildCatalog();
+                    publishCatalogSnapshot();
+                }
+                runOnUiThread(() -> { if (!isDestroyed()) maybeAutoInstall(); });
+            });
+        });
+        catalogNetwork.execute(() -> {
+            String json = ComponentCatalogCache.refresh(this, "freedreno", ContentsManager.FREEDRENO_RELEASES);
+            enqueueCatalogWork(() -> {
+                if (json != null && !json.equals(appliedFreedreno)) {
+                    appliedFreedreno = json;
+                    contentsManager.setFreedrenoReleases(json);
+                    rebuildCatalog();
+                    publishCatalogSnapshot();
+                }
+                runOnUiThread(() -> { if (!isDestroyed()) maybeAutoInstall(); });
             });
         });
     }
@@ -315,7 +342,13 @@ public class OnboardingActivity extends AppCompatActivity {
         Map<String, ComponentItem> newest = new HashMap<>();
 
         for (ContentProfile.ContentType type : ContentProfile.ContentType.values()) {
-            for (ContentProfile profile : contentsManager.getProfiles(type)) {
+            Map<String, ContentProfile> installedByVersion = new HashMap<>();
+            for (ContentProfile installed : contentsManager.getInstalledProfiles(type)) {
+                installedByVersion.put(installed.verCode + ":" + installed.verName, installed);
+            }
+            List<ContentProfile> profiles = contentsManager.getProfiles(type);
+            if (profiles == null) continue;
+            for (ContentProfile profile : profiles) {
                 String typeName = displayType(type);
                 if (typeName.isEmpty() || profile.verName == null || profile.verName.isEmpty()) continue;
                 ComponentItem item = new ComponentItem();
@@ -324,8 +357,9 @@ public class OnboardingActivity extends AppCompatActivity {
                 item.name = profile.verName;
                 item.versionCode = profile.verCode;
                 item.url = profile.remoteUrl;
-                item.installed = isInstalled(profile);
-                item.entryName = item.installed ? installedEntryName(type, profile) : "";
+                ContentProfile installed = installedByVersion.get(profile.verCode + ":" + profile.verName);
+                item.installed = installed != null;
+                item.entryName = installed == null ? "" : ContentsManager.getEntryName(installed);
                 String key = typeName + ":" + profile.verCode + ":" + profile.verName;
                 if (!seen.add(key)) continue;
                 rebuilt.add(item);
@@ -417,13 +451,23 @@ public class OnboardingActivity extends AppCompatActivity {
     }
 
     private void syncComposeCatalog() {
-        if (composeController == null) return;
+        enqueueCatalogWork(this::publishCatalogSnapshot);
+    }
+
+    private void publishCatalogSnapshot() {
+        if (composeController == null || io.isShutdown()) return;
+        int generation = catalogGeneration.incrementAndGet();
+        Set<String> usedRuntimes = new HashSet<>();
+        com.winlator.cmod.container.ContainerManager manager = new com.winlator.cmod.container.ContainerManager(this);
+        for (com.winlator.cmod.container.Container container : manager.getContainers()) {
+            usedRuntimes.add(container.getWineVersion());
+        }
         ArrayList<OnboardingComponent> ui = new ArrayList<>();
         synchronized (catalog) {
             for (ComponentItem item : catalog) {
                 String runtime = (item.type.equals("Wine") || item.type.equals("Proton")) && item.installed
                         ? item.entryName : null;
-                boolean inUse = runtime != null && !runtime.isEmpty() && WineRuntimeGuard.isInUse(this, runtime);
+                boolean inUse = runtime != null && usedRuntimes.contains(runtime);
                 ui.add(new OnboardingComponent(
                         componentId(item),
                         item.type,
@@ -456,8 +500,13 @@ public class OnboardingActivity extends AppCompatActivity {
                 ));
             }
         }
-        composeController.setComponents(ui);
-        refreshBundledRuntimeState();
+        boolean bundledInstalled = WineRuntimeGuard.isBundledMainInstalled(this);
+        boolean bundledInUse = usedRuntimes.contains(WineInfo.MAIN_WINE_VERSION.identifier());
+        runOnUiThread(() -> {
+            if (isDestroyed() || generation != catalogGeneration.get() || composeController == null) return;
+            composeController.setComponents(ui);
+            composeController.updateBundledRuntime(bundledInstalled, bundledInUse);
+        });
     }
 
     private String componentDisplayName(ComponentItem item) {
@@ -629,11 +678,21 @@ public class OnboardingActivity extends AppCompatActivity {
     }
 
     private void finishInstall(String id, String error) {
-        contentsManager.syncContents();
-        installBusy = false;
-        composeController.setInstallBusy(null, false);
-        syncComposeCatalog();
-        if (error != null) Toast.makeText(this, error, Toast.LENGTH_LONG).show();
+        enqueueCatalogWork(() -> {
+            try {
+                contentsManager.syncContents();
+                rebuildCatalog();
+                publishCatalogSnapshot();
+            } finally {
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    installBusy = false;
+                    composeController.setInstallBusy(null, false);
+                    if (error != null) Toast.makeText(this, error, Toast.LENGTH_LONG).show();
+                    maybeAutoInstall();
+                });
+            }
+        });
     }
 
     private ContentProfile findInstalledProfile(String componentId) {
@@ -711,15 +770,15 @@ public class OnboardingActivity extends AppCompatActivity {
     }
 
     private void loadRemoteDrivers() {
-        io.execute(() -> {
+        catalogNetwork.execute(() -> {
             List<RemoteDriverCatalog.Entry> loaded = RemoteDriverCatalog.load(this);
-            synchronized (remoteDrivers) {
-                remoteDrivers.clear();
-                remoteDrivers.addAll(loaded);
-            }
-            runOnUiThread(() -> {
-                syncComposeCatalog();
-                maybeAutoInstall();
+            enqueueCatalogWork(() -> {
+                synchronized (remoteDrivers) {
+                    remoteDrivers.clear();
+                    remoteDrivers.addAll(loaded);
+                }
+                publishCatalogSnapshot();
+                runOnUiThread(() -> { if (!isDestroyed()) maybeAutoInstall(); });
             });
         });
     }
@@ -832,7 +891,7 @@ public class OnboardingActivity extends AppCompatActivity {
             com.winlator.cmod.contents.DriverPackageInstaller.Result result =
                     com.winlator.cmod.contents.DriverPackageInstaller.install(this, uri);
             android.util.Log.i("DriverPackageInstaller", "Installed " + result.id
-                    + " as " + (result.freedreno ? "Freedreno OpenGL" : "AdrenoTools Vulkan"));
+                    + " as " + (result.gladio ? "Gladio OpenGL" : result.freedreno ? "Freedreno OpenGL" : "AdrenoTools Vulkan"));
             contentsManager.syncContents();
             rebuildCatalog();
             postInstallProgress("Installed " + result.id, 100);

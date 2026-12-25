@@ -32,7 +32,9 @@ int main() {
     draws[0].w=1200; record(); Check(context.vk_.pass==1,"smaller drawable needs CLEAR");
     draws[0].w=1280;
     draws.push_back({22,23,0,40,40,40,40,true,false}); record();
-    Check(context.vk_.pass==1,"multiple layers use general pass");
+    Check(context.vk_.pass==(native?2:1),"opaque full base covers output behind overlay");
+    draws[0].w=1200; record(); Check(context.vk_.pass==1,"partial base behind overlay needs CLEAR");
+    draws[0].w=1280;
     draws.pop_back();
     draws[0].ds=0; record(); Check(context.vk_.pass==1,"missing descriptor cannot discard background");
     draws[0].ds=21;
@@ -50,6 +52,13 @@ int main() {
         Check(context.vk_.pass==1,"effects need general render pass");
         Check(context.vk_.drawPipelines==std::vector<uint64_t>{effectPipelines[effect],3},"effect and cursor pipeline selection");
     }
+    context.filterMode=6; context.postFXMode=context.stretchMode=0;
+    record(true,full,0,2);
+    Check(context.vk_.drawPipelines==std::vector<uint64_t>{16,3},"LSR reconstruction then ordinary cursor");
+    record(false,full,0,2,true);
+    Check(context.vk_.pass==13 && context.vk_.drawPipelines==std::vector<uint64_t>{16},"LSR with frame generation target");
+    context.lsrPipeline=0; record(true);
+    Check(context.vk_.drawPipelines==std::vector<uint64_t>{4,3},"LSR unavailable pipeline falls back to ordinary sampling");
     context.filterMode=context.postFXMode=context.stretchMode=0;
     record(false,full,0,1,true);
     Check(context.vk_.pass==13,"frame generation must retain its own render pass");

@@ -10,12 +10,15 @@ import androidx.fragment.app.Fragment
 import com.winlator.cmod.ui.theme.WinZTheme
 
 class ContainerCreateComposeFragment : Fragment() {
+    private var initialManager: com.winlator.cmod.container.ContainerManager? = null
     companion object {
         private const val ARG_EDIT_CONTAINER_ID = "edit_container_id"
 
         @JvmStatic
-        fun forEdit(containerId: Int): ContainerCreateComposeFragment = ContainerCreateComposeFragment().apply {
+        @JvmOverloads
+        fun forEdit(containerId: Int, manager: com.winlator.cmod.container.ContainerManager? = null): ContainerCreateComposeFragment = ContainerCreateComposeFragment().apply {
             arguments = Bundle().apply { putInt(ARG_EDIT_CONTAINER_ID, containerId) }
+            initialManager = manager
         }
     }
 
@@ -46,13 +49,16 @@ class ContainerCreateComposeFragment : Fragment() {
         savedInstanceState: Bundle?
     ): View = ComposeView(requireContext()).apply {
         val editId = arguments?.getInt(ARG_EDIT_CONTAINER_ID, -1)?.takeIf { it > 0 }
+        val sourceManager = initialManager
+        initialManager = null
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         setContent {
             WinZTheme {
                 ContainerEditorV2(
                     editId = editId,
                     onBack = { parentFragmentManager.popBackStack() },
-                    onCreated = { parentFragmentManager.popBackStack() }
+                    onCreated = { parentFragmentManager.popBackStack() },
+                    initialManager = sourceManager
                 )
             }
         }

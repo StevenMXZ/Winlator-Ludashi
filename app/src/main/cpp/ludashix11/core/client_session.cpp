@@ -70,11 +70,11 @@ bool ClientSession::CompleteSetup(bool trace) {
     return true;
 }
 
-bool ClientSession::DispatchBatch(unsigned budget, bool trace) {
+bool ClientSession::DispatchBatch(unsigned budget, bool trace, std::unique_lock<std::recursive_mutex>& lock) {
     auto& screen = server.GetScreen();
     while (budget && !is_dead) {
         const auto readStart = trace ? Clock::now() : Clock::time_point{};
-        auto frame = CommandStreamReady() ? requestStream.ReadCommand(big_request) : std::span<u8>{};
+        auto frame = CommandStreamReady() ? requestStream.ReadCommand(big_request, lock) : std::span<u8>{};
         if (trace) screen.RecordInputRead(ElapsedNanoseconds(readStart));
         if (frame.empty()) return false;
 
@@ -96,14 +96,14 @@ bool ClientSession::DispatchBatch(unsigned budget, bool trace) {
     return budget == 0;
 }
 
-void ClientSession::ServiceInput() {
+void ClientSession::ServiceInput(std::unique_lock<std::recursive_mutex>& lock) {
     if (pendingImport && pendingImport->done.load(std::memory_order_acquire)) FinishDRI3Import();
 
     constexpr unsigned commandsPerTurn = 64;
     const bool trace = server.GetScreen().DiagnosticsEnabled();
     unsigned budget = commandsPerTurn;
     if (!established && !is_dead && CompleteSetup(trace)) --budget;
-    const bool usedBudget = established && DispatchBatch(budget, trace);
+    const bool usedBudget = established && DispatchBatch(budget, trace, lock);
 
     batchReplies = false;
     if (!outputWritable) FlushOutput();

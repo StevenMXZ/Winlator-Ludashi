@@ -70,7 +70,10 @@ public class ContainerManager {
                             File configFile = container.getConfigFile();
                             if (!configFile.isFile() || configFile.length() == 0) continue;
                             JSONObject data = new JSONObject(FileUtils.readString(configFile));
+                            String migratedConfig = Container.migrateFastYieldEnvironment(data)
+                                    ? data.toString() : null;
                             container.loadData(data);
+                            if (migratedConfig != null) FileUtils.writeString(configFile, migratedConfig);
                             containers.add(container);
                             maxContainerId = Math.max(maxContainerId, container.id);
                         }

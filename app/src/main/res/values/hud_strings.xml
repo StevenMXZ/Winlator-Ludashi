@@ -1,3 +1,4 @@
 <resources>
     <string name="ui_lsfg_ready">LSFG ready</string>
+    <string name="hud_complete">Complete</string>
 </resources>

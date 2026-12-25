@@ -48,7 +48,7 @@ std::span<uint8_t> RequestStream::ReadSetup() {
     return {incoming.data() + head, bytes};
 }
 
-std::span<uint8_t> RequestStream::ReadCommand(bool bigRequests) {
+std::span<uint8_t> RequestStream::ReadCommand(bool bigRequests, std::unique_lock<std::recursive_mutex>& lock) {
     if (!EnsureAvailable(sz_xReq)) return {};
     size_t words = ReadInteger<uint16_t>(incoming.data() + head + 2);
     const bool extended = words == 0;
@@ -61,7 +61,17 @@ std::span<uint8_t> RequestStream::ReadCommand(bool bigRequests) {
     }
 
     const size_t bytes = words * 4;
-    if (!EnsureAvailable(bytes)) return {};
+    if (bytes > readSize && tail - head < bytes) {
+        // Only the event loop owns this socket, receive buffer and descriptor queue.
+        // Large uploads may grow the buffer and drain several socket reads.
+        struct Relock {
+            std::unique_lock<std::recursive_mutex>& lock;
+            ~Relock() { lock.lock(); }
+        };
+        lock.unlock();
+        Relock relock{lock};
+        if (!EnsureAvailable(bytes)) return {};
+    } else if (!EnsureAvailable(bytes)) return {};
     frameEnd = head + bytes;
     auto* frame = incoming.data() + head;
     if (extended) {

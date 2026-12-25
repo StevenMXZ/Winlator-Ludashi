@@ -1,5 +1,18 @@
 package com.winlator.cmod.ui.onboarding
 
+import androidx.compose.material.icons.outlined.WineBar
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.ViewInAr
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.DeveloperBoard
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Monitor
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.CheckCircleOutline
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.layout.Box
 import com.winlator.cmod.ui.uiOptionLabel
 import com.winlator.cmod.R
 import com.winlator.cmod.ui.uiStr
@@ -19,6 +32,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.winlator.cmod.ui.settings.EditorCategory
+import com.winlator.cmod.ui.settings.EditorCategoryStrip
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -194,9 +213,19 @@ internal fun OnboardingComponentsScreen(
 ) {
     var category by rememberSaveable { mutableStateOf("Recommended") }
     val landscape = LocalConfiguration.current.screenWidthDp > LocalConfiguration.current.screenHeightDp
-    val recommendedIds = remember(all) { recommendedComponentIds(all) }
-    val visible = remember(all, category, recommendedIds) {
-        visibleComponentRows(all, category, recommendedIds)
+    val index by produceState<Pair<List<OnboardingComponent>, Map<String, List<OnboardingComponent>>>?>(null, all) {
+        value = withContext(Dispatchers.Default) {
+            val recommended = recommendedComponentIds(all)
+            all to componentCategories.associateWith { visibleComponentRows(all, it, recommended) }
+        }
+    }
+    // Keep the previously published index visible until its replacement is complete.
+    // Category changes only select a list; they never launch sorting or animate every row.
+    val visible = index?.second?.get(category).orEmpty()
+    val loadingCatalog = index == null || (index?.first?.isEmpty() == true && all.isEmpty())
+    val categoryScroll = remember { mutableMapOf<String, LazyListState>() }
+    val listState = remember(category, landscape) {
+        categoryScroll.getOrPut("$landscape:$category") { LazyListState() }
     }
     val hasInstalledRuntime = bundledInstalled.value || all.any {
         it.installed && (it.type == "Wine" || it.type == "Proton") && !it.runtimeIdentifier.isNullOrBlank()
@@ -226,12 +255,13 @@ internal fun OnboardingComponentsScreen(
             Spacer(Modifier.height(10.dp))
             ComponentList(
                 visible,
-                all.isEmpty(),
+                loadingCatalog,
                 installing,
                 installingLabel,
                 installingProgress,
                 cb,
                 Modifier.weight(1f).fillMaxWidth(),
+                listState,
                 contentPadding = PaddingValues(start = 22.dp, end = 22.dp, bottom = 12.dp)
             ) {
                 if (showBundled) item(key = "bundled-runtime") {
@@ -256,6 +286,7 @@ internal fun OnboardingComponentsScreen(
             if (managerMode) ManagerTopBar(onBack)
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
+                state = listState,
                 // Manager mode: 12dp under the 64dp top bar, same as the Containers list, so the
                 // subtitle starts at the height of the first container card (76dp).
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = if (managerMode) 12.dp else 20.dp, bottom = 20.dp),
@@ -295,16 +326,9 @@ internal fun OnboardingComponentsScreen(
                         )
                     }
                 }
-                if (all.isEmpty()) item { LoadingCard() }
-                else items(visible, key = { it.id }) {
-                    ComponentCard(
-                        it,
-                        installing == it.id,
-                        installing != null,
-                        installingLabel,
-                        installingProgress,
-                        cb
-                    )
+                if (loadingCatalog) item { LoadingCard() }
+                else items(visible, key = { it.id }, contentType = { "component" }) {
+                    ComponentCard(it, installing == it.id, installing != null, installingLabel, installingProgress, cb)
                 }
             }
         }
@@ -330,14 +354,15 @@ private fun ComponentList(
     installingProgress: Int,
     cb: OnboardingCallbacks,
     modifier: Modifier,
+    listState: LazyListState,
     contentPadding: PaddingValues = PaddingValues(bottom = 8.dp),
     header: LazyListScope.() -> Unit = {}
 ) {
-    LazyColumn(modifier, contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyColumn(modifier, state = listState, contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(7.dp)) {
         header()
         if (loading) item { LoadingCard() }
         else if (list.isEmpty()) item {
-            Surface(Modifier.fillMaxWidth(), shape = WinZShapes.Medium, color = MaterialTheme.colorScheme.surface) {
+            Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
                 Text(
                     uiStr(R.string.ui_no_components_available_in_this_category),
                     Modifier.padding(16.dp),
@@ -345,7 +370,7 @@ private fun ComponentList(
                 )
             }
         }
-        else items(list, key = { it.id }) {
+        else items(list, key = { it.id }, contentType = { "component" }) {
             ComponentCard(
                 it,
                 installing == it.id,
@@ -363,7 +388,7 @@ private fun ComponentList(
 private fun SourceSelector(compact: Boolean = false, servers: () -> Unit, local: () -> Unit) {
     Surface(
         if (compact) Modifier else Modifier.fillMaxWidth(),
-        shape = WinZShapes.Medium,
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, hairlineColor())
     ) {
@@ -453,23 +478,9 @@ private fun CategorySelector(
     contentPadding: PaddingValues = PaddingValues(0.dp),
     select: (String) -> Unit
 ) {
-    // Padding goes inside the scroll so chips scroll out to the screen edge instead of being
-    // clipped at the padded boundary.
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(contentPadding),
-        horizontalArrangement = Arrangement.spacedBy(7.dp)
-    ) {
-        componentCategories.forEach {
-            Surface(
-                onClick = { select(it) },
-                shape = WinZShapes.Small,
-                color = if (selected == it) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
-                contentColor = if (selected == it) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                border = BorderStroke(1.dp, hairlineColor())
-            ) {
-                Text(uiOptionLabel(it), Modifier.padding(horizontal = 13.dp, vertical = 8.dp), style = MaterialTheme.typography.labelLarge)
-            }
-        }
+    val entries = componentCategories.map { EditorCategory(it, uiOptionLabel(it)) }
+    Box(Modifier.padding(contentPadding)) {
+        EditorCategoryStrip(entries, selected, vertical = false, onSelect = select)
     }
 }
 
@@ -486,12 +497,12 @@ private fun CoreComponentCard(
 ) {
     Surface(
         Modifier.fillMaxWidth(),
-        shape = WinZShapes.Medium,
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, hairlineColor())
     ) {
         Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.AutoMirrored.Outlined.InsertDriveFile, null, modifier = Modifier.size(28.dp))
+            ComponentTypeIcon("Proton")
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 ScrollableName(bundledRuntimeName)
@@ -506,13 +517,7 @@ private fun CoreComponentCard(
             }
             when {
                 busy || (!ready.value && !installed) -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
-                installed -> Button(
-                    onClick = onRemove,
-                    enabled = !locked && !inUse,
-                    colors = ButtonDefaults.buttonColors(containerColor = destructiveColor(), contentColor = MaterialTheme.colorScheme.onError)
-                ) {
-                    Text(if (inUse) uiStr(R.string.ui_in_use) else uiStr(R.string.ui_delete))
-                }
+                installed -> InstalledComponentActions(inUse, true, locked, onRemove)
                 else -> Button(
                     onClick = onInstall,
                     enabled = !locked,
@@ -533,35 +538,10 @@ private fun CoreComponentCard(
 // more text and in which direction. Nothing fades when the name fits.
 @Composable
 private fun ScrollableName(text: String, modifier: Modifier = Modifier) {
-    val scroll = rememberScrollState()
-    Text(
-        text,
-        modifier = modifier
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                val fade = NAME_FADE_WIDTH.toPx().coerceAtMost(size.width / 3f)
-                if (scroll.value > 0) {
-                    drawRect(
-                        Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), startX = 0f, endX = fade),
-                        blendMode = BlendMode.DstOut
-                    )
-                }
-                if (scroll.value < scroll.maxValue) {
-                    drawRect(
-                        Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), startX = size.width - fade, endX = size.width),
-                        blendMode = BlendMode.DstOut
-                    )
-                }
-            }
-            .horizontalScroll(scroll),
-        fontWeight = FontWeight.SemiBold,
-        maxLines = 1,
-        softWrap = false
-    )
+    Text(text, modifier = modifier.horizontalScroll(rememberScrollState()),
+        fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
 }
 
-private val NAME_FADE_WIDTH = 24.dp
 
 @Composable
 private fun ComponentCard(
@@ -574,13 +554,13 @@ private fun ComponentCard(
 ) {
     Surface(
         Modifier.fillMaxWidth(),
-        shape = WinZShapes.Medium,
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, hairlineColor())
     ) {
-        Column(Modifier.padding(12.dp)) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.AutoMirrored.Outlined.InsertDriveFile, null, modifier = Modifier.size(28.dp))
+                ComponentTypeIcon(item.type)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     ScrollableName(item.name)
@@ -589,6 +569,8 @@ private fun ComponentCard(
                             "${installingLabel ?: "Installing"} • ${installingProgress}%"
                         busy -> installingLabel ?: uiStr(R.string.ui_working)
                         item.inUse -> uiStr(R.string.ui_in_use_2, item.type)
+                        item.installed && !item.removable -> item.type + " · " + uiStr(R.string.ui_built_in)
+                        item.installed -> item.type + " · " + uiStr(R.string.ui_ludashi_installed)
                         else -> item.type
                     }
                     Text(
@@ -598,31 +580,15 @@ private fun ComponentCard(
                     )
                 }
                 if (busy) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
-                else if (item.installed && item.removable) {
-                    Button(
-                        onClick = { cb.onRemove(item.id) },
-                        enabled = !locked && !item.inUse,
-                        colors = ButtonDefaults.buttonColors(containerColor = destructiveColor(), contentColor = MaterialTheme.colorScheme.onError)
-                    ) {
-                        Text(if (item.inUse) uiStr(R.string.ui_in_use) else uiStr(R.string.ui_delete))
-                    }
-                } else if (!item.installed) {
+                else if (item.installed) {
+                    InstalledComponentActions(item.inUse, item.removable, locked) { cb.onRemove(item.id) }
+                } else {
                     FilledTonalIconButton(
                         onClick = { cb.onInstall(item.id) },
                         enabled = !locked,
                         modifier = Modifier.padding(start = 8.dp).size(40.dp),
-                        shape = WinZShapes.Small
+                        shape = MaterialTheme.shapes.small
                     ) { Icon(Icons.Outlined.Download, uiStr(R.string.ui_download_2), Modifier.size(20.dp)) }
-                } else {
-                    // Built into the app: nothing to download or delete. Shown exactly like an
-                    // in-use Wine/Proton row (disabled grey button) instead of a checkmark.
-                    Button(
-                        onClick = {},
-                        enabled = false,
-                        colors = ButtonDefaults.buttonColors(containerColor = destructiveColor(), contentColor = MaterialTheme.colorScheme.onError)
-                    ) {
-                        Text(uiStr(R.string.ui_built_in))
-                    }
                 }
             }
             if (busy) {
@@ -641,10 +607,56 @@ private fun ComponentCard(
 }
 
 @Composable
+private fun ComponentTypeIcon(type: String) {
+    val icon = when (type.lowercase()) {
+        "wine", "proton" -> Icons.Outlined.WineBar
+        "dxvk" -> Icons.Outlined.Layers
+        "vkd3d" -> Icons.Outlined.ViewInAr
+        "fexcore" -> Icons.Outlined.Memory
+        "box64", "wowbox64" -> Icons.Outlined.Terminal
+        "adrenotools", "turnip" -> Icons.Outlined.DeveloperBoard
+        "freedreno" -> Icons.Outlined.Monitor
+        "alsa", "pulseaudio" -> Icons.Outlined.GraphicEq
+        else -> Icons.AutoMirrored.Outlined.InsertDriveFile
+    }
+    Surface(Modifier.size(40.dp), shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .65f)) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun InstalledComponentActions(inUse: Boolean, removable: Boolean, locked: Boolean, onRemove: () -> Unit) {
+    val expanded = remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Outlined.CheckCircleOutline, uiStr(R.string.ui_ludashi_installed),
+            Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+        if (removable) {
+            Box {
+                IconButton(onClick = { expanded.value = true }, enabled = !locked && !inUse,
+                    modifier = Modifier.size(42.dp)) {
+                    Icon(Icons.Outlined.MoreVert, uiStr(R.string.ui_ludashi_component_actions))
+                }
+                DropdownMenu(expanded = expanded.value && !locked && !inUse, onDismissRequest = { expanded.value = false }) {
+                    DropdownMenuItem(
+                        text = { Text(uiStr(R.string.ui_delete), color = destructiveColor()) },
+                        leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = destructiveColor()) },
+                        enabled = !locked && !inUse,
+                        onClick = { expanded.value = false; if (!locked && !inUse) onRemove() }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun InstallProgressCard(label: String?, progress: Int) {
     Surface(
         Modifier.fillMaxWidth(),
-        shape = WinZShapes.Medium,
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = .55f))
     ) {
@@ -680,7 +692,7 @@ private fun InstallProgressCard(label: String?, progress: Int) {
 
 @Composable
 private fun LoadingCard() {
-    Surface(Modifier.fillMaxWidth(), shape = WinZShapes.Medium, color = MaterialTheme.colorScheme.surface) {
+    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 3.dp)
             Spacer(Modifier.width(12.dp))
@@ -733,7 +745,7 @@ private fun ComponentsFooter(
             OutlinedButton(
                 onClick = back,
                 modifier = Modifier.weight(1f).height(48.dp),
-                shape = WinZShapes.Medium,
+                shape = MaterialTheme.shapes.medium,
                 colors = ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface),
                 border = BorderStroke(1.dp, hairlineColor())
             ) { Text(uiStr(R.string.ui_back)) }
@@ -741,7 +753,7 @@ private fun ComponentsFooter(
                 onClick = next,
                 enabled = nextEnabled,
                 modifier = Modifier.weight(1f).height(48.dp),
-                shape = WinZShapes.Medium,
+                shape = MaterialTheme.shapes.medium,
                 colors = ButtonDefaults.buttonColors(containerColor = controlAccentColor(), contentColor = MaterialTheme.colorScheme.onPrimary)
             ) { Text(nextLabel) }
         }

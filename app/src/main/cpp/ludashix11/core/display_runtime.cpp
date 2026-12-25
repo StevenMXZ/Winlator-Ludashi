@@ -106,10 +106,17 @@ void DisplayRuntime::RunLoop() {
             auto lock = Lock();
             timeout = screen->IdleTimeoutMs();
             pendingPresents = timeout >= 0 || screen->HasWaitingPresents();
-            // A bounded client turn may leave requests in userspace after the
-            // socket was drained. Poll epoll without sleeping in that case.
-            for (const auto& [fd, client] : clients)
-                if (client->HasPendingRequests()) { timeout = 0; break; }
+        }
+        // Only this thread changes the scheduling flags. Skip the second
+        // traversal when all clients are waiting for new socket input.
+        bool serviceBuffered = false;
+        for (const auto& [fd, client] : clients) {
+            if (client->HasPendingRequests()) {
+                serviceBuffered = true;
+                timeout = 0;
+                break;
+            }
+            serviceBuffered |= client->IsWaiting();
         }
         int count = epoll_wait(epoll_fd.Get(), events.data(), events.size(), timeout);
         if (count < 0) { if (errno == EINTR) continue; break; }
@@ -120,7 +127,7 @@ void DisplayRuntime::RunLoop() {
             try { screen->DispatchCompletions(); }
             catch (const std::exception& e) { diagnostics::Write(diagnostics::Severity::Warning, "X11 completion: {}", e.what()); }
         }
-        for (auto j = clients.begin(); j != clients.end();) {
+        for (auto j = clients.begin(); serviceBuffered && j != clients.end();) {
             // The event loop owns the client map and these scheduling flags.
             // Only the DRI3 worker's completion bit is written across threads.
             if (!j->second->HasPendingRequests() && !j->second->IsWaiting()) {
@@ -129,7 +136,7 @@ void DisplayRuntime::RunLoop() {
             }
             auto lock = Lock();
             try {
-                j->second->ServiceInput();
+                j->second->ServiceInput(lock);
                 ++j;
             } catch (const std::exception& e) {
                 diagnostics::Write(diagnostics::Severity::Warning, "X11 buffered client disconnected: {}", e.what()); j = clients.erase(j);
@@ -183,7 +190,7 @@ void DisplayRuntime::RunLoop() {
                 catch (const std::exception& e) { diagnostics::Write(diagnostics::Severity::Warning, "X11 completion: {}", e.what()); }
                 // Resume only the clients whose SYNC fence is signaled; never spin in AwaitFence.
                 for (auto j = clients.begin(); j != clients.end();) {
-                    try { if (j->second->IsWaiting()) j->second->ServiceInput(); ++j; }
+                    try { if (j->second->IsWaiting()) j->second->ServiceInput(lock); ++j; }
                     catch (const std::exception&) { j = clients.erase(j); }
                 }
                 continue;
@@ -191,7 +198,7 @@ void DisplayRuntime::RunLoop() {
             auto client = clients.find(fd);
             if (client == clients.end()) continue;
             try {
-                if (events[i].events & EPOLLIN) client->second->ServiceInput();
+                if (events[i].events & EPOLLIN) client->second->ServiceInput(lock);
                 if (events[i].events & EPOLLOUT) client->second->FlushOutput();
                 if (events[i].events & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) clients.erase(client);
             } catch (const std::exception& e) {

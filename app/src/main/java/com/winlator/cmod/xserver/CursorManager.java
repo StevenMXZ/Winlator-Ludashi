@@ -6,15 +6,19 @@ import java.nio.IntBuffer;
 import java.util.ArrayList;
 
 public class CursorManager extends XResourceManager {
+    private static final int HAL_PIXEL_FORMAT_RGBA_8888 = 1;
+    private static final int HAL_PIXEL_FORMAT_RGBX_8888 = 2;
     private final SparseArray<Cursor> cursors = new SparseArray<>();
+    private volatile int insideColor = -1;
+    private volatile int outlineColor = -1;
     private final DrawableManager drawableManager;
     private ArrayList<OnCursorModificationListener> listeners = new ArrayList<>();
-    
+
     public interface OnCursorModificationListener {
         default void onCreateCursor(Cursor cursor) {}
         default void onFreeCursor(Cursor cursor) {}
     };
-    
+
     public CursorManager(DrawableManager drawableManager) {
         this.drawableManager = drawableManager;
     }
@@ -52,7 +56,54 @@ public class CursorManager extends XResourceManager {
         return result;
     }
 
+    /** @param insideRgb 0xRRGGBB for the light part of Wine's cursors, @param outlineRgb 0xRRGGBB for the dark part; -1 keeps Wine's colors */
+    public void setCursorColors(int insideRgb, int outlineRgb) {
+        this.insideColor = insideRgb;
+        this.outlineColor = outlineRgb;
+    }
+
+    private static int mapColor(byte red, byte green, byte blue, int inside, int outline) {
+        int replacement = isLight(red, green, blue) ? inside : outline;
+        return replacement != -1 ? replacement : ((red & 0xff) << 16) | ((green & 0xff) << 8) | (blue & 0xff);
+    }
+
+    private static int swapRedBlue(int rgb) {
+        return (rgb & 0x00ff00) | ((rgb & 0xff) << 16) | ((rgb >> 16) & 0xff);
+    }
+
+    private static boolean isGray(byte red, byte green, byte blue) {
+        int r = red & 255, g = green & 255, b = blue & 255;
+        return Math.max(r, Math.max(g, b)) - Math.min(r, Math.min(g, b)) <= 24;
+    }
+
+    private static boolean isLight(byte red, byte green, byte blue) {
+        return ((red & 0xff) * 299 + (green & 0xff) * 587 + (blue & 0xff) * 114) / 1000 >= 128;
+    }
+
     public void recolorCursor(Cursor cursor, byte foreRed, byte foreGreen, byte foreBlue, byte backRed, byte backGreen, byte backBlue) {
+        int inside = this.insideColor;
+        int outline = this.outlineColor;
+
+        if ((inside != -1 || outline != -1) && isGray(foreRed, foreGreen, foreBlue) && isGray(backRed, backGreen, backBlue)) {
+            // drawAlphaMaskedBitmap packs colors as BGRA, so R and B are swapped when the surface is RGBA
+            int format = cursor.cursorImage.format;
+            boolean rgbaSurface = format == HAL_PIXEL_FORMAT_RGBA_8888 || format == HAL_PIXEL_FORMAT_RGBX_8888;
+
+            int fore = mapColor(foreRed, foreGreen, foreBlue, inside, outline);
+            int back = mapColor(backRed, backGreen, backBlue, inside, outline);
+            if (rgbaSurface) {
+                fore = swapRedBlue(fore);
+                back = swapRedBlue(back);
+            }
+
+            foreRed = (byte)(fore >> 16);
+            foreGreen = (byte)(fore >> 8);
+            foreBlue = (byte)fore;
+            backRed = (byte)(back >> 16);
+            backGreen = (byte)(back >> 8);
+            backBlue = (byte)back;
+        }
+
         if (cursor.maskImage != null) {
             boolean visible = !isEmptyMaskImage(cursor.maskImage);
             cursor.setVisible(visible);

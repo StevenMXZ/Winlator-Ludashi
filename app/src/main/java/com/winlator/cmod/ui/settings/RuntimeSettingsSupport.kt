@@ -1,9 +1,9 @@
 package com.winlator.cmod.ui.settings
 
+import androidx.compose.foundation.background
 import com.winlator.cmod.ui.uiOptionLabel
 import com.winlator.cmod.ui.uiStr
 import android.content.Context
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +57,7 @@ import com.winlator.cmod.contents.ContentProfile
 import com.winlator.cmod.contents.ContentVersionOrder
 import com.winlator.cmod.contents.ContentsManager
 import com.winlator.cmod.contents.RemoteDriverCatalog
+import com.winlator.cmod.contents.ComponentCatalogCache
 import com.winlator.cmod.core.DefaultVersion
 import com.winlator.cmod.core.GPUInformation
 import com.winlator.cmod.core.ProtonPackageManager
@@ -115,24 +117,21 @@ internal data class SettingsCatalog(
     val rendererDrivers: Map<String, String>
 )
 
-private suspend fun syncRemoteContents(context: Context, manager: ContentsManager) {
+private suspend fun syncRemoteContents(context: Context, manager: ContentsManager, refreshRemote: Boolean = true) {
     withContext(Dispatchers.IO) {
-        runCatching {
-            manager.syncContents()
-            val prefs = PreferenceManager.getDefaultSharedPreferences(context)
-            val url = prefs.getString("downloadable_contents_url", ContentsManager.REMOTE_PROFILES)
-                ?: ContentsManager.REMOTE_PROFILES
-            OkHttpClient().newCall(Request.Builder().url(url).build()).execute().use { response ->
-                if (response.isSuccessful) response.body?.string()?.let(manager::setRemoteProfiles)
-            }
-            manager.syncContents()
-        }
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        val url = prefs.getString("downloadable_contents_url", ContentsManager.REMOTE_PROFILES)
+            ?: ContentsManager.REMOTE_PROFILES
+        val json = if (refreshRemote) ComponentCatalogCache.refresh(context, "profiles", url)
+            else ComponentCatalogCache.read(context, "profiles", url)
+        json?.let { manager.setRemoteProfiles(it, false) }
+        manager.syncContents()
     }
 }
 
-internal suspend fun loadWineRuntimeOptions(context: Context): List<WineRuntimeOption> = withContext(Dispatchers.IO) {
+internal suspend fun loadWineRuntimeOptions(context: Context, refreshRemote: Boolean = true): List<WineRuntimeOption> = withContext(Dispatchers.IO) {
     val manager = ContentsManager(context)
-    syncRemoteContents(context, manager)
+    syncRemoteContents(context, manager, refreshRemote)
     val out = LinkedHashMap<String, WineRuntimeOption>()
 
     listOf(
@@ -219,10 +218,11 @@ internal suspend fun loadSettingsCatalog(
     selectedVkd3d: String = "",
     selectedFex: String = "",
     selectedBox: String = "",
-    selectedDriver: String = ""
+    selectedDriver: String = "",
+    refreshRemote: Boolean = true
 ): SettingsCatalog = withContext(Dispatchers.IO) {
     val manager = ContentsManager(context)
-    syncRemoteContents(context, manager)
+    syncRemoteContents(context, manager, refreshRemote)
 
     fun versions(
         type: ContentProfile.ContentType,
@@ -263,7 +263,7 @@ internal suspend fun loadSettingsCatalog(
         rendererDrivers[id] = label
         driverOptions[id.lowercase()] = DriverOption(id, label, true)
     }
-    runCatching { RemoteDriverCatalog.load(context) }.getOrNull().orEmpty().forEach { remote ->
+    runCatching { RemoteDriverCatalog.load(context, refreshRemote) }.getOrNull().orEmpty().forEach { remote ->
         val alreadyInstalled = driverOptions.values.any {
             it.id.equals(remote.name, ignoreCase = true) || it.label.equals(remote.name, ignoreCase = true)
         }
@@ -416,9 +416,13 @@ private fun settingFieldLabel(label: String): String = when (label) {
 }
 
 private fun settingChoiceEntries(label: String, entries: List<String>): List<String> =
-    if (label == uiStr(R.string.graphics_driver)) listOf("Zink", "Freedreno") else entries
+    if (label == uiStr(R.string.graphics_driver)) listOf("Zink", "Freedreno", "Gladio") else entries
 private fun settingChoiceSelected(label: String, selected: String): String =
-    if (label == uiStr(R.string.graphics_driver) && selected.equals("wrapper", ignoreCase = true)) "Zink" else selected
+    if (label == uiStr(R.string.graphics_driver)) when (com.winlator.cmod.core.OpenGLDriverSelection.normalize(selected)) {
+        "gladio" -> "Gladio"
+        "freedreno" -> "Freedreno"
+        else -> "Zink"
+    } else selected
 
 @Composable
 internal fun SettingsCard(content: @Composable () -> Unit) {
@@ -443,21 +447,24 @@ internal fun SettingsDivider() {
 @Composable
 private fun WallpaperPreview() {
     val context = LocalContext.current
-    val file = WineThemeManager.getUserWallpaperFile(context)
+    val file = remember(context) { WineThemeManager.getUserWallpaperFile(context) }
     val stamp = if (file.isFile) file.lastModified() else 0L
-    val bitmap = remember(stamp) {
-        if (file.isFile) BitmapFactory.decodeFile(file.path) else null
+    val bitmap by produceState<android.graphics.Bitmap?>(null, stamp) {
+        value = withContext(Dispatchers.IO) {
+            if (stamp > 0L) com.winlator.cmod.ui.library.LibraryImageCache.loadViewport(file.path, 1024, 512) else null
+        }
     }
 
+    val preview = remember(bitmap) { bitmap?.asImageBitmap() }
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .65f))
     ) {
-        if (bitmap != null) {
+        if (preview != null) {
             Image(
-                bitmap = bitmap.asImageBitmap(),
+                bitmap = preview,
                 contentDescription = uiStr(R.string.ui_wallpaper_preview),
                 modifier = Modifier.fillMaxWidth().height(132.dp).clip(RoundedCornerShape(12.dp)),
                 contentScale = ContentScale.Crop
@@ -508,21 +515,23 @@ internal fun SettingChoice(
                     Icon(Icons.Outlined.KeyboardArrowDown, null)
                 }
             }
-            DropdownMenu(
+            EditorOptionMenu(
                 expanded = expanded,
                 onDismissRequest = { expanded = false },
-                modifier = Modifier.widthIn(min = 220.dp, max = 420.dp).heightIn(max = 480.dp)
-            ) {
-                displayEntries.distinct().forEach { value ->
+                modifier = Modifier.widthIn(min = 220.dp, max = 420.dp).heightIn(max = 480.dp),
+                title = displayLabel, options = displayEntries.distinct(), itemKey = { it }
+            ) { value ->
                     DropdownMenuItem(
-                        text = { Text(settingDisplayLabel(value), maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                        trailingIcon = { if (value == displaySelected) Icon(Icons.Outlined.Check, null) },
+                        modifier = Modifier.background(if (value == displaySelected) MaterialTheme.colorScheme.primary.copy(alpha = .13f) else Color.Transparent, MaterialTheme.shapes.small),
+                        text = { Text(settingDisplayLabel(value), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            color = if (value == displaySelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            fontWeight = if (value == displaySelected) FontWeight.SemiBold else FontWeight.Normal) },
+                        trailingIcon = { if (value == displaySelected) Icon(Icons.Outlined.Check, null, tint = MaterialTheme.colorScheme.primary) },
                         onClick = {
                             expanded = false
                             onSelected(value)
                         }
                     )
-                }
             }
         }
         if (label == uiStr(R.string.ui_desktop_background) && selected.equals("Image", ignoreCase = true)) {
@@ -574,17 +583,17 @@ internal fun SettingWineRuntimeChoice(
                 Icon(Icons.Outlined.KeyboardArrowDown, null)
             }
         }
-        DropdownMenu(
+        EditorOptionMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            modifier = Modifier.widthIn(min = 260.dp, max = 460.dp).heightIn(max = 500.dp)
-        ) {
-            options.forEach { option ->
+            modifier = Modifier.widthIn(min = 260.dp, max = 460.dp).heightIn(max = 500.dp),
+            title = label, options = options, catalogMenu = true, searchText = { it.label }, itemKey = { it.id }
+        ) { option ->
                 val busy = "wine:${option.id}" in installing
                 DropdownMenuItem(
                     text = {
                         Column {
-                            Text(option.label, color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (option.installed) 1f else .52f))
+                            Text(option.label, color = if (option.id == selectedId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = if (option.installed) 1f else .52f), fontWeight = if (option.id == selectedId) FontWeight.SemiBold else FontWeight.Normal)
                             Text(
                                 if (option.installed) option.type else if (busy) uiStr(R.string.ui_1_s_downloading, option.type) else uiStr(R.string.ui_1_s_download, option.type),
                                 style = MaterialTheme.typography.labelSmall,
@@ -594,7 +603,7 @@ internal fun SettingWineRuntimeChoice(
                     },
                     trailingIcon = {
                         if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        else if (option.installed && option.id == selectedId) Icon(Icons.Outlined.Check, null)
+                        else if (option.installed && option.id == selectedId) Icon(Icons.Outlined.Check, null, tint = MaterialTheme.colorScheme.primary)
                     },
                     onClick = {
                         if (option.installed) {
@@ -605,7 +614,6 @@ internal fun SettingWineRuntimeChoice(
                         }
                     }
                 )
-            }
         }
     }
 }
@@ -634,24 +642,24 @@ internal fun SettingInstallChoice(
                 Icon(Icons.Outlined.KeyboardArrowDown, null)
             }
         }
-        DropdownMenu(
+        EditorOptionMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            modifier = Modifier.widthIn(min = 240.dp, max = 440.dp).heightIn(max = 480.dp)
-        ) {
-            catalog.all.forEach { value ->
+            modifier = Modifier.widthIn(min = 240.dp, max = 440.dp).heightIn(max = 480.dp),
+            title = label, options = catalog.all, catalogMenu = true, searchText = { it }, itemKey = { it }
+        ) { value ->
                 val available = catalog.installed.any { it.equals(value, ignoreCase = true) } || value == selected
                 val busy = "$prefix:$value" in installing
                 DropdownMenuItem(
                     text = {
                         Column {
-                            Text(value, color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (available) 1f else .52f))
-                            if (!available) Text(if (busy) uiStr(R.string.ui_downloading) else uiStr(R.string.ui_download_2), style = MaterialTheme.typography.labelSmall)
+                            Text(value, color = if (value == selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = if (available) 1f else .52f), fontWeight = if (value == selected) FontWeight.SemiBold else FontWeight.Normal)
+                            Text(if (available) " " else if (busy) uiStr(R.string.ui_downloading) else uiStr(R.string.ui_download_2), style = MaterialTheme.typography.labelSmall)
                         }
                     },
                     trailingIcon = {
                         if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        else if (value == selected) Icon(Icons.Outlined.Check, null)
+                        else if (value == selected) Icon(Icons.Outlined.Check, null, tint = MaterialTheme.colorScheme.primary)
                     },
                     onClick = {
                         if (available) {
@@ -662,7 +670,6 @@ internal fun SettingInstallChoice(
                         }
                     }
                 )
-            }
         }
     }
 }
@@ -697,23 +704,23 @@ internal fun SettingDriverChoice(
                 Icon(Icons.Outlined.KeyboardArrowDown, null)
             }
         }
-        DropdownMenu(
+        EditorOptionMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            modifier = Modifier.widthIn(min = 260.dp, max = 460.dp).heightIn(max = 500.dp)
-        ) {
-            options.forEach { option ->
+            modifier = Modifier.widthIn(min = 260.dp, max = 460.dp).heightIn(max = 500.dp),
+            title = label, options = options, catalogMenu = true, searchText = { it.label }, itemKey = { it.id }
+        ) { option ->
                 val busy = "driver:${option.remoteUrl ?: option.id}" in installing
                 DropdownMenuItem(
                     text = {
                         Column {
-                            Text(option.label, color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (option.installed) 1f else .52f))
-                            if (!option.installed) Text(if (busy) uiStr(R.string.ui_downloading) else uiStr(R.string.ui_download_2), style = MaterialTheme.typography.labelSmall)
+                            Text(option.label, color = if (option.id.equals(selected, ignoreCase = true)) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = if (option.installed) 1f else .52f), fontWeight = if (option.id.equals(selected, ignoreCase = true)) FontWeight.SemiBold else FontWeight.Normal)
+                            Text(if (option.installed) " " else if (busy) uiStr(R.string.ui_downloading) else uiStr(R.string.ui_download_2), style = MaterialTheme.typography.labelSmall)
                         }
                     },
                     trailingIcon = {
                         if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        else if (option.installed && option.id.equals(selected, ignoreCase = true)) Icon(Icons.Outlined.Check, null)
+                        else if (option.installed && option.id.equals(selected, ignoreCase = true)) Icon(Icons.Outlined.Check, null, tint = MaterialTheme.colorScheme.primary)
                     },
                     onClick = {
                         if (option.installed) {
@@ -724,7 +731,6 @@ internal fun SettingDriverChoice(
                         }
                     }
                 )
-            }
         }
     }
 }

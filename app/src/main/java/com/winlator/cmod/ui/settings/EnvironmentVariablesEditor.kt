@@ -1,5 +1,6 @@
 package com.winlator.cmod.ui.settings
 
+import androidx.compose.material3.Button
 import com.winlator.cmod.R
 import com.winlator.cmod.ui.uiStr
 import androidx.compose.foundation.BorderStroke
@@ -17,7 +18,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -209,15 +209,15 @@ private fun MultiEnvironmentChoice(options: List<String>, value: String, onChang
                 addAll(value.split(',').map(String::trim).filter(String::isNotEmpty))
             }
         }
-        AlertDialog(
+        EditorAlertDialog(
             onDismissRequest = { open = false },
             confirmButton = {
-                TextButton(onClick = {
+                Button(onClick = {
                     onChanged(selected.joinToString(","))
                     open = false
                 }) { Text(uiStr(R.string.ui_done)) }
             },
-            dismissButton = { TextButton(onClick = { open = false }) { Text(uiStr(R.string.cancel)) } },
+            dismissButton = { OutlinedButton(onClick = { open = false }) { Text(uiStr(R.string.cancel)) } },
             title = { Text(uiStr(R.string.ui_select_values)) },
             text = {
                 LazyColumn(Modifier.heightIn(max = 420.dp)) {
@@ -248,39 +248,5 @@ private fun AddEnvironmentVariableDialog(
     onDismiss: () -> Unit,
     onAdd: (String, String) -> Unit
 ) {
-    val available = knownEnvironmentVariables.map { it.name }
-    var name by remember { mutableStateOf(available.firstOrNull().orEmpty()) }
-    var customName by remember { mutableStateOf("") }
-    val options = available + "Custom…"
-    val selected = if (name in available) name else "Custom…"
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = {
-            TextButton(onClick = {
-                val finalName = if (selected == "Custom…") customName.trim().replace(" ", "") else name
-                if (finalName.isNotBlank() && finalName !in existing) {
-                    val spec = knownEnvironmentVariables.firstOrNull { it.name == finalName }
-                    val initial = when (spec?.kind) {
-                        EnvValueKind.CHECKBOX -> spec.options.firstOrNull().orEmpty()
-                        EnvValueKind.SELECT, EnvValueKind.NUMBER -> spec.options.firstOrNull().orEmpty()
-                        else -> ""
-                    }
-                    onAdd(finalName, initial)
-                }
-            }) { Text(uiStr(R.string.add)) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(uiStr(R.string.cancel)) } },
-        title = { Text(uiStr(R.string.ui_add_environment_variable)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SettingChoice("Variable", selected, options) { picked ->
-                    name = if (picked == "Custom…") "" else picked
-                }
-                if (selected == "Custom…") {
-                    SettingText(uiStr(R.string.name), customName) { customName = it }
-                }
-            }
-        }
-    )
+    AddVariableForm(existing, onDismiss, onAdd)
 }

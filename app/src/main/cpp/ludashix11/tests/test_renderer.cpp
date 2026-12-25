@@ -38,11 +38,11 @@ int main() {
     ludashi::x11::NativeVisualOptions options;
     renderer->VisualOptions(options);
     if (renderer->VisualState().enabled || context->filter || context->postFX || context->stretch) return 21;
-    options.filter = 4; options.postFX = 2; options.stretch = 1; options.sharpness = .75f;
+    options.filter = 6; options.postFX = 2; options.stretch = 1; options.sharpness = .75f;
     options.frameGen = true; options.frameGenCache = "imported-lossless-cache";
     options.multiplier = 3; options.flowScale = 50; options.refresh = 144.f;
     renderer->VisualOptions(options);
-    if (context->filter != 4 || context->postFX != 2 || context->stretch != 1 || context->sharpness != .75f) return 22;
+    if (context->filter != 6 || context->postFX != 2 || context->stretch != 1 || context->sharpness != .75f) return 22;
     if (!renderer->VisualState().enabled || context->multiplier != 3 || context->targetRate != 144 || context->flowScale != 50) return 23;
     context->frameGenSupported = false;
     renderer->VisualOptions(options);
@@ -64,6 +64,7 @@ int main() {
     // Hold the oldest fence unsignaled while the other slot is submitted.
     // A retirement wait holding pendingMutex would block this Draw indefinitely.
     const unsigned before = VulkanRendererContext::waits;
+    const unsigned beforeStatus = VulkanRendererContext::statusQueries;
     VulkanRendererContext::holdWait = true;
     auto retirement = std::async(std::launch::async, [&] { return renderer->WaitCompleted(1); });
     const auto deadline = std::chrono::steady_clock::now() + schedulingTimeout;
@@ -84,7 +85,7 @@ int main() {
     auto ready = retirement.get();
     VulkanRendererContext::holdWait = false;
     // Neither path may consume an unregistered second frame.
-    if (ready != 1 || !renderer->ReadyToDraw()) return 4;
+    if (ready != 1 || !renderer->ReadyToDraw() || VulkanRendererContext::statusQueries != beforeStatus) return 4;
     if (renderer->PollCompleted(1) != 1) return 5;
     if (renderer->WaitCompleted(0) || renderer->WaitCompleted(1)) return 6;
 
@@ -139,6 +140,12 @@ int main() {
     if (context->nativeFrameReady || context->nativeFrameReadyData) return 15;
     context->fences[0].Signal(); context->fences[1].Signal(); renderer->Drain();
     std::cout << "PASS: native adapter binds newest scene after blocked acquire, retains chosen frame and clears callback\n";
+    const unsigned updates = context->sceneUpdates;
+    ++frame.cursorX;
+    if (!renderer->Draw(frame) || updates != context->sceneUpdates) return 34;
+    ++frame.entries[0].x;
+    if (!renderer->Draw(frame) || updates + 1 != context->sceneUpdates || context->boundScene[0].x != 1) return 35;
+    context->fences[0].Signal(); context->fences[1].Signal(); renderer->Drain();
     context->acquireFails = true;
     if (renderer->Draw(frame, latch) || latches != 1 || context->nativeFrameReady || context->nativeFrameReadyData) return 17;
     context->acquireFails = false;
@@ -148,5 +155,17 @@ int main() {
     } catch (const std::runtime_error&) { failed = true; }
     if (!failed || context->nativeFrameReady || context->nativeFrameReadyData) return 18;
     std::cout << "PASS: failed acquire does not latch; failed preparation cannot leave a dangling callback\n";
+    // The pending slot mask alone cannot prove completion after a failed Draw.
+    context->failAfterSubmit = true;
+    try {
+        renderer->Draw(frame);
+        return 36;
+    } catch (const std::runtime_error&) {}
+    context->failAfterSubmit = false;
+    if (!renderer->Draw(frame) || context->reusedRetiredSlot) return 37;
+    context->fences[0].Signal(); context->fences[1].Signal(); renderer->Drain();
+    if (!renderer->Draw(frame) || !context->reusedRetiredSlot) return 38;
+    context->fences[0].Signal(); context->fences[1].Signal(); renderer->Drain();
+    std::cout << "PASS: retired slots bypass the fence query; unregistered submissions retain it\n";
 }
 

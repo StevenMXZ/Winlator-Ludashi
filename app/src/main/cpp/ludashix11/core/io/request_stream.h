@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <mutex>
 #include <span>
 #include <vector>
 
@@ -18,7 +19,7 @@ public:
 
     // A complete frame is valid through dispatch, until Consume().
     std::span<uint8_t> ReadSetup();
-    std::span<uint8_t> ReadCommand(bool bigRequests);
+    std::span<uint8_t> ReadCommand(bool bigRequests, std::unique_lock<std::recursive_mutex>& lock);
     void Consume();
     bool HasFollowingBytes() const { return tail > frameEnd; }
     int TakeDescriptor();

@@ -99,8 +99,7 @@ VkPipeline createOpaquePipeline(VulkanRendererContext* ctx) {
     pipelineInfo.subpass = 0;
 
     VkPipeline pipeline = VK_NULL_HANDLE;
-    VkResult result = ctx->vk_.CreateGraphicsPipelines(
-        ctx->device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline);
+    VkResult result = ctx->createGraphicsPipeline(pipelineInfo, &pipeline);
 
     ctx->vk_.DestroyShaderModule(ctx->device, frag, nullptr);
     ctx->vk_.DestroyShaderModule(ctx->device, vert, nullptr);

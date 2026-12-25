@@ -93,7 +93,8 @@ void NativeScreen::UpdateCursor(const sp<NativeDrawable>& image, s16 x, s16 y) {
     PostInvalidate();
 }
 u64 NativeScreen::SetVisualOptions(NativeVisualOptions options) {
-    options.filter = std::clamp(options.filter, 0, 5);
+    // 5 = Color Boost, 6 = LSR. Preserve the Java selector ID across JNI.
+    options.filter = std::clamp(options.filter, 0, 6);
     options.postFX = std::clamp(options.postFX, 0, 20);
     options.stretch = std::clamp(options.stretch, 0, 2);
     options.sharpness = std::isfinite(options.sharpness) ? std::clamp(options.sharpness, 0.f, 1.f) : .5f;
@@ -155,6 +156,7 @@ void NativeScreen::WindowPropertyChanged(WindowNode* window, u32 atom) {
     if (hudWindow != window->id) {
         hudWindow = window->id;
         hudFrames = 0;
+        hudLastFrame = {};
     }
 }
 bool NativeScreen::IsWindowFiltered(WindowNode* w) const {
@@ -430,21 +432,24 @@ void NativeScreen::HudFrame(u32 id) {
             ? previous->As<WindowNode>() : nullptr;
     if (active && (!active->IsAllAncestorsMapped() || IsWindowFiltered(active)))
         active = nullptr;
+    const auto now = std::chrono::steady_clock::now();
     if (active && active != anchor) {
-        // Never reset the counter because a background or child window also
-        // presents. Keep the first active Mesa renderer, just as the Java HUD
-        // retains its selected renderer window until it disappears.
-        if (tagged(active)) {
-            if (active->IsAncestorOf(window)) ++hudFrames;
-            return;
-        }
-        if (!candidateTagged) {
-            if (active->IsAncestorOf(window)) ++hudFrames;
+        // Keep counting children of the selected renderer. A mapped GL probe
+        // may publish Mesa properties without ever presenting: allow the real
+        // renderer to take over when the old source has no recent frames.
+        if (active->IsAncestorOf(window)) {
+            anchor = active;
+        } else if (!candidateTagged ||
+                   (hudFrames && now - hudLastFrame < std::chrono::seconds(1))) {
             return;
         }
     }
     if (hudWindow != anchor->id) { hudWindow = anchor->id; hudFrames = 0; }
     ++hudFrames;
+    hudLastFrame = now;
+    const auto& history = server.RendererConfig().frameHistory;
+    if (history->enabled.load(std::memory_order_relaxed)) history->Add(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count());
 }
 void NativeScreen::Present(sp<PresentTicket> ticket) {
     if (!FenceTriggered(ticket->waitFence)) { waiting.push_back(std::move(ticket)); return; }
@@ -530,6 +535,21 @@ void NativeScreen::WindowDestroyed(WindowNode& window) {
     WindowGeometryChanged(&window, 1); // Java PIXMAP_FLAG_WINDOW_DESTROYED.
     if (hudWindow == id) { hudWindow = 0; hudFrames = 0; }
     { std::lock_guard lock(state); sceneCurrent = false; }
+    // The target no longer exists: these buffers cannot be presented. Release
+    // producer fences before dropping subscriptions, so Mesa/Wine teardown
+    // cannot wait forever on a cancelled Present or the FPS limiter backlog.
+    for (const auto& ticket : waiting) if (ticket->window == id) {
+        ticket->releaseAfter = {};
+        Complete(ticket, true, PresentCompleteModeSkip);
+    }
+    for (const auto& ticket : deferredIdles) if (ticket->window == id && !ticket->idle) {
+        FinishIdle(ticket);
+        SendIdleEvent(ticket);
+    }
+    std::erase_if(deferredIdles, [](const auto& ticket) { return ticket->idle.load(); });
+    nextIdleDeadline = std::chrono::steady_clock::time_point::max();
+    for (const auto& ticket : deferredIdles)
+        nextIdleDeadline = std::min(nextIdleDeadline, ticket->releaseAfter);
     direct.erase(id);
     limiterDeadlines.erase(id);
     waiting.erase(std::remove_if(waiting.begin(), waiting.end(), [id](auto& t) { return t->window == id; }), waiting.end());
@@ -620,7 +640,7 @@ int NativeScreen::IdleTimeoutMs() const {
     const auto ms = std::chrono::ceil<std::chrono::milliseconds>(remaining).count();
     return static_cast<int>(std::min<int64_t>(ms, std::numeric_limits<int>::max()));
 }
-void NativeScreen::Complete(const sp<PresentTicket>& t, bool idleFirst) {
+void NativeScreen::Complete(const sp<PresentTicket>& t, bool idleFirst, u8 mode) {
     if (t->complete) return;
     const bool sendIdle = idleFirst && PrepareIdle(t);
     t->complete = true;
@@ -643,7 +663,7 @@ void NativeScreen::Complete(const sp<PresentTicket>& t, bool idleFirst) {
         auto& e = packet.complete;
         e.type = GenericEvent; e.extension = t->opcode; e.sequenceNumber = sub->client->Sequence();
         e.length = (sizeof(e) - 32) / 4; e.evtype = PresentCompleteNotify;
-        e.kind = PresentCompleteKindPixmap; e.mode = PresentCompleteModeCopy;
+        e.kind = PresentCompleteKindPixmap; e.mode = mode;
         e.eid = sub->id; e.window = t->window; e.serial = t->serial;
         if (completeEvent) {
             if (ust == 0) {
@@ -811,17 +831,17 @@ void NativeScreen::Worker() {
     // snapshot can go straight to SurfaceControl without a second scene copy
     // and another state-lock round trip inside Draw.
     int64_t lastDisplayXTimeline = -1;
-    const bool paceDisplayX = server.RendererConfig().backend == NativeRendererConfig::Backend::DisplayX &&
-        server.RendererConfig().presentAtRefreshRate;
+    const bool displayX = server.RendererConfig().backend == NativeRendererConfig::Backend::DisplayX;
+    const bool paceDisplayX = displayX && server.RendererConfig().presentAtRefreshRate;
     const NativeFrameLatch noLatch;
-    const NativeFrameLatch& drawLatch = server.RendererConfig().backend ==
-            NativeRendererConfig::Backend::DisplayX ? noLatch : latch;
+    const NativeFrameLatch& drawLatch = displayX ? noLatch : latch;
     for (;;) {
         NativeFrame frame; ANativeWindow* nextSurface{};
         bool changeSurface{}, changeOptions{}, changeVisual{}, fs{}, visible{}, nextHasSurface{};
         NativeVisualOptions nextVisual;
         u64 nextVisualRevision{};
-        int limit{}, selectedFrameGenEngine{}; float rate{}, zoom{};
+        bool sampleFrameGenSources{};
+        int limit{}; float rate{}, zoom{};
         {
             std::unique_lock lock(state);
             cv.wait(lock, [&] {
@@ -844,7 +864,7 @@ void NativeScreen::Worker() {
             // Select the scene under the lock returned by wait. No second slot
             // check or mutex round trip is required before claiming the frame.
             if (!recycled.empty()) { frame = std::move(recycled.back()); recycled.pop_back(); }
-            selectedFrameGenEngine = visualOptions.frameGenEngine;
+            sampleFrameGenSources = visualOptions.frameGen && visualOptions.frameGenEngine != 1;
             frame.frameGenSourceFrames = latest.frameGenSourceFrames;
             frame.entries = latest.entries;
             frame.requests.swap(latest.requests);
@@ -855,11 +875,13 @@ void NativeScreen::Worker() {
             changeSurface = std::exchange(surfaceDirty, false);
             nextHasSurface = surface != nullptr;
             if (changeSurface && surface) { nextSurface = surface; ANativeWindow_acquire(nextSurface); }
-            changeOptions = std::exchange(optionsDirty, false);
+            changeOptions = std::exchange(optionsDirty, false) || changeSurface;
             changeVisual = std::exchange(visualDirty, false) || changeSurface;
             if (changeVisual) { nextVisual = visualOptions; nextVisualRevision = visualRevision; }
-            fs = fullscreen; visible = cursorVisible; limit = fps; rate = refresh;
-            zoom = magnifierZoom;
+            if (changeOptions) {
+                fs = fullscreen; visible = cursorVisible; limit = fps; rate = refresh;
+                zoom = magnifierZoom;
+            }
         }
         bool submitted = false;
         const bool trace = DiagnosticsEnabled();
@@ -879,7 +901,9 @@ void NativeScreen::Worker() {
                 renderer->Surface(std::exchange(nextSurface, nullptr));
                 hasSurface = nextHasSurface;
             }
-            if (changeOptions) renderer->Options(fs, visible, limit, rate, zoom);
+            if (changeOptions) {
+                renderer->Options(fs, visible, limit, rate, zoom);
+            }
             if (changeVisual) {
                 // Settings can replace samplers, swapchain images and fences.
                 // Retire registered frames before invalidating those handles.
@@ -890,8 +914,8 @@ void NativeScreen::Worker() {
                 visualState = renderer->VisualState();
                 appliedVisualRevision = nextVisualRevision;
             }
-            frame.frameTimeline = displayXFrameTimeline.load(std::memory_order_relaxed);
-            if (selectedFrameGenEngine != 1)
+            if (displayX) frame.frameTimeline = displayXFrameTimeline.load(std::memory_order_relaxed);
+            if (sampleFrameGenSources)
                 frame.frameGenSourceFrames = frameGenSources.load(std::memory_order_relaxed);
             // IDLE is a Java-compatible producer acknowledgement, not an
             // eligibility flag. Already-acknowledged scenes remain drawable.
@@ -917,7 +941,15 @@ void NativeScreen::Worker() {
         }
         if (submitted) {
             lastDisplayXTimeline = frame.frameTimeline;
-            if (!frame.entries.empty()) presentedCount.fetch_add(1);
+            if (!frame.entries.empty()) {
+#ifdef LUDASHI_HOST_TEST
+                presentedCount.fetch_add(1, std::memory_order_relaxed);
+#else
+                // Android only checks whether content has ever been presented.
+                if (!presentedCount.load(std::memory_order_relaxed))
+                    presentedCount.store(1, std::memory_order_relaxed);
+#endif
+            }
         }
         {
             std::lock_guard lock(state);

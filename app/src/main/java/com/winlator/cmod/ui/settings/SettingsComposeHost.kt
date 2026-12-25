@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.outlined.Storefront
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -62,6 +64,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.preference.PreferenceManager
 import com.winlator.cmod.core.UpstreamUpdates
 import com.winlator.cmod.core.ActionsUpdateService
@@ -73,6 +76,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -144,51 +148,90 @@ interface SettingsCallbacks {
 }
 
 object SettingsComposeHost {
+    private class HostState(initial: SettingsModel?) {
+        var model by mutableStateOf(initial)
+        var loadFailed by mutableStateOf(false)
+    }
+
     @JvmStatic
-    fun create(context: Context, model: SettingsModel, callbacks: SettingsCallbacks): ComposeView {
-        val modelState = mutableStateOf(model)
+    fun create(context: Context, model: SettingsModel, callbacks: SettingsCallbacks): ComposeView =
+        createHost(context, model, callbacks, Runnable {})
+
+    @JvmStatic
+    fun createLoading(context: Context, callbacks: SettingsCallbacks, retry: Runnable): ComposeView =
+        createHost(context, null, callbacks, retry)
+
+    @JvmStatic
+    fun createWithInitial(context: Context, model: SettingsModel?, callbacks: SettingsCallbacks, retry: Runnable): ComposeView =
+        createHost(context, model, callbacks, retry)
+
+    private fun createHost(
+        context: Context, model: SettingsModel?, callbacks: SettingsCallbacks, retry: Runnable
+    ): ComposeView {
+        val state = HostState(model)
         return ComposeView(context).apply {
-            tag = modelState
+            tag = state
             setBackgroundColor(Color.TRANSPARENT)
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent { WinZTheme { SettingsScreen(modelState.value, callbacks) } }
+            setContent {
+                WinZTheme {
+                    SettingsScreen(state.model, callbacks, state.loadFailed) {
+                        state.loadFailed = false
+                        retry.run()
+                    }
+                }
+            }
         }
     }
 
     @JvmStatic
-    @Suppress("UNCHECKED_CAST")
     fun update(view: View?, model: SettingsModel) {
-        (view?.tag as? MutableState<SettingsModel>)?.value = model
+        (view?.tag as? HostState)?.let {
+            it.model = model
+            it.loadFailed = false
+        }
+    }
+
+    @JvmStatic
+    fun showLoadError(view: View?) {
+        (view?.tag as? HostState)?.loadFailed = true
     }
 }
 
 @Composable
-private fun SettingsScreen(model: SettingsModel, callbacks: SettingsCallbacks) {
+private fun SettingsScreen(
+    model: SettingsModel?, callbacks: SettingsCallbacks, loadFailed: Boolean, retry: () -> Unit
+) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val landscape = configuration.screenWidthDp > configuration.screenHeightDp
     val activity = context as? MainActivity
     var updateNotice by remember { mutableStateOf<UpstreamUpdates.AvailableUpdate?>(null) }
     var openedUpdater by remember { mutableStateOf(false) }
-    LaunchedEffect(activity) {
+    val settingsOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(activity, settingsOwner) {
         val host = activity ?: return@LaunchedEffect
-        if (ActionsUpdateService.state.value.active) return@LaunchedEffect
-        val development = PreferenceManager.getDefaultSharedPreferences(host)
-            .getBoolean("app_update_development", false)
-        try {
-            val available = UpstreamUpdates.available(host, development)
-            val prefs = PreferenceManager.getDefaultSharedPreferences(host)
-            if (available != null && !openedUpdater && !host.isFinishing && !host.isDestroyed &&
-                !ActionsUpdateService.state.value.active &&
-                ActionsUpdateService.state.value.update?.key != available.key &&
-                prefs.getString("app_update_notice_key", "") != available.key) {
-                updateNotice = available
-                prefs.edit().putString("app_update_notice_key", available.key).apply()
+        settingsOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            openedUpdater = false
+            kotlinx.coroutines.delay(150)
+            if (ActionsUpdateService.state.value.active) return@repeatOnLifecycle
+            val development = PreferenceManager.getDefaultSharedPreferences(host)
+                .getBoolean("app_update_development", false)
+            try {
+                val available = UpstreamUpdates.available(host, development)
+                val prefs = PreferenceManager.getDefaultSharedPreferences(host)
+                if (available != null && !openedUpdater && !host.isFinishing && !host.isDestroyed &&
+                    !ActionsUpdateService.state.value.active &&
+                    ActionsUpdateService.state.value.update?.key != available.key &&
+                    prefs.getString("app_update_notice_key", "") != available.key) {
+                    updateNotice = available
+                    prefs.edit().putString("app_update_notice_key", available.key).apply()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Settings stays usable offline or when the update endpoint is unavailable.
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            // Settings stays usable offline or when the update endpoint is unavailable.
         }
     }
     updateNotice?.let { available ->
@@ -232,7 +275,39 @@ private fun SettingsScreen(model: SettingsModel, callbacks: SettingsCallbacks) {
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (landscape) LandscapeMainNavigation(activity, R.id.main_menu_settings, uiStr(R.string.settings))
+        if (model == null) {
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                if (loadFailed) {
+                    TextButton(onClick = retry) { Text(stringResource(R.string.steam_cloud_retry)) }
+                } else {
+                    // Avoid flashing a progress indicator for fast reads.
+                    var showProgress by remember { mutableStateOf(false) }
+                    LaunchedEffect(Unit) {
+                        kotlinx.coroutines.delay(180)
+                        showProgress = true
+                    }
+                    if (showProgress) CircularProgressIndicator(Modifier.size(24.dp))
+                }
+            }
+            return@Column
+        }
+        val cache = activity?.navigationCache
+        val scroll = rememberLazyListState(cache?.settingsIndex ?: 0, cache?.settingsOffset ?: 0)
+        LaunchedEffect(scroll, cache) {
+            snapshotFlow { scroll.firstVisibleItemIndex to scroll.firstVisibleItemScrollOffset }
+                .collect { (index, offset) ->
+                    cache?.settingsIndex = index
+                    cache?.settingsOffset = offset
+                }
+        }
+        DisposableEffect(scroll, cache) {
+            onDispose {
+                cache?.settingsIndex = scroll.firstVisibleItemIndex
+                cache?.settingsOffset = scroll.firstVisibleItemScrollOffset
+            }
+        }
         LazyColumn(
+            state = scroll,
             modifier = Modifier.fillMaxWidth().weight(1f),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 30.dp),
             verticalArrangement = Arrangement.spacedBy(7.dp)
@@ -241,19 +316,18 @@ private fun SettingsScreen(model: SettingsModel, callbacks: SettingsCallbacks) {
             item("theme") { WinlatorThemePreferenceCard() }
             item("language") { GroupCard { AppLanguagePreference() } }
 
-            item("stores") {
-                NavigationRow(Icons.Outlined.Storefront, uiStr(R.string.steam_ui_stores), null) {
-                    context.startActivity(Intent(context, com.winlator.cmod.steam.StoresActivity::class.java))
-                }
-            }
             item("environment-title") { SectionTitle(uiStr(R.string.ui_environments)) }
-            item("components") {
-                NavigationRow(Icons.Outlined.Apps, uiStr(R.string.ui_components), null, callbacks::onOpenComponents)
-            }
-
-            item("file-manager") {
-                NavigationRow(Icons.Outlined.FolderOpen, uiStr(R.string.ui_file_manager), null) {
-                    activity?.navigateToMainDestination(R.id.main_menu_file_manager)
+            item("environment-navigation") {
+                GroupCard {
+                    NavigationRow(Icons.Outlined.Apps, uiStr(R.string.ui_components), null, callbacks::onOpenComponents)
+                    GroupDivider()
+                    NavigationRow(Icons.Outlined.FolderOpen, uiStr(R.string.ui_file_manager), null) {
+                        activity?.navigateToMainDestination(R.id.main_menu_file_manager)
+                    }
+                    GroupDivider()
+                    NavigationRow(Icons.Outlined.Memory, uiStr(R.string.ui_labs), null) {
+                        context.startActivity(Intent(context, WinlatorLabsActivity::class.java))
+                    }
                 }
             }
             item("presets-title") { SectionTitle(uiStr(R.string.ui_presets)) }
@@ -282,12 +356,25 @@ private fun SettingsScreen(model: SettingsModel, callbacks: SettingsCallbacks) {
             }
 
             item("paths-title") { SectionTitle(uiStr(R.string.ui_path_settings)) }
-            item("winlator-path") { NavigationRow(Icons.Outlined.Storage, uiStr(R.string.ui_winlator_path), model.winlatorPath, callbacks::onChooseWinlatorPath) }
-            item("shortcut-path") { NavigationRow(Icons.Outlined.FolderOpen, uiStr(R.string.ui_shortcut_export_path), model.shortcutPath, callbacks::onChooseShortcutPath) }
+            item("storage-paths") {
+                GroupCard {
+                    NavigationRow(Icons.Outlined.Storage, uiStr(R.string.ui_winlator_path), model.winlatorPath, callbacks::onChooseWinlatorPath)
+                    GroupDivider()
+                    NavigationRow(Icons.Outlined.FolderOpen, uiStr(R.string.ui_shortcut_export_path), model.shortcutPath, callbacks::onChooseShortcutPath)
+                    GroupDivider()
+                    NavigationRow(Icons.Outlined.Storage, uiStr(R.string.storage_title), null) {
+                        storage.launch(Intent(context, com.winlator.cmod.storage.StorageActivity::class.java))
+                    }
+                }
+            }
 
             item("library-title") { SectionTitle(uiStr(R.string.ui_library)) }
             item("library-artwork") {
                 GroupCard {
+                    NavigationRow(Icons.Outlined.Storefront, uiStr(R.string.steam_ui_stores), null) {
+                        context.startActivity(Intent(context, com.winlator.cmod.steam.StoresActivity::class.java))
+                    }
+                    GroupDivider()
                     ToggleRow(
                         uiStr(R.string.ui_download_game_artwork_automatically),
                         model.autoDownloadGameArtwork,
@@ -361,29 +448,19 @@ private fun SettingsScreen(model: SettingsModel, callbacks: SettingsCallbacks) {
             item("contents-url") { EditableValueCard(uiStr(R.string.ui_downloadable_contents_url), model.contentsUrl, callbacks::onContentsUrlChanged) }
 
             item("imagefs-title") { SectionTitle(stringResource(R.string.imagefs)) }
-            item("imagefs") { NavigationRow(Icons.Outlined.Refresh, stringResource(R.string.reinstall_imagefs), null, callbacks::onReinstallImageFs) }
-
-            item("storage") {
-                NavigationRow(Icons.Outlined.Storage, uiStr(R.string.storage_title), null) {
-                    storage.launch(Intent(context, com.winlator.cmod.storage.StorageActivity::class.java))
-                }
-            }
-            item("labs") {
-                NavigationRow(Icons.Outlined.Memory, uiStr(R.string.ui_labs), null) {
-                    context.startActivity(Intent(context, WinlatorLabsActivity::class.java))
-                }
-            }
+            item("imagefs") { GroupCard { NavigationRow(Icons.Outlined.Refresh, stringResource(R.string.reinstall_imagefs), null, callbacks::onReinstallImageFs) } }
 
             item("about-title") { SectionTitle(uiStr(R.string.ui_about)) }
-            item("app-updates") {
+            item("about-group") {
+                GroupCard {
                 NavigationRow(Icons.Outlined.Refresh, uiStr(R.string.ui_app_updates), uiStr(R.string.ui_check_for_upstream_updates)) {
                     openedUpdater = true
                     updateNotice = null
                     activity?.let { UpstreamUpdates.show(it) }
                 }
-            }
-            item("about") {
-                NavigationRow(Icons.Outlined.Info, uiStr(R.string.about), null) { activity?.showAboutDialog() }
+                    GroupDivider()
+                    NavigationRow(Icons.Outlined.Info, uiStr(R.string.about), null) { activity?.showAboutDialog() }
+                }
             }
         }
     }
@@ -392,9 +469,9 @@ private fun SettingsScreen(model: SettingsModel, callbacks: SettingsCallbacks) {
 @Composable
 private fun SectionTitle(text: String) {
     Text(
-        text.uppercase(),
-        modifier = Modifier.padding(start = 3.dp, top = 16.dp, bottom = 4.dp),
-        style = MaterialTheme.typography.labelMedium,
+        text,
+        modifier = Modifier.padding(start = 3.dp, top = 14.dp, bottom = 4.dp),
+        style = MaterialTheme.typography.labelLarge,
         fontWeight = FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
@@ -404,9 +481,9 @@ private fun SectionTitle(text: String) {
 private fun GroupCard(content: @Composable () -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f))
     ) { Column { content() } }
 }
 
@@ -420,15 +497,14 @@ private fun NavigationRow(icon: ImageVector, title: String, subtitle: String?, o
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        shape = MaterialTheme.shapes.small,
+        color = androidx.compose.ui.graphics.Color.Transparent
     ) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             SmallIcon(icon)
             Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+                Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -438,7 +514,7 @@ private fun NavigationRow(icon: ImageVector, title: String, subtitle: String?, o
 
 @Composable
 private fun SmallIcon(icon: ImageVector) {
-    Surface(Modifier.size(38.dp), shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+    Surface(Modifier.size(36.dp), shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .45f)) {
         Box(contentAlignment = Alignment.Center) { Icon(icon, null, modifier = Modifier.size(21.dp)) }
     }
 }
@@ -451,7 +527,7 @@ private fun ToggleRow(
     onChecked: (Boolean) -> Unit
 ) {
     Row(
-        Modifier.fillMaxWidth().padding(start = 15.dp, end = 11.dp, top = 9.dp, bottom = 9.dp),
+        Modifier.fillMaxWidth().padding(start = 15.dp, end = 11.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {

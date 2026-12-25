@@ -141,7 +141,61 @@ public final class OpenGLDriverManager {
         }
     }
 
+    private static final String[] ZINK_FALLBACK_NAMES = {
+        "libGL.so", "libGL.so.1", "libGL.so.1.5.0",
+        "libglapi.so", "libglapi.so.0", "libglapi.so.0.0.0",
+        "libgallium-24.3.0.so"
+    };
+
+    /** Keep the root ABI available to native helpers without copying the Zink payload. */
+    public static synchronized void ensureZinkFallback(Context context, File libDir) throws Exception {
+        boolean complete = true;
+        for (String name : ZINK_FALLBACK_NAMES)
+            if (!new File(libDir, name).isFile()) complete = false;
+        if (complete) return; // Also supports older, non-deduplicated ImageFS builds.
+
+        File zink = new OpenGLDriverManager(context).resolve("zink", BUNDLED).getCanonicalFile();
+        Map<String, File> targets = new LinkedHashMap<>();
+        for (String name : ZINK_FALLBACK_NAMES) {
+            String canonicalName = name.startsWith("libGL.so") ? "libGL.so.1.5.0"
+                    : name.startsWith("libglapi.so") ? "libglapi.so.0.0.0" : name;
+            File target = new File(zink, canonicalName).getCanonicalFile();
+            if (!zink.equals(target.getParentFile()) || !target.isFile() || target.length() == 0)
+                throw new IOException("Missing bundled Zink fallback: " + canonicalName);
+            targets.put(name, target);
+        }
+        if (!libDir.isDirectory() && !libDir.mkdirs())
+            throw new IOException("Cannot create ImageFS library directory");
+        for (Map.Entry<String, File> item : targets.entrySet()) {
+            File link = new File(libDir, item.getKey());
+            if (link.isFile()) continue;
+            java.nio.file.Path path = link.toPath();
+            if (Files.isSymbolicLink(path)) Files.delete(path);
+            Files.createSymbolicLink(path, libDir.getCanonicalFile().toPath().relativize(item.getValue().toPath()));
+            if (!link.isFile()) throw new IOException("Unresolved Zink fallback: " + item.getKey());
+        }
+    }
+
     public synchronized File resolve(String driver, String selected) throws Exception {
+        if ("gladio".equals(driver)) {
+            if(selected!=null&&!selected.isEmpty()&&!BUNDLED.equals(selected))
+                return new GladioPackageManager(context).resolve(selected);
+            JSONObject metadata;
+            try (InputStream input = context.getAssets().open("graphics_driver/gladio/source.json")) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buffer = new byte[1024];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    if (out.size() + count > 65536) throw new IOException("Gladio metadata too large");
+                    out.write(buffer, 0, count);
+                }
+                metadata = new JSONObject(out.toString("UTF-8"));
+            }
+            return GladioDriverInstaller.installBundled(
+                    new File(context.getFilesDir(), "opengl-bundled-v1"),
+                    metadata.getString("sha256"),
+                    () -> context.getAssets().open("graphics_driver/gladio/libGL.so.1"));
+        }
         if ("freedreno".equals(driver) && selected != null && !selected.isEmpty() && !BUNDLED.equals(selected)) {
             if (!versions().contains(selected)) throw new IOException("Selected Freedreno version is not installed: " + selected);
             File dir = new File(root(), selected);

@@ -203,7 +203,10 @@ public:
     std::string LastError();
     std::atomic<u64> presentedCount{0};
     // Accessed only under DisplayRuntime::Lock; disabled HUD adds one branch per update.
-    void SetHudEnabled(bool enabled) { hudEnabled = enabled; hudWindow = 0; hudFrames = 0; }
+    void SetHudEnabled(bool enabled) { hudEnabled = enabled; hudWindow = 0; hudFrames = 0; hudLastFrame = {}; }
+    // Cursor requests and startup preferences are serialized by DisplayRuntime::Lock.
+    void SetCursorColors(int32_t inside, int32_t outline) { cursorColors = {inside, outline}; }
+    std::array<int32_t, 2> CursorColors() const { return cursorColors; }
     void HudFrame(u32 drawable);
     void StartupWindowUpdated(u32 window);
     void StartupDrawableUpdated(NativeDrawable* drawable);
@@ -211,6 +214,7 @@ public:
     u64 HudFrames() const { return hudFrames; }
     bool HasStartupContent() const { return startupContent.load(std::memory_order_relaxed); }
 private:
+    std::array<int32_t, 2> cursorColors{-1, -1};
     DisplayRuntime& server;
     std::atomic<bool> startupContent{false};
 public:
@@ -220,6 +224,7 @@ private:
     bool hudEnabled{};
     u32 hudWindow{};
     u64 hudFrames{};
+    std::chrono::steady_clock::time_point hudLastFrame{};
     s32 hudEngineAtom{-1}, hudGpuAtom{-1};
     u32 hudAtomCount{};
     // Keep the index with the pending scene. In-flight frames retain their images
@@ -251,7 +256,7 @@ private:
     void FinishIdle(const sp<PresentTicket>&);
     void SendIdleEvent(const sp<PresentTicket>&);
     void FlushDeferredIdles();
-    void Complete(const sp<PresentTicket>&, bool idleFirst = false);
+    void Complete(const sp<PresentTicket>&, bool idleFirst = false, u8 mode = 0 /* COPY */);
     std::mutex state;
     std::condition_variable cv;
     bool stop{}, dirty{}, surfaceDirty{}, optionsDirty{true}, drawing{}, sceneCurrent{};

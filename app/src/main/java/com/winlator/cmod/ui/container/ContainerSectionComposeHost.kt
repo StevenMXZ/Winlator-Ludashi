@@ -861,7 +861,7 @@ private fun RendererOptionsPanel(
             "Bilinear",
             "Nearest neighbor",
             "Snapdragon Super Resolution",
-            "AMD FidelityFX Super Resolution"
+            "AMD FidelityFX Super Resolution", "Lanczos 2", "Color Boost", "LSR"
         )
     }
     Surface(

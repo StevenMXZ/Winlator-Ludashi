@@ -709,8 +709,7 @@
   <string name="itch_remove_installed_help">Este jogo do itch.io está instalado. Remova apenas o atalho ou desinstale o jogo e remova o atalho.</string>
   <string name="itch_remove_shortcut_only">Remover só o atalho</string>
     <string name="sidebar_frame_generation_switch_failed">Não foi possível alternar o gerador de quadros.</string>
-    <string name="steam_default_language">Idioma padrão da Steam</string>
-    <string name="ui_steam_language">Idioma da Steam</string>
-    <string name="ui_store_default">Padrão da Loja</string>
-    <string name="ui_update">Atualizar</string>
+    <string name="xpp_cache_reset">Redefinir o cache compartilhado de pipelines Vulkan na próxima inicialização</string>
+    <string name="xpp_cache_reset_done">Cache de renderização será redefinido na próxima inicialização</string>
+    <string name="xpp_cache_reset_failed">Falha ao agendar a redefinição do cache de pipelines</string>
 </resources>

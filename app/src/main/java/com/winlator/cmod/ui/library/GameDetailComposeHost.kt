@@ -1,6 +1,15 @@
 package com.winlator.cmod.ui.library
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import android.content.Context
+import android.os.Environment
 import android.graphics.Bitmap
 import java.io.File
 import java.nio.file.Files
@@ -74,11 +83,65 @@ object GameDetailComposeHost {
             } }
         }
     @JvmStatic
-    fun create(context: Context, title: String, subtitle: String, artworkPath: String?, fallback: Bitmap?, favorite: Boolean, shortcut: Shortcut, callbacks: GameDetailCallbacks): ComposeView {
+    fun create(context: Context, title: String, subtitle: String, fallback: Bitmap?, favorite: Boolean, shortcut: Shortcut, fragment: androidx.fragment.app.Fragment, callbacks: GameDetailCallbacks): ComposeView {
         applyAppFullscreen(context as? MainActivity)
         return ComposeView(context).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent { WinZTheme { CompositionLocalProvider(LocalArtworkMotion provides rememberArtworkMotionEnabled()) { GameDetailScreen(title, subtitle, artworkPath, fallback, favorite, shortcut, callbacks) } } }
+            setContent {
+                WinZTheme {
+                    val artworkPath by produceState<String?>(null, shortcut.file.path, LibraryImageCache.revision) {
+                        value = withContext(Dispatchers.IO) {
+                            val base = com.winlator.cmod.core.FileUtils.getBasename(shortcut.file.path)
+                            val root = File(Environment.getExternalStorageDirectory(), "Winlator")
+                            listOf("banners/$base.user.png", "icons/$base.user.png", "banners/$base.png",
+                                "covers/$base.user.png", "covers/$base.png")
+                                .firstOrNull { File(root, it).isFile }?.let { File(root, it).path }
+                        }
+                    }
+                    val resolvedSubtitle by produceState(subtitle, subtitle, shortcut.container.wineVersion) {
+                        value = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val contents = com.winlator.cmod.contents.ContentsManager(context.applicationContext).apply { syncContents() }
+                                val info = com.winlator.cmod.core.WineInfo.fromIdentifier(context.applicationContext, contents, shortcut.container.wineVersion)
+                                var version = info.fullVersion()
+                                if (version.endsWith(".0")) version = version.dropLast(2)
+                                val runtime = (if (info.type.equals("proton", true)) "Proton " else "Wine ") + version + " " + info.getArch()
+                                val renderer = if (shortcut.getUseDisplayX()) "DisplayX" else if (shortcut.getRendererNative()) "EGL" else "Vulkan"
+                                "$runtime · $renderer"
+                            }.getOrDefault(subtitle)
+                        }
+                    }
+                    var editing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+                    val editorCallbacks = remember(callbacks) {
+                        object : GameDetailCallbacks by callbacks {
+                            override fun onConfigure() { editing = true }
+                        }
+                    }
+                    var editorBack by remember { mutableStateOf<(() -> Unit)?>(null) }
+                    val registerEditorBack = remember { { action: (() -> Unit)? -> editorBack = action } }
+                    val goBackFromEditor = { editorBack?.invoke() ?: run { editing = false } }
+                    BackHandler(editing, onBack = goBackFromEditor)
+                    SideEffect {
+                        (fragment as? com.winlator.cmod.GameDetailFragment)?.setEditorCloseAction(
+                            if (editing) Runnable { goBackFromEditor() } else null)
+                    }
+                    DisposableEffect(fragment) {
+                        onDispose { (fragment as? com.winlator.cmod.GameDetailFragment)?.setEditorCloseAction(null) }
+                    }
+                    CompositionLocalProvider(LocalArtworkMotion provides rememberArtworkMotionEnabled()) {
+                        AnimatedContent(editing, transitionSpec = {
+                            if (targetState) (slideInHorizontally(tween(160)) { it / 6 } + fadeIn(tween(180)))
+                                .togetherWith(fadeOut(tween(120)))
+                            else fadeIn(tween(180)).togetherWith(slideOutHorizontally(tween(160)) { it / 6 } + fadeOut(tween(160)))
+                        }, label = "gameEditor") { showEditor ->
+                            if (showEditor) com.winlator.cmod.ui.shortcut.ShortcutEditorV2WithBack(
+                                fragment, shortcut, registerEditorBack) { editing = false }
+                            else GameDetailScreen(shortcut.name, resolvedSubtitle, artworkPath, fallback,
+                                shortcut.getExtra("favorite", "0") == "1", shortcut, editorCallbacks)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -106,14 +169,15 @@ private fun GameDetailScreen(title: String, subtitle: String, artworkPath: Strin
         activity?.setMainToolbarVisible(false)
         onDispose { }
     }
-    val artworkRevision = LibraryImageCache.revision
     val steamArtwork = if (steamId != null && artworkPath == null) com.winlator.cmod.steam.rememberSteamArtwork(steamId, "banner") else null
     val imagePath = artworkPath ?: steamArtwork
-    val key = LibraryImageCache.keyFor(imagePath)
-    val artwork by produceState(LibraryImageCache.peek(key) ?: fallback, key, fallback, artworkRevision) {
-        value = withContext(Dispatchers.IO) {
-            LibraryImageCache.load(imagePath) ?: fallback
-        }
+    // Use the same viewport cache as the library backdrop, instead of decoding
+    // a second full-screen bitmap under the generic artwork key on each opening.
+    val metrics = context.resources.displayMetrics
+    val artworkWidth = metrics.widthPixels.coerceIn(1, 2560)
+    val artworkHeight = metrics.heightPixels.coerceIn(1, 1440)
+    val artwork = rememberLibraryArtwork(imagePath, fallback, artworkWidth, artworkHeight) {
+        LibraryImageCache.loadViewport(imagePath, artworkWidth, artworkHeight)
     }
     var resumeSerial by remember { mutableIntStateOf(0) }
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current

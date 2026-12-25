@@ -128,6 +128,7 @@ public class SidebarCleanupView extends View implements SharedPreferences.OnShar
 
             LinearLayout metrics = new LinearLayout(getContext());
             metrics.setTag(TAG_HUD_OPTIONS);
+            metrics.setVisibility(style.getSelectedItemPosition() == 2 ? View.GONE : View.VISIBLE);
             metrics.setOrientation(LinearLayout.VERTICAL);
 
             addHudOptionRow(metrics,

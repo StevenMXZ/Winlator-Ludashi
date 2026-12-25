@@ -17,7 +17,7 @@ struct NativeCommandKey {
         words.at(size++) = word;
     }
     bool operator==(const NativeCommandKey& other) const {
-        return size == other.size && words == other.words;
+        return size == other.size && std::memcmp(words.data(), other.words.data(), size * sizeof(words[0])) == 0;
     }
 };
 template<class Handle, size_t Slots, size_t Capacity = 12>

@@ -21,20 +21,21 @@ using PFN_vkWaitForFences = VkResult (*)(VkDevice, uint32_t, const VkFence*, int
 class VulkanRendererContext {
 public:
     inline static VulkanRendererContext* instance{};
-    inline static std::atomic<unsigned> waits{};
+    inline static std::atomic<unsigned> waits{}, statusQueries{};
     inline static bool holdWait{};
     bool nativeCommandCacheEnabled{true};
     void (*nativeFrameReady)(void*){};
     void* nativeFrameReadyData{};
     std::atomic<bool> acquireBlocked{}, acquireEntered{};
-    bool acquireFails{};
+    bool acquireFails{}, failAfterSubmit{}, reusedRetiredSlot{};
     std::vector<int64_t> boundImages;
     bool validationRequested{};
     bool swapRB{};
     void setSwapRB(bool value) { swapRB = value; }
     int presentMode = -1;
     void setPresentMode(VkPresentModeKHR value) { presentMode = value; }
-    VulkanRendererContext(ANativeWindow* w, int, int, void* = nullptr, bool validation = false) : validationRequested(validation), window(w) { instance = this; }
+    FrameHistory* frameHistory{};
+    VulkanRendererContext(ANativeWindow* w, int, int, void* = nullptr, bool validation = false, const char* = nullptr) : validationRequested(validation), window(w) { instance = this; }
     ~VulkanRendererContext() { ANativeWindow_release(window); instance = nullptr; }
     void detachSurface() { surfaceDetached = true; }
     bool reattachSurface(ANativeWindow* w) {
@@ -80,12 +81,16 @@ public:
     void removeWindow(int64_t id) { texMap.erase(id); }
     struct RenderEntry { int64_t id; int x, y; };
     std::vector<RenderEntry> boundScene;
-    void swapExternalScene(std::vector<RenderEntry>& scene, short, short, bool) {
-        boundScene.swap(scene);
+    unsigned sceneUpdates{};
+    void setExternalScene(const std::vector<RenderEntry>* scene, short, short, bool) {
+        if (!scene) return;
+        ++sceneUpdates;
+        boundScene = *scene;
         boundImages.clear();
         for (const auto& entry : boundScene) boundImages.push_back(entry.id);
     }
-    void renderFrame() {
+    void renderFrame(bool slotRetired = false) {
+        reusedRetiredSlot = slotRetired;
         if (acquireFails) return;
         acquireEntered = true;
         while (acquireBlocked.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -93,9 +98,11 @@ public:
         auto& fence = fences[currentFrame];
         { std::lock_guard lock(fence.mutex); fence.signaled = false; }
         slotSerial[currentFrame] = ++serial;
+        if (failAfterSubmit) throw std::runtime_error("mock post-submit failure");
         currentFrame = (currentFrame + 1) % 2;
     }
     static VkResult Status(VkDevice, VkFence fence) {
+        ++statusQueries;
         std::lock_guard lock(fence->mutex); return fence->signaled ? VK_SUCCESS : VK_NOT_READY;
     }
     static VkResult Wait(VkDevice, uint32_t, const VkFence* fence, int, uint64_t timeout) {

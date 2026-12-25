@@ -76,9 +76,10 @@ public class ContentsManager {
     }
 
     private final Context context;
-    private HashMap<ContentProfile.ContentType, List<ContentProfile>> profilesMap;
+    private volatile HashMap<ContentProfile.ContentType, List<ContentProfile>> profilesMap;
     private ArrayList<ContentProfile> remoteProfiles;
     private List<ContentProfile> freedrenoReleases = new ArrayList<>();
+    private List<ContentProfile> gladioReleases = new ArrayList<>();
 
     public ContentsManager(Context context) {
         this.context = context;
@@ -98,7 +99,9 @@ public class ContentsManager {
         void onProgress(int progress);
     }
 
-    public void setRemoteProfiles(String json) {
+    public void setRemoteProfiles(String json) { setRemoteProfiles(json, true); }
+
+    public void setRemoteProfiles(String json, boolean rescan) {
         try {
             remoteProfiles = new ArrayList<>();
             JSONArray content = new JSONArray(json);
@@ -122,13 +125,43 @@ public class ContentsManager {
         } catch (JSONException e) {
             e.printStackTrace();
         }
-        syncContents();
+        if (rescan) syncContents();
+    }
+
+    public static final String GLADIO_RELEASES =
+            "https://api.github.com/repos/StevenMXZ/Gladio-Direct/releases?per_page=100";
+
+    public void setGladioReleases(String json) { setGladioReleases(json, true); }
+
+    public void setGladioReleases(String json, boolean rescan) {
+        try {
+            JSONArray releases=new JSONArray(json);List<ContentProfile> result=new ArrayList<>();
+            for(int i=0;i<releases.length();i++) {
+                JSONObject release=releases.optJSONObject(i);
+                if(release==null||release.optBoolean("draft"))continue;
+                String tag=release.optString("tag_name");
+                if(!tag.matches("v[1-9][0-9]{0,8}"))continue;
+                String name="Gladio-Direct-"+tag+".zip";
+                String url="https://github.com/StevenMXZ/Gladio-Direct/releases/download/"+tag+"/"+name;
+                JSONArray assets=release.optJSONArray("assets");if(assets==null)continue;
+                for(int j=0;j<assets.length();j++) {
+                    JSONObject asset=assets.optJSONObject(j);
+                    if(asset==null||!name.equals(asset.optString("name"))||!url.equals(asset.optString("browser_download_url")))continue;
+                    ContentProfile profile=new ContentProfile();profile.type=ContentProfile.ContentType.CONTENT_TYPE_GLADIO;
+                    profile.verName=tag;profile.verCode=1;profile.desc="Gladio "+tag;profile.remoteUrl=url;
+                    result.add(profile);break;
+                }
+            }
+            gladioReleases=result;if(rescan)syncContents();
+        } catch(JSONException e) { Log.w("ContentsManager","Invalid Gladio release list",e); }
     }
 
     public static final String FREEDRENO_RELEASES =
             "https://api.github.com/repos/StevenMXZ/Freedreno/releases?per_page=100";
 
-    public void setFreedrenoReleases(String json) {
+    public void setFreedrenoReleases(String json) { setFreedrenoReleases(json, true); }
+
+    public void setFreedrenoReleases(String json, boolean rescan) {
         try {
             JSONArray releases = new JSONArray(json);
             List<ContentProfile> result = new ArrayList<>();
@@ -160,7 +193,7 @@ public class ContentsManager {
                 }
             }
             freedrenoReleases = result;
-            syncContents();
+            if (rescan) syncContents();
         } catch (JSONException e) {
             Log.w("ContentsManager", "Invalid Freedreno release list", e);
         }
@@ -179,11 +212,11 @@ public class ContentsManager {
     }
 
     public void syncContents() {
-        profilesMap = new HashMap<>();
-        for (ContentProfile.ContentType type : ContentProfile.ContentType.values()) profilesMap.put(type, new LinkedList<>());
+        HashMap<ContentProfile.ContentType, List<ContentProfile>> updatedProfiles = new HashMap<>();
+        for (ContentProfile.ContentType type : ContentProfile.ContentType.values()) updatedProfiles.put(type, new LinkedList<>());
 
         for (ContentProfile.ContentType type : ContentProfile.ContentType.values()) {
-            List<ContentProfile> profiles = profilesMap.get(type);
+            List<ContentProfile> profiles = updatedProfiles.get(type);
             File typeFile = getContentTypeDir(context, type);
             File[] fileList = typeFile.listFiles();
             if (fileList != null) {
@@ -198,8 +231,8 @@ public class ContentsManager {
                     }
                 }
             }
-            if (type == ContentProfile.ContentType.CONTENT_TYPE_FREEDRENO) {
-                for (ContentProfile remote : freedrenoReleases) {
+            if (type == ContentProfile.ContentType.CONTENT_TYPE_FREEDRENO || type == ContentProfile.ContentType.CONTENT_TYPE_GLADIO) {
+                for (ContentProfile remote : type == ContentProfile.ContentType.CONTENT_TYPE_GLADIO ? gladioReleases : freedrenoReleases) {
                     boolean installed = false;
                     for (ContentProfile local : profiles) {
                         if (local.verCode == remote.verCode && local.verName.equals(remote.verName)) {
@@ -229,6 +262,7 @@ public class ContentsManager {
                 }
             }
         }
+        profilesMap = updatedProfiles;
     }
 
     public void extraContentFile(Uri uri, OnInstallFinishedCallback callback) {

@@ -11,10 +11,12 @@ import com.winlator.cmod.SettingsFragment;
 import com.winlator.cmod.container.Container;
 import com.winlator.cmod.container.ContainerManager;
 import com.winlator.cmod.contents.AdrenotoolsManager;
+import com.winlator.cmod.contents.OpenGLDriverManager;
 import com.winlator.cmod.core.AppUtils;
 import com.winlator.cmod.core.DownloadProgressDialog;
 import com.winlator.cmod.core.FileUtils;
 import com.winlator.cmod.core.PreloaderDialog;
+import com.winlator.cmod.core.ProtonPackageManager;
 import com.winlator.cmod.core.TarCompressorUtils;
 import com.winlator.cmod.core.WineInfo;
 
@@ -29,7 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 public abstract class ImageFsInstaller {
-    public static final byte LATEST_VERSION = 22;
+    public static final byte LATEST_VERSION = 26;
     
     public abstract interface onInstallationFinish {
         public void call();
@@ -45,6 +47,15 @@ public abstract class ImageFsInstaller {
         for (Container container : manager.getContainers()) {
             container.putExtra("imgVersion", null);
             container.saveData();
+        }
+    }
+
+    private static boolean installOpenGLFallback(Context context, ImageFs imageFs) {
+        try {
+            OpenGLDriverManager.ensureZinkFallback(context, imageFs.getLibDir());
+            return true;
+        } catch (Exception error) {
+            return false;
         }
     }
 
@@ -142,6 +153,7 @@ public abstract class ImageFsInstaller {
                 return file;
             });
 
+            if (success) success = installOpenGLFallback(activity, imageFs);
             if (success) {
                 installWineFromAssets(dialog, activity);
                 installDriversFromAssets(dialog, activity);
@@ -193,6 +205,7 @@ public abstract class ImageFsInstaller {
                         return file;
                     });
 
+            if (success) success = installOpenGLFallback(activity, imageFs);
             if (success) {
                 installWineFromAssets(null, activity);
                 if (listener != null) activity.runOnUiThread(() -> listener.onProgress(88));
@@ -231,6 +244,8 @@ public abstract class ImageFsInstaller {
         if (files != null) {
             for (File file : files) {
                 if (file.getName().equals("installed-wine")) continue;
+                if (ProtonPackageManager.isKnownPackage(file.getName())
+                        && !WineInfo.MAIN_WINE_VERSION.identifier().equals(file.getName())) continue;
                 FileUtils.delete(file);
             }
         }
@@ -244,6 +259,10 @@ public abstract class ImageFsInstaller {
                     if (file.isDirectory()) {
                         String name = file.getName();
                         if (name.equals("home")) {
+                            continue;
+                        }
+                        if (name.equals("opt") && !FileUtils.isSymlink(file)) {
+                            clearOptDir(file);
                             continue;
                         }
                     }

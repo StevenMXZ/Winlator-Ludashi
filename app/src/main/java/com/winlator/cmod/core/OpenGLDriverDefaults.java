@@ -35,7 +35,8 @@ public final class OpenGLDriverDefaults {
             String config = data.optString("graphicsDriverConfig", Container.DEFAULT_GRAPHICSDRIVERCONFIG);
             String selectedVersion = resolveDriverVersion(context, configValue(config, "version"));
             boolean freedreno = shouldUseFreedreno(context, selectedVersion);
-            data.put("graphicsDriver", freedreno ? "freedreno" : Container.DEFAULT_GRAPHICS_DRIVER);
+            data.put("graphicsDriver", "gladio".equalsIgnoreCase(data.optString("graphicsDriver"))
+                    ? "gladio" : freedreno ? "freedreno" : Container.DEFAULT_GRAPHICS_DRIVER);
             data.put("graphicsDriverConfig", putConfigValue(config, "version", selectedVersion));
             if (!extraData.has("surfaceFormat")) {
                 extraData.put("surfaceFormat",
@@ -58,7 +59,8 @@ public final class OpenGLDriverDefaults {
         String config = container.getGraphicsDriverConfig();
         String selectedVersion = resolveDriverVersion(context, configValue(config, "version"));
         boolean freedreno = shouldUseFreedreno(context, selectedVersion);
-        container.setGraphicsDriver(freedreno ? "freedreno" : Container.DEFAULT_GRAPHICS_DRIVER);
+        container.setGraphicsDriver("gladio".equalsIgnoreCase(container.getGraphicsDriver())
+                ? "gladio" : freedreno ? "freedreno" : Container.DEFAULT_GRAPHICS_DRIVER);
         container.setGraphicsDriverConfig(putConfigValue(config, "version", selectedVersion));
         container.putExtra(INITIALIZED, "1");
         container.putExtra(AUTO_MESA_OVERRIDE, "0");

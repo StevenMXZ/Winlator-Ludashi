@@ -61,7 +61,7 @@ import com.winlator.cmod.ui.LandscapeMainNavigation
 import com.winlator.cmod.ui.applyAppFullscreen
 import com.winlator.cmod.ui.theme.WinZTheme
 
-class ContainerUiModel(
+data class ContainerUiModel(
     val id: Int,
     val name: String,
     val wineVersion: String,

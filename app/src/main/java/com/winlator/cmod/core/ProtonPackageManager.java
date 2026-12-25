@@ -24,7 +24,7 @@ public abstract class ProtonPackageManager {
     private static final String TAG = "ProtonPackageManager";
     public static final String DEFAULT_IDENTIFIER = "proton-11.0-7-arm64ec";
     private static final String RELEASE_BASE_URL = "https://github.com/Other-backup/winlator-imagefs/releases/download/protons-zst-latest/";
-    private static final String RELEASE_NEW_BASE_URL = "https://github.com/Other-backup/winlator-imagefs-v2/releases/download/c/";
+    private static final String RELEASE_UPDATED_BASE_URL = "https://github.com/stevenmx2/winlator-imagefs-v2/releases/download/proton9-11-zstd20/";
     private static final String RELEASE_D_BASE_URL = "https://github.com/Other-backup/winlator-imagefs-v2/releases/download/d/";
     private static final String RELEASE_PNEW_BASE_URL = "https://github.com/Other-backup/winlator-imagefs-v2/releases/download/pnew2/";
     private static final OkHttpClient HTTP = new OkHttpClient();
@@ -57,21 +57,21 @@ public abstract class ProtonPackageManager {
     }
 
     private static final List<PackageInfo> PACKAGES = Arrays.asList(
-            new PackageInfo("proton-9.0-arm64ec", "Proton 9 arm64ec", "proton-wine-9.0-arm64ec.wcp",
-                    new long[]{117648823L}, RELEASE_PNEW_BASE_URL + "proton-wine-9.0-arm64ec.wcp",
-                    "0bf76071c02730defae8ac56ee768ddae38ba93aee16b7d10dcdc72ebe961ccb"),
+            new PackageInfo("proton-9.0-arm64ec", "Proton 9 arm64ec", "proton-9.0-arm64ec.tar.zst",
+                    new long[]{69907690L}, RELEASE_UPDATED_BASE_URL + "proton-9.0-arm64ec.tar.zst",
+                    "0b27db6113c4b9a87c8c5ea8f5f17fe47dc666a45009e49344540bd3d1f035ea"),
             new PackageInfo("proton-10.0-6-arm64ec", "Proton 10.0-6 arm64ec", "proton-wine-10.0-6-arm64ec.wcp",
                     new long[]{105089376L}, RELEASE_PNEW_BASE_URL + "proton-wine-10.0-6-arm64ec.wcp",
                     "d603b7fc08d2fab396dc647393585d535c538922020f0e213ece03025c8e5cda"),
             new PackageInfo("proton-9.0-x86_64", "Proton 9 x86_64", "proton-9.0-x86_64.tar.zst",
-                    new long[]{54043009L}, RELEASE_NEW_BASE_URL + "proton-9.0-x86_64.tar.zst",
-                    "b4688130cd15818c2c46e66f2f7f7146d459a2d95bee1b3daf970f50dc4f8331"),
+                    new long[]{50494421L}, RELEASE_UPDATED_BASE_URL + "proton-9.0-x86_64.tar.zst",
+                    "a9f39079a0547bf06713357fda2b7e39fa4b00fd648dbd8914ceacaedcc6ff65"),
             new PackageInfo("proton-10.0-5-x86_64", "Proton 10.0-5 x86_64", "proton-10.0-5-x86_64.wcp",
                     new long[]{72882772L}, RELEASE_D_BASE_URL + "proton-10.0-5-x86_64.wcp",
                     "2a5759e48b5f856d36eedac3e5159054629260a792fcf9c167140e02c06d8f0c"),
-            new PackageInfo("proton-11.0-7-arm64ec", "Proton 11.0-7 arm64ec", "proton-wine-11.0-7-arm64ec.wcp",
-                    new long[]{112607135L}, RELEASE_PNEW_BASE_URL + "proton-wine-11.0-7-arm64ec.wcp",
-                    "1ef0bb9efceb2278933b3fa2bfd374999b0d9a7c74045b67b9af8a9b5260f734"),
+            new PackageInfo("proton-11.0-7-arm64ec", "Proton 11.0-7 arm64ec", "proton-11.0-7-arm64ec.tar.zst",
+                    new long[]{108041859L}, "https://github.com/stevenmx2/winlator-imagefs-v2/releases/download/proton11-zstd22-58ce04c/proton-11.0-7-arm64ec.tar.zst",
+                    "0f53fcbc0517a106b37c243eae68648c292932b5c540611ac02dcc0fff4673fb"),
             new PackageInfo("proton-10-arm64ec", "Proton 10 arm64ec (Legacy)", "proton-10-arm64ec.tar.zst",
                     new long[]{52428800L, 52428800L, 52428800L, 52428800L, 7195940L})
     );

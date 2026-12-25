@@ -23,23 +23,66 @@ plugins {
 tasks.register("downloadImageFS") {
     def assetDir = new File(project.rootDir, ["app","src","main","assets"].join(File.separator))
     File imageFS = new File(assetDir, "imagefs.tar.zst")
-    int parts = 2
+    String baseURL = "https://github.com/stevenmx2/winlator-imagefs-v2/releases/download/imagefs-zstd22-opengl-928abd3/"
+    String imageSHA256 = "6d2ef38912d3818d8d6deb7ced2fcd69fcd6618012e526ee6b770f313e9c40b5"
+    def partSizes = [94371840L, 94371840L, 28807435L]
+    long imageSize = 217551115L
+
+    def fileSHA256 = { File file ->
+        MessageDigest digest = MessageDigest.getInstance("SHA-256")
+        file.withInputStream { input ->
+            byte[] buffer = new byte[64 * 1024]
+            int count
+            while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count)
+        }
+        digest.digest().encodeHex().toString()
+    }
+    def valid = { File file ->
+        file.isFile() && file.length() == imageSize && fileSHA256(file) == imageSHA256
+    }
 
     doLast {
-        if (!imageFS.exists()) {
-            println("ImageFS was not present, downloading...\n")
-            FileOutputStream outputStream = new FileOutputStream(imageFS)
-            for (int i = 0; i < parts; i++) {
-                File partFile = new File(assetDir, String.format("imagefs.tar.zst.%02d", i))
-                String partURL = String.format("https://raw.githubusercontent.com/Other-backup/winlator-imagefs-v2/main/imagefs.tar.zst.%02d", i)
-                new URL(partURL).withInputStream { p ->
-                    partFile.withOutputStream { it << p }
-                    outputStream << partFile.bytes
+        if (valid(imageFS)) return
+        assetDir.mkdirs()
+        File partial = new File(assetDir, imageFS.name + ".part")
+        Exception lastFailure = null
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try {
+                partial.delete()
+                partial.withOutputStream { output ->
+                    partSizes.eachWithIndex { expectedSize, index ->
+                        String partURL = baseURL + String.format("imagefs.tar.zst.%02d", index)
+                        def connection = new URL(partURL).openConnection()
+                        connection.setConnectTimeout(30000)
+                        connection.setReadTimeout(120000)
+                        long downloaded = 0
+                        connection.getInputStream().withCloseable { input ->
+                            byte[] buffer = new byte[64 * 1024]
+                            int count
+                            while ((count = input.read(buffer)) != -1) {
+                                downloaded += count
+                                if (downloaded > expectedSize) {
+                                    throw new GradleException("ImageFS part " + index + " exceeds expected size")
+                                }
+                                output.write(buffer, 0, count)
+                            }
+                        }
+                        if (downloaded != expectedSize) {
+                            throw new GradleException("ImageFS part " + index + " size mismatch")
+                        }
+                    }
                 }
-                partFile.delete()
+                if (!valid(partial)) throw new GradleException("ImageFS SHA-256 verification failed")
+                java.nio.file.Files.move(partial.toPath(), imageFS.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                return
+            } catch (Exception error) {
+                lastFailure = error
+            } finally {
+                partial.delete()
             }
-            outputStream.close()
+            if (attempt < 3) Thread.sleep(4000L * attempt)
         }
+        throw new GradleException("Could not download the verified ImageFS archive", lastFailure)
     }
 }
 
@@ -47,10 +90,10 @@ tasks.register("downloadProton") {
     def assetDir = new File(project.rootDir, ["app","src","main","assets"].join(File.separator))
     File protonARM64EC = new File(assetDir, "proton-11.0-7-arm64ec.tar.zst")
     File staleProtonARM64EC = new File(assetDir, "proton-9.0-arm64ec.tar.zst")
-    // The .wcp release is a Zstandard tar archive. Keep the bundled name aligned with wine_entries.
-    String protonURL = "https://github.com/Other-backup/winlator-imagefs-v2/releases/download/pnew2/proton-wine-11.0-7-arm64ec.wcp"
-    String protonSHA256 = "1ef0bb9efceb2278933b3fa2bfd374999b0d9a7c74045b67b9af8a9b5260f734"
-    long protonSize = 112607135L
+    // Keep the verified bundled Zstandard archive name aligned with wine_entries.
+    String protonURL = "https://github.com/stevenmx2/winlator-imagefs-v2/releases/download/proton11-zstd22-58ce04c/proton-11.0-7-arm64ec.tar.zst"
+    String protonSHA256 = "0f53fcbc0517a106b37c243eae68648c292932b5c540611ac02dcc0fff4673fb"
+    long protonSize = 108041859L
 
     def fileSHA256 = { File file ->
         MessageDigest digest = MessageDigest.getInstance("SHA-256")
@@ -73,7 +116,7 @@ tasks.register("downloadProton") {
         if (!valid) {
             if (protonARM64EC.exists()) protonARM64EC.delete()
             println("Proton 11 ARM64EC was not present or failed validation, downloading...\n")
-            String protonApiURL = "https://api.github.com/repos/Other-backup/winlator-imagefs-v2/releases/assets/695820250"
+            String protonApiURL = "https://api.github.com/repos/stevenmx2/winlator-imagefs-v2/releases/assets/831391599"
             File partial = new File(assetDir, protonARM64EC.name + ".part")
             Exception lastFailure = null
             for (int attempt = 1; attempt <= 4 && !valid; attempt++) {

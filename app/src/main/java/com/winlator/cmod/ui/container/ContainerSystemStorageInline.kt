@@ -38,6 +38,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import android.widget.Toast
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,9 +54,10 @@ import androidx.compose.ui.unit.dp
 import com.winlator.cmod.container.ContainerManager
 import com.winlator.cmod.core.FileUtils
 import com.winlator.cmod.core.WineRegistryEditor
+import com.winlator.cmod.core.CursorTintStore
+import com.winlator.cmod.core.MsstylesStore
 import com.winlator.cmod.core.WineThemeManager
 import java.io.File
-import java.io.FileOutputStream
 import java.util.Locale
 
 private data class InlineDrive(val letter: String, val path: String)
@@ -69,8 +75,12 @@ internal fun ContainerSystemInline(containerId: Int, callbacks: ContainerInlineC
         mutableStateOf(container.getExtra("hudMode").toIntOrNull() ?: if (container.isShowFPS()) 2 else 0)
     }
     var desktopTheme by remember {
-        mutableStateOf(if (themeInfo.theme == WineThemeManager.Theme.LIGHT) "Light" else "Dark")
+        mutableStateOf(themeStateOrDefault(context, themeStateFromValue(container.getDesktopTheme())))
     }
+    var importedThemes by remember { mutableStateOf(MsstylesStore.list(context)) }
+    val savedCursorColors = remember(containerId) { CursorTintStore.get(container) }
+    var cursorInside by remember { mutableStateOf(savedCursorColors[0]) }
+    var cursorOutline by remember { mutableStateOf(savedCursorColors[1]) }
     var backgroundType by remember {
         mutableStateOf(if (themeInfo.backgroundType == WineThemeManager.BackgroundType.COLOR) "Color" else "Image")
     }
@@ -88,15 +98,16 @@ internal fun ContainerSystemInline(containerId: Int, callbacks: ContainerInlineC
     var wallpaperLabel by remember {
         mutableStateOf(if (WineThemeManager.getUserWallpaperFile(context).isFile) "Custom image" else "Default image")
     }
+    val wallpaperScope = rememberCoroutineScope()
+    var importingWallpaper by remember { mutableStateOf(false) }
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) runCatching {
-            val target = WineThemeManager.getUserWallpaperFile(context)
-            target.parentFile?.mkdirs()
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(target).use { output -> input.copyTo(output) }
-            }
-            wallpaperLabel = "Custom image"
-            backgroundType = "Image"
+        if (uri != null) wallpaperScope.launch {
+            importingWallpaper = true
+            try {
+                val result = withContext(Dispatchers.IO) { runCatching { WineThemeManager.importWallpaper(context, uri) } }
+                result.onSuccess { wallpaperLabel = "Custom image"; backgroundType = "Image" }
+                    .onFailure { Toast.makeText(context, uiStr(R.string.ui_unable_to_set_wallpaper_image), Toast.LENGTH_SHORT).show() }
+            } finally { importingWallpaper = false }
         }
     }
 
@@ -112,11 +123,31 @@ internal fun ContainerSystemInline(containerId: Int, callbacks: ContainerInlineC
             shape = RoundedCornerShape(10.dp)
         )
         SSDivider()
-        SSChoice("HUD", arrayOf("Off", "Classic", "Modern")[hudMode.coerceIn(0, 2)], arrayOf("Off", "Classic", "Modern")) {
-            hudMode = arrayOf("Off", "Classic", "Modern").indexOf(it).coerceAtLeast(0)
+        SSChoice("HUD", arrayOf("Off", "Classic", "Modern", "Complete")[hudMode.coerceIn(0, 3)], arrayOf("Off", "Classic", "Modern", "Complete")) {
+            hudMode = arrayOf("Off", "Classic", "Modern", "Complete").indexOf(it).coerceAtLeast(0)
         }
         SSDivider()
-        SSChoice(uiStr(R.string.theme), desktopTheme, arrayOf("Light", "Dark")) { desktopTheme = it }
+        SSChoice(
+            uiStr(R.string.theme),
+            themeEntryLabel(desktopTheme),
+            themeEntries(importedThemes).toTypedArray()
+        ) { desktopTheme = themeStateFromEntry(it) }
+        ThemeImportRow(
+            selectedState = desktopTheme,
+            onImported = {
+                importedThemes = MsstylesStore.list(context)
+                desktopTheme = WineThemeManager.MSSTYLES_PREFIX + it
+            },
+            onRemoved = {
+                importedThemes = MsstylesStore.list(context)
+                desktopTheme = "Dark"
+            }
+        )
+        SSDivider()
+        CursorColorsEditor(cursorInside, cursorOutline) { inside, outline ->
+            cursorInside = inside
+            cursorOutline = outline
+        }
         SSDivider()
         SSChoice(uiStr(R.string.background), backgroundType, arrayOf("Image", "Color")) { backgroundType = it }
         if (backgroundType == "Image") {
@@ -125,17 +156,12 @@ internal fun ContainerSystemInline(containerId: Int, callbacks: ContainerInlineC
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(wallpaperLabel, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedButton(onClick = { imagePicker.launch("image/*") }) { Text(uiStr(R.string.ui_choose_image)) }
+                OutlinedButton(enabled = !importingWallpaper, onClick = { imagePicker.launch("image/*") }) { Text(uiStr(R.string.ui_choose_image)) }
             }
         } else {
-            OutlinedTextField(
-                value = backgroundColor,
-                onValueChange = { backgroundColor = it.take(7) },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
-                label = { Text(uiStr(R.string.ui_background_color)) },
-                singleLine = true,
-                shape = RoundedCornerShape(10.dp)
-            )
+            DesktopColorEditor(desktopColorFromValue("X,COLOR,$backgroundColor")) {
+                backgroundColor = desktopColorHex(it)
+            }
         }
         SSDivider()
         SSChoice(
@@ -148,8 +174,9 @@ internal fun ContainerSystemInline(containerId: Int, callbacks: ContainerInlineC
             container.setShowFPS(hudMode != 0)
             container.putExtra("hudMode", hudMode.toString())
             container.setDesktopTheme(
-                "${desktopTheme.uppercase(Locale.ENGLISH)},${backgroundType.uppercase(Locale.ENGLISH)},${normalizeDesktopColor(backgroundColor)}"
+                "${themeIdFromState(desktopTheme)},${backgroundType.uppercase(Locale.ENGLISH)},${normalizeDesktopColor(backgroundColor)}"
             )
+            CursorTintStore.set(container, cursorInside, cursorOutline)
             runCatching {
                 WineRegistryEditor(userReg).use {
                     it.setStringValue("Software\\Wine\\DirectInput", "MouseWarpOverride", mouseWarp)

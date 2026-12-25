@@ -1,0 +1,19 @@
+<resources>
+    <string name="ui_ludashi_system">System</string>
+    <string name="ui_ludashi_custom">Custom</string>
+    <string name="ui_ludashi_system_theme">Follow Android appearance</string>
+    <string name="ui_ludashi_custom_theme">Personalize colors and controls</string>
+    <string name="ui_ludashi_customize">Customize theme</string>
+    <string name="ui_ludashi_background">Background</string>
+    <string name="ui_ludashi_surface">Surface</string>
+    <string name="ui_ludashi_accent">Accent</string>
+    <string name="ui_ludashi_corners">Corner radius</string>
+    <string name="ui_ludashi_borders">Card borders</string>
+    <string name="ui_ludashi_dialog_opacity">Dialog opacity</string>
+    <string name="ui_ludashi_reset_appearance">Reset appearance</string>
+    <string name="ui_ludashi_step">Step %1$d of 4</string>
+    <string name="ui_ludashi_appearance">Appearance</string>
+    <string name="ui_ludashi_installed">Installed</string>
+    <string name="ui_ludashi_component_actions">Component actions</string>
+    <string name="ui_ludashi_custom_slot">Custom %1$d</string>
+</resources>

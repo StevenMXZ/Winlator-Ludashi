@@ -34,6 +34,9 @@ import androidx.compose.material.icons.outlined.Gamepad
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -106,20 +109,55 @@ interface InputControlsCallbacks {
 }
 
 object InputControlsComposeHost {
+    private class LoadState(initial: InputControlsModel?) {
+        var model by mutableStateOf(initial)
+        var failed by mutableStateOf(false)
+    }
+
     @JvmStatic
-    fun create(context: Context, model: InputControlsModel, callbacks: InputControlsCallbacks): ComposeView {
-        val modelState = mutableStateOf(model)
+    fun create(context: Context, model: InputControlsModel, callbacks: InputControlsCallbacks): ComposeView =
+        createWithInitial(context, model, callbacks, Runnable {})
+
+    @JvmStatic
+    fun createWithInitial(context: Context, model: InputControlsModel?, callbacks: InputControlsCallbacks, retry: Runnable): ComposeView {
+        val state = LoadState(model)
         return ComposeView(context).apply {
-            tag = modelState
+            tag = state
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent { WinZTheme { InputControlsScreen(modelState.value, callbacks) } }
+            setContent {
+                WinZTheme {
+                    val loaded = state.model
+                    if (loaded != null) InputControlsScreen(loaded, callbacks)
+                    else {
+                        val activity = LocalContext.current as? MainActivity
+                        val config = LocalConfiguration.current
+                        Column(Modifier.fillMaxSize()) {
+                            if (config.screenWidthDp > config.screenHeightDp)
+                                LandscapeMainNavigation(activity, R.id.main_menu_input_controls, uiStr(R.string.input_controls))
+                            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                                if (state.failed) {
+                                    TextButton(onClick = { state.failed = false; retry.run() }) { Text(uiStr(R.string.steam_cloud_retry)) }
+                                } else {
+                                    var showProgress by remember { mutableStateOf(false) }
+                                    LaunchedEffect(Unit) { kotlinx.coroutines.delay(250); showProgress = true }
+                                    if (showProgress) CircularProgressIndicator(Modifier.size(24.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
     @JvmStatic
-    @Suppress("UNCHECKED_CAST")
     fun update(view: View?, model: InputControlsModel) {
-        (view?.tag as? MutableState<InputControlsModel>)?.value = model
+        (view?.tag as? LoadState)?.apply { this.model = model; failed = false }
+    }
+
+    @JvmStatic
+    fun showLoadError(view: View?) {
+        (view?.tag as? LoadState)?.failed = true
     }
 }
 

@@ -526,7 +526,7 @@ public class ContainerDetailFragment extends Fragment implements DXVKConfigDialo
         Spinner sHudMode = view.findViewById(R.id.SHudMode);
         ArrayAdapter<String> hudAdapter = new ArrayAdapter<>(context,
                 android.R.layout.simple_spinner_item,
-                new String[]{"Off", "Classic", "Modern"});
+                new String[]{"Off", "Classic", "Modern", "Complete"});
         hudAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         sHudMode.setAdapter(hudAdapter);
 

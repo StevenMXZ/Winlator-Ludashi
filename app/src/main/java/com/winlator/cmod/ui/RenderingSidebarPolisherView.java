@@ -22,7 +22,7 @@ import com.winlator.cmod.R;
 
 public class RenderingSidebarPolisherView extends View {
     private static final String[] VULKAN_UPSCALERS = {
-            "SGSR", "FSR", "Lanczos 2", "Color Boost"
+            "SGSR", "FSR", "Lanczos 2", "Color Boost", "LSR"
     };
 
     private boolean applied;

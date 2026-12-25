@@ -4,6 +4,7 @@
 #include "core/display_runtime.h"
 #include "core/client_session.h"
 #include "core/pointer_sprite.h"
+#include "core/paint_state.h"
 #include "core/request_error.h"
 #include "core/window_node.h"
 #include "core/window_tree.h"
@@ -153,6 +154,45 @@ int main(int argc, char** argv) {
     ludashi::x11::DisplayRuntime server(ludashi::x11::DisplayDimensions(1280, 720), false, config);
     std::unique_ptr<ludashi::x11::NativeDisplayXBridge> displayX;
     if (std::getenv("LUDASHI_HOST_DISPLAYX")) displayX = std::make_unique<ludashi::x11::NativeDisplayXBridge>(server);
+    if (std::string(argv[1]) == "--destroy-pending-presents") {
+        int sockets[2]; assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+        ludashi::x11::ClientSession client(server, ludashi::x11::OwnedDescriptor(sockets[0]));
+        auto lock = server.Lock();
+        auto& wm = server.Windows();
+        auto& screen = server.GetScreen();
+        auto create = [&](unsigned id) { return wm.CreateWindow(&client, id, wm.GetRootWindow(),
+            0, 0, 32, 32, 0, InputOutput, 24, 0, nullptr); };
+        auto window = create(0x400001), survivor = create(0x400002);
+        auto wait = std::make_shared<ludashi::x11::NativeFence>(0x400003, false);
+        auto idle = std::make_shared<ludashi::x11::NativeFence>(0x400004, false);
+        server.AddResource(wait); server.AddResource(idle);
+        auto pending = std::make_shared<ludashi::x11::PresentTicket>();
+        pending->window = window->id; pending->drawable = window->SharedDrawable();
+        pending->waitFence = wait->id; pending->idleFence = idle->id;
+        screen.Present(pending);
+        assert(!pending->complete && !pending->idle && !idle->triggered);
+        screen.SetOptions(false, true, 1, 60);
+        std::vector<std::shared_ptr<ludashi::x11::PresentTicket>> delayed;
+        for (unsigned i = 0; i < 10; ++i) {
+            auto ticket = std::make_shared<ludashi::x11::PresentTicket>();
+            ticket->window = window->id; ticket->drawable = window->SharedDrawable();
+            screen.Present(ticket); delayed.push_back(ticket);
+            assert(ticket->complete && !ticket->idle);
+        }
+        auto other = std::make_shared<ludashi::x11::PresentTicket>();
+        other->window = survivor->id; other->drawable = survivor->SharedDrawable();
+        screen.Present(other);
+        wm.DestroyWindow(window.get(), true);
+        assert(pending->complete && pending->idle && idle->triggered);
+        for (const auto& ticket : delayed) assert(ticket->idle);
+        assert(!other->idle && screen.IdleTimeoutMs() > 0);
+        wm.DestroyWindow(survivor.get(), true);
+        assert(other->idle && screen.IdleTimeoutMs() == -1);
+        server.RemoveResource(wait->id); server.RemoveResource(idle->id);
+        close(sockets[1]);
+        std::cout << "PASS: destroying a window releases blocked/limited Presents without draining a surviving window\n";
+        return 0;
+    }
     if (std::string(argv[1]) == "--startup-content") {
         int sockets[2]; assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
         ludashi::x11::ClientSession client(server, ludashi::x11::OwnedDescriptor(sockets[0]));
@@ -407,6 +447,68 @@ int main(int argc, char** argv) {
                   << " " << checksum << std::endl;
         return 0;
     }
+    if (std::string(argv[1]) == "--gc-pattern-fast") {
+        auto& screen = server.GetScreen();
+        auto pattern = screen.CreateDrawable(8, 8, 1);
+        auto image = screen.CreateDrawable(1920, 1080, 32);
+        ludashi::x11::PaintState paint(201, 32);
+        u32 style = FillOpaqueStippled;
+        paint.UpdateValues(GCFillStyle, &style);
+        auto before = image->Revision();
+        paint.PaintPatternRectangle(*image, {0, 0, 1920, 1080}, *pattern, 0xff00ff00, 0xff123456);
+        assert(image->Revision() == before + 1); // One solid fill, independent of desktop height.
+        u32 pixel{};
+        image->ReadPixels(reinterpret_cast<u8*>(&pixel), 1919, 1079, 1, 1, 1);
+        assert(pixel == 0xff123456);
+        style = FillStippled; paint.UpdateValues(GCFillStyle, &style);
+        before = image->Revision();
+        paint.PaintPatternRectangle(*image, {0, 0, 1920, 1080}, *pattern, 0xff00ff00, 0xff123456);
+        assert(image->Revision() == before); // Empty transparent stipple does no writes.
+        pattern->FillRect(0, 0, 8, 8, 1);
+        paint.PaintPatternRectangle(*image, {0, 0, 1920, 1080}, *pattern, 0xff00ff00, 0xff123456);
+        assert(image->Revision() == before + 1);
+        std::cout << "PASS: uniform desktop patterns use one solid fill; empty transparent patterns do no writes\n";
+        return 0;
+    }
+    if (std::string(argv[1]) == "--cursor-tint") {
+        auto& screen = server.GetScreen();
+        screen.SetCursorColors(0x001122, 0x334455);
+        ludashi::x11::PointerSprite arrow(screen, 105, u32(68), u32(69), 0xffffff, 0x000000);
+        const auto imageId = arrow.Image()->ID();
+        arrow.Recolor(0xffffff, 0x000000);
+        assert(arrow.Image()->ID() == imageId);
+        auto checkPalette = [](auto& cursor, u32 first, u32 second) {
+            auto& image = *cursor.Image();
+            std::vector<u32> pixels(size_t(image.GetWidth()) * image.GetHeight());
+            image.ReadPixels(reinterpret_cast<u8*>(pixels.data()), 0, 0, image.GetWidth(), image.GetHeight(), image.GetWidth());
+            bool visible = false;
+            for (auto pixel : pixels) if (pixel >> 24) {
+                visible = true; assert((pixel & 0xffffff) == first || (pixel & 0xffffff) == second);
+            }
+            assert(visible);
+        };
+        checkPalette(arrow, 0x001122, 0x334455);
+        arrow.Recolor(0xff0000, 0x0000ff);
+        checkPalette(arrow, 0xff0000, 0x0000ff);
+        screen.SetCursorColors(0x000000, 0xffffff);
+        auto pattern = screen.CreateDrawable(3, 3, 32);
+        pattern->FillRect(0, 0, 3, 3, 0xff000000);
+        pattern->FillRect(1, 1, 1, 1, 0xffffffff);
+        ludashi::x11::PointerSprite argb(screen, 106, u16(0), u16(0), *pattern, false);
+        u32 center{};
+        argb.Image()->ReadPixels(reinterpret_cast<u8*>(&center), 1, 1, 1, 1, 1);
+        assert(center == 0xff000000); // Exact endpoint, including decreasing color channels.
+        auto colored = screen.CreateDrawable(1, 1, 32);
+        colored->FillRect(0, 0, 1, 1, 0x80ff0000);
+        ludashi::x11::PointerSprite gameCursor(screen, 107, u16(0), u16(0), *colored, false);
+        gameCursor.Image()->ReadPixels(reinterpret_cast<u8*>(&center), 0, 0, 1, 1, 1);
+        assert(center == 0x80ff0000);
+        ludashi::x11::DisplayRuntime other(ludashi::x11::DisplayDimensions(1280, 720));
+        assert(other.GetScreen().CursorColors()[0] == -1 && other.GetScreen().CursorColors()[1] == -1);
+        assert(screen.CursorColors()[0] == 0 && screen.CursorColors()[1] == 0xffffff);
+        std::cout << "PASS: scoped cursor colors, unchanged-image reuse, colored cursors, ARGB alpha and exact endpoints\n";
+        return 0;
+    }
     if (std::string(argv[1]) == "--cursor-font-dump") {
         auto& screen = server.GetScreen();
         for (u32 code = 0; code < 154; code += 2) {
@@ -455,20 +557,30 @@ int main(int argc, char** argv) {
             w->SetTestMapping(true); server.AddResource(w); return w;
         };
         auto game = makeWindow(201, root), child = makeWindow(202, game.get()), desktop = makeWindow(203, root);
+        auto probe = makeWindow(204, root);
         auto atom = server.Atoms().Intern("_MESA_DRV_ENGINE_NAME");
         const u8 engine[] = {'D', 'X', 'V', 'K'};
         game->ModifyProperty(atom, 31, 8, 0, engine);
         screen.HudFrame(child->id);
         if (screen.HudFrames() || screen.HudWindow()) return 6;
         screen.SetHudEnabled(true);
+        probe->ModifyProperty(atom, 31, 8, 0, engine);
+        screen.WindowPropertyChanged(probe.get(), atom);
+        if (screen.HudWindow() != probe->id || screen.HudFrames()) return 9;
         for (int i = 0; i < 100; ++i) screen.HudFrame(child->id);
         screen.HudFrame(desktop->id);
         if (screen.HudFrames() != 100 || screen.HudWindow() != game->id) return 7;
+        // A tagged background window cannot steal a renderer that is active.
+        screen.HudFrame(probe->id);
+        if (screen.HudFrames() != 100 || screen.HudWindow() != game->id) return 10;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1050));
+        screen.HudFrame(probe->id);
+        if (screen.HudFrames() != 1 || screen.HudWindow() != probe->id) return 11;
         screen.SetHudEnabled(false); screen.HudFrame(child->id);
         if (screen.HudFrames() || screen.HudWindow()) return 8;
         std::cout << "cursor mask/colors/recolor/hotspot and optional producer HUD passed" << std::endl;
         // These standalone resource fixtures are not attached to the managed tree.
-        for (const auto& node : {game, child, desktop}) node->SetTestMapping(false);
+        for (const auto& node : {game, child, desktop, probe}) node->SetTestMapping(false);
         return 0;
     }
     if (std::string(argv[1]) == "--disconnected-output") {

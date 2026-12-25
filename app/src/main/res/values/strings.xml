@@ -818,8 +818,16 @@ E.g. <b>META</b> for <i>META key</i>, \n
     <string name="app_info_developed_by">Developed by</string>
     <string name="app_info_maintainer">Maintainer</string>
     <string name="app_info_forked_from">Forked from</string>
-    <string name="steam_default_language">Default Steam Language</string>
-    <string name="ui_steam_language">Steam Language</string>
-    <string name="ui_store_default">Store Default</string>
-    <string name="ui_update">Update</string>
+    <string name="ui_artwork_menu">Artwork</string>
+    <string name="ui_artwork_refresh">Refresh artwork</string>
+    <string name="ui_artwork_search">Search by game title</string>
+    <string name="ui_artwork_custom_cover">Change cover</string>
+    <string name="ui_artwork_custom_background">Change background</string>
+    <string name="ui_artwork_custom_icon">Change icon</string>
+    <string name="ui_artwork_reset_custom">Reset custom artwork</string>
+    <string name="ui_artwork_reset_custom_message">Remove custom images and use downloaded artwork again?</string>
+    <string name="ui_artwork_not_found">No matching artwork found or download failed.</string>
+    <string name="xpp_cache_reset">Reset shared Vulkan pipeline cache on next launch</string>
+    <string name="xpp_cache_reset_done">Render cache will be reset on next launch</string>
+    <string name="xpp_cache_reset_failed">Could not schedule pipeline cache reset</string>
 </resources>

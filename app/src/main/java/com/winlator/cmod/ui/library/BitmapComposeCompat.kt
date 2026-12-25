@@ -1,5 +1,6 @@
 package com.winlator.cmod.ui.library
 
+import com.winlator.cmod.ui.MainNavigationGroup
 import androidx.lifecycle.repeatOnLifecycle
 
 import com.winlator.cmod.ui.uiStr
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -74,6 +76,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -100,6 +103,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
+internal val LocalLibraryDataReady = androidx.compose.runtime.compositionLocalOf { true }
+
 internal val LocalShowUninstalled = androidx.compose.runtime.compositionLocalOf<MutableState<Boolean>> { error("Library filter state missing") }
 
 internal fun Bitmap.asImageBitmap(): ImageBitmap = this.composeAsImageBitmap()
@@ -114,10 +119,15 @@ internal fun LibraryRoot(
     showAddGames: MutableState<Boolean>,
     steamFilterAvailable: Boolean
 ) {
-    var filterName by rememberSaveable { mutableStateOf(LibraryFilter.All.name) }
+    val context = LocalContext.current
+    val cache = (context as? MainActivity)?.navigationCache
+    var filterName by rememberSaveable { mutableStateOf(cache?.libraryFilter ?: LibraryFilter.All.name) }
     val selectedFilter = LibraryFilter.valueOf(filterName)
     val filter = if (selectedFilter == LibraryFilter.Steam) LibraryFilter.All else selectedFilter
-    val context = LocalContext.current
+    val selectFilter: (LibraryFilter) -> Unit = {
+        filterName = it.name
+        cache?.libraryFilter = it.name
+    }
     val storePrefs = remember(context) { context.getSharedPreferences("library_compose_state", 0) }
     var storeMask by rememberSaveable { mutableStateOf(storePrefs.getInt("store-mask", 15)) }
     val changeStores: (Int) -> Unit = { mask -> storeMask = mask; storePrefs.edit().putInt("store-mask", mask).apply() }
@@ -126,7 +136,7 @@ internal fun LibraryRoot(
         if (storePrefs.getInt("store-mask-version", 0) < 2 && storeMask == 7) changeStores(15)
         storePrefs.edit().putInt("store-mask-version", 3).apply()
         if (filterName == LibraryFilter.Steam.name) {
-            filterName = LibraryFilter.All.name
+            selectFilter(LibraryFilter.All)
             changeStores(if (steamFilterAvailable) 2 else 15)
         }
     }
@@ -184,7 +194,7 @@ internal fun LibraryRoot(
                     onGridViewChanged = cb::onGridViewChanged
                 )
                 Spacer(Modifier.height(7.dp))
-                LibraryFilters(filter, { filterName = it.name }, storeMask, changeStores)
+                LibraryFilters(filter, selectFilter, storeMask, changeStores)
             },
             footerActions = { item ->
                 IconButton(onClick = { menu = item }) { Icon(Icons.Outlined.MoreVert, uiStr(R.string.ui_more_options), tint = Color.White) }
@@ -205,7 +215,7 @@ internal fun LibraryRoot(
             )
             Spacer(Modifier.height(7.dp))
         }
-        LibraryFilters(filter, { filterName = it.name }, storeMask, changeStores)
+        LibraryFilters(filter, selectFilter, storeMask, changeStores)
         if (visible.isEmpty()) {
             if (query.isNotBlank() || (filter != LibraryFilter.All && items.isNotEmpty())) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -241,7 +251,22 @@ internal fun LibraryRoot(
                 }
             }
         } else {
+            val scroll = rememberLazyGridState(cache?.libraryIndex ?: 0, cache?.libraryOffset ?: 0)
+            LaunchedEffect(scroll, cache) {
+                snapshotFlow { scroll.firstVisibleItemIndex to scroll.firstVisibleItemScrollOffset }
+                    .collect { (index, offset) ->
+                        cache?.libraryIndex = index
+                        cache?.libraryOffset = offset
+                    }
+            }
+            DisposableEffect(scroll, cache) {
+                onDispose {
+                    cache?.libraryIndex = scroll.firstVisibleItemIndex
+                    cache?.libraryOffset = scroll.firstVisibleItemScrollOffset
+                }
+            }
             LazyVerticalGrid(
+                state = scroll,
                 columns = GridCells.Adaptive(if (grid) 172.dp else 360.dp),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 112.dp),
@@ -272,15 +297,15 @@ private fun LibraryLandscapeHeader(
             fontWeight = FontWeight.Medium
         )
         Spacer(Modifier.weight(1f))
-        LibraryTopIcon(if (grid) Icons.Outlined.ViewList else Icons.Outlined.GridView, false) {
+        LibraryTopIcon(
+            if (grid) Icons.Outlined.ViewList else Icons.Outlined.GridView,
+            uiStr(if (grid) R.string.ui_list_view else R.string.ui_grid_view)
+        ) {
             onGridViewChanged(!grid)
         }
-        LibraryTopIcon(Icons.Outlined.Add, false, onAddGames)
-        LibraryTopIcon(Icons.Outlined.Home, true) {}
-        LibraryTopIcon(Icons.Outlined.Dns, false) { activity?.navigateToMainDestination(R.id.main_menu_containers) }
-        LibraryTopIcon(Icons.Outlined.SportsEsports, false) { activity?.navigateToMainDestination(R.id.main_menu_input_controls) }
-        LibraryTopIcon(Icons.Outlined.Settings, false) { activity?.navigateToMainDestination(R.id.main_menu_settings) }
+        LibraryTopIcon(Icons.Outlined.Add, uiStr(R.string.ui_add_games), onAddGames)
         LibraryOrientationMenu(activity)
+        MainNavigationGroup(activity, R.id.main_menu_shortcuts, onArtwork)
     }
 }
 
@@ -304,7 +329,7 @@ private fun LibraryOrientationMenu(activity: MainActivity?) {
             color = Color.Transparent
         ) {
             Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_orientation), null, Modifier.size(23.dp), tint = Color.White.copy(alpha = .68f))
+                Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_orientation), uiStr(R.string.orientation), Modifier.size(23.dp), tint = Color.White.copy(alpha = .68f))
             }
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
@@ -334,18 +359,18 @@ private fun OrientationToggleMenuItem(label: String, checked: Boolean, onClick: 
 }
 
 @Composable
-private fun LibraryTopIcon(icon: ImageVector, selected: Boolean, click: () -> Unit) {
+private fun LibraryTopIcon(icon: ImageVector, label: String, click: () -> Unit) {
     val whiteTheme = MaterialTheme.colorScheme.background.luminance() > .65f
-    val background = if (whiteTheme) Color.Black.copy(if (selected) .90f else .78f)
-    else if (selected) Color.White.copy(.16f) else Color.Transparent
-    val content = if (whiteTheme) Color.White else Color.White.copy(if (selected) 1f else .68f)
+    val background = if (whiteTheme) Color.Black.copy(.78f)
+    else Color.Transparent
+    val content = if (whiteTheme) Color.White else Color.White.copy(.68f)
     Surface(
         onClick = click,
         modifier = Modifier.padding(horizontal = 3.dp),
         shape = RoundedCornerShape(12.dp),
         color = background,
         contentColor = content
-    ) { Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { Icon(icon, null, modifier = Modifier.size(23.dp)) } }
+    ) { Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { Icon(icon, label, modifier = Modifier.size(23.dp)) } }
 }
 
 @Composable
@@ -393,7 +418,7 @@ private fun LibraryFilters(filter: LibraryFilter, select: (LibraryFilter) -> Uni
     var expanded by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val showUninstalled = LocalShowUninstalled.current
-    Row(Modifier.padding(vertical = 12.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.padding(vertical = if (LocalConfiguration.current.screenWidthDp > LocalConfiguration.current.screenHeightDp) 4.dp else 12.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         listOf(LibraryFilter.All, LibraryFilter.Favorites, LibraryFilter.Recent).forEach { option ->
             LibraryFilterChip(option.name, option == filter) { select(option) }
         }
@@ -446,7 +471,7 @@ internal fun CompactArtworkCard(item: LibraryItem, cb: LibraryCallbacks) {
     ) {
         Box {
             ArtworkCompat(
-                userArtworkPath(item) ?: item.bannerPath ?: item.coverPath ?: item.iconPath,
+                item.bannerPath?.takeIf { it.endsWith(".user.png", true) } ?: userArtworkPath(item) ?: item.bannerPath ?: item.coverPath ?: item.iconPath,
                 item.fallbackIcon,
                 Modifier.fillMaxSize().alpha(.52f)
             )
@@ -463,7 +488,7 @@ internal fun CompactArtworkCard(item: LibraryItem, cb: LibraryCallbacks) {
             )
             Row(Modifier.fillMaxSize().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 ArtworkCompat(
-                    userArtworkPath(item) ?: item.coverPath ?: item.bannerPath ?: item.iconPath,
+                    item.coverPath?.takeIf { it.endsWith(".user.png", true) } ?: userArtworkPath(item) ?: item.coverPath ?: item.bannerPath ?: item.iconPath,
                     item.fallbackIcon,
                     Modifier.size(68.dp).clip(RoundedCornerShape(11.dp))
                 )
@@ -493,7 +518,7 @@ internal fun CoverArtworkCard(item: LibraryItem, cb: LibraryCallbacks) {
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Box(Modifier.aspectRatio(.72f)) {
-            ArtworkCompat(userArtworkPath(item) ?: item.coverPath ?: item.bannerPath ?: item.iconPath, item.fallbackIcon, Modifier.fillMaxSize())
+            ArtworkCompat(item.coverPath?.takeIf { it.endsWith(".user.png", true) } ?: userArtworkPath(item) ?: item.coverPath ?: item.bannerPath ?: item.iconPath, item.fallbackIcon, Modifier.fillMaxSize())
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent, Color.Black.copy(.92f)))))
             Column(Modifier.align(Alignment.BottomStart).padding(start = 14.dp, end = 50.dp, bottom = 13.dp)) {
                 Text(item.name, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -508,7 +533,9 @@ internal fun CoverArtworkCard(item: LibraryItem, cb: LibraryCallbacks) {
 @Composable
 internal fun RequestArtworkCompat(item: LibraryItem, cb: LibraryCallbacks) {
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    LaunchedEffect(owner, item.id, item.coverPath, item.bannerPath) {
+    val dataReady = LocalLibraryDataReady.current
+    LaunchedEffect(owner, item.id, item.coverPath, item.bannerPath, dataReady) {
+        if (!dataReady) return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
             if (item.coverPath == null) cb.onArtworkNeeded(item.shortcutPath, "cover")
             if (item.bannerPath == null) cb.onArtworkNeeded(item.shortcutPath, "banner")
@@ -521,15 +548,28 @@ private fun userArtworkPath(item: LibraryItem): String? =
 
 @Composable
 private fun ArtworkCompat(path: String?, fallback: Bitmap?, modifier: Modifier) {
-    val artworkRevision = LibraryImageCache.revision
-    val cacheKey = remember(path, artworkRevision) { LibraryImageCache.thumbnailKeyFor(path) }
-    val bitmap by produceState<Bitmap?>(LibraryImageCache.peek(cacheKey) ?: fallback, cacheKey, fallback) {
-        value = withContext(Dispatchers.IO) {
-            path?.let(LibraryImageCache::loadThumbnail) ?: fallback
-        }
-    }
-    if (bitmap != null) Image(bitmap!!.asImageBitmap(), null, modifier, contentScale = ContentScale.Crop)
+    val bitmap = rememberLibraryArtwork(path, fallback) { LibraryImageCache.loadThumbnail(path) }
+    if (bitmap != null) Image(bitmap.asImageBitmap(), null, modifier, contentScale = ContentScale.Crop)
     else Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant))
+}
+
+@Composable
+internal fun rememberLibraryArtwork(
+    path: String?,
+    fallback: Bitmap?,
+    width: Int = 0,
+    height: Int = 0,
+    load: () -> Bitmap?
+): Bitmap? = androidx.compose.runtime.key(path, fallback, width, height) {
+    val revision = LibraryImageCache.revision
+    val initial = remember {
+        LibraryImageCache.peekArtwork(path, width, height)
+            ?: if (path == null) fallback else null
+    }
+    val bitmap by produceState(initial, revision) {
+        value = if (path == null) fallback else withContext(Dispatchers.IO) { load() } ?: fallback
+    }
+    bitmap
 }
 
 @Composable

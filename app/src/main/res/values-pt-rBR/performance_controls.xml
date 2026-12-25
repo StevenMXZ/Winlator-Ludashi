@@ -1,0 +1,27 @@
+<resources>
+    <string name="hud_original_fps">FPS original</string>
+    <string name="hud_total_fps">FPS total (FG)</string>
+    <string name="hud_average">Frametime médio</string>
+    <string name="hud_p99">P99 frametime</string>
+    <string name="hud_jitter">Variação do frametime</string>
+    <string name="hud_history">Gráfico de frametime</string>
+    <string name="hud_gpu_usage">Uso da GPU</string>
+    <string name="hud_cpu_usage">Uso da CPU</string>
+    <string name="hud_ram_usage">Uso de RAM</string>
+    <string name="hud_power">Consumo</string>
+    <string name="hud_cpu_temp">Temp. CPU</string>
+    <string name="hud_battery_temp">Temp. bateria</string>
+    <string name="hud_gpu_name">Nome da GPU</string>
+    <string name="hud_renderer">Renderizador</string>
+    <string name="hud_cpu_frequency">Frequência da CPU</string>
+    <string name="hud_gpu_frequency">Frequência da GPU</string>
+    <string name="hud_production">Produção</string>
+    <string name="hud_layout">Layout</string>
+    <string name="hud_horizontal">Horizontal</string>
+    <string name="hud_vertical">Vertical</string>
+    <string name="hud_minimal">Minimalista</string>
+    <string name="fps_limiter">Limitador de FPS</string>
+    <string name="fps_custom">Personalizado</string>
+    <string name="render_cache_reset">Redefinir cache de renderização</string>
+    <string name="hud_cpu_requested">Clock solicitado da CPU</string>
+</resources>

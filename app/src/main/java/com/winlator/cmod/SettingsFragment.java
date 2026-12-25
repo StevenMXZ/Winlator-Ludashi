@@ -14,6 +14,8 @@ import android.hardware.SensorManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.telecom.Call;
 import android.util.Log;
 import android.view.KeyEvent;
@@ -76,8 +78,10 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 public class SettingsFragment extends Fragment {
     public static final String DEFAULT_WINE_DEBUG_CHANNELS = "warn,err,fixme";
@@ -95,6 +99,12 @@ public class SettingsFragment extends Fragment {
 
     private CheckBox cbDarkMode;
     private ComposeView composeView;
+    // The activity may retain one bounded data snapshot, never a screen. Worker retires when idle.
+    private static final ThreadPoolExecutor SETTINGS_LOADER = new ThreadPoolExecutor(
+            0, 1, 15L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+    private final Handler settingsHandler = new Handler(Looper.getMainLooper());
+    private Future<?> settingsLoad;
+    private int settingsGeneration;
     boolean isDarkMode;
 
     private static final String ARG_LEGACY_SETTINGS = "legacy_settings";
@@ -125,17 +135,22 @@ public class SettingsFragment extends Fragment {
         super.onResume();
         if (getActivity() instanceof MainActivity) ((MainActivity) getActivity()).setDetailMode(false);
         ((AppCompatActivity) requireActivity()).getSupportActionBar().setTitle(R.string.settings);
-        refreshCompose();
+        if (getView() != null) getView().postDelayed(() -> {
+            if (isResumed() && !isHidden()) refreshCompose();
+        }, 150);
     }
 
     @Override
     public void onPause() {
-        if (getActivity() instanceof MainActivity) ((MainActivity) getActivity()).setDetailMode(false);
         super.onPause();
     }
 
     @Override
     public void onDestroyView() {
+        ++settingsGeneration;
+        if (settingsLoad != null) settingsLoad.cancel(true);
+        settingsLoad = null;
+        SETTINGS_LOADER.purge();
         composeView = null;
         super.onDestroyView();
     }
@@ -146,7 +161,10 @@ public class SettingsFragment extends Fragment {
         final Context context = requireContext();
         preferences = PreferenceManager.getDefaultSharedPreferences(context);
         if (!isLegacyMode()) {
-            composeView = SettingsComposeHost.create(context, buildComposeModel(), createComposeCallbacks());
+            // Restore only data; onResume always revalidates preferences and files.
+            SettingsModel initial = getActivity() instanceof MainActivity
+                    ? ((MainActivity) getActivity()).getNavigationCache().getSettingsModel() : null;
+            composeView = SettingsComposeHost.createWithInitial(context, initial, createComposeCallbacks(), this::refreshCompose);
             return composeView;
         }
 
@@ -392,8 +410,30 @@ public class SettingsFragment extends Fragment {
         return getArguments() != null && getArguments().getBoolean(ARG_LEGACY_SETTINGS, false);
     }
 
-    private SettingsModel buildComposeModel() {
-        Context context = requireContext();
+    static void prewarmComposeModel(MainActivity activity) {
+        if (activity.isFinishing() || activity.isDestroyed()
+                || activity.getNavigationCache().getSettingsModel() != null
+                || activity.getVisibleMainFragment() instanceof SettingsFragment) return;
+        final Context context = activity.getApplicationContext();
+        final SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        final boolean xrSupported = XrActivity.isSupported();
+        SETTINGS_LOADER.submit(() -> {
+            try {
+                SettingsModel model = buildComposeModel(context, prefs, xrSupported);
+                activity.runOnUiThread(() -> {
+                    if (!activity.isFinishing() && !activity.isDestroyed()
+                            && activity.getNavigationCache().getSettingsModel() == null
+                            && !(activity.getVisibleMainFragment() instanceof SettingsFragment)) {
+                        activity.getNavigationCache().storeSettings(model);
+                    }
+                });
+            } catch (RuntimeException error) {
+                Log.w("SettingsFragment", "Unable to prewarm settings", error);
+            }
+        });
+    }
+
+    private static SettingsModel buildComposeModel(Context context, SharedPreferences preferences, boolean xrSupported) {
         ArrayList<SettingChoice> box64Choices = new ArrayList<>();
         for (Box64Preset preset : Box64PresetManager.getPresets("box64", context)) {
             box64Choices.add(new SettingChoice(preset.id, preset.name));
@@ -414,12 +454,12 @@ public class SettingsFragment extends Fragment {
             }
         }
 
-        String winlatorPath = resolveStoredPath("winlator_path_uri", DEFAULT_WINLATOR_PATH);
-        String shortcutPath = resolveStoredPath("shortcuts_export_path_uri", DEFAULT_SHORTCUT_EXPORT_PATH);
+        String winlatorPath = resolveStoredPath(context, preferences, "winlator_path_uri", DEFAULT_WINLATOR_PATH);
+        String shortcutPath = resolveStoredPath(context, preferences, "shortcuts_export_path_uri", DEFAULT_SHORTCUT_EXPORT_PATH);
 
         ArrayList<String> wineDebugOptions = new ArrayList<>();
         try {
-            JSONArray channels = new JSONArray(FileUtils.readString(requireContext(), "wine_debug_channels.json"));
+            JSONArray channels = new JSONArray(FileUtils.readString(context, "wine_debug_channels.json"));
             for (int i = 0; i < channels.length(); i++) {
                 String channel = channels.optString(i, "").trim();
                 if (!channel.isEmpty()) wineDebugOptions.add(channel);
@@ -442,7 +482,7 @@ public class SettingsFragment extends Fragment {
                 preferences.getBoolean("xinput_toggle", false),
                 preferences.getBoolean("use_dri3", true),
                 preferences.getBoolean("use_xr", true),
-                XrActivity.isSupported(),
+                xrSupported,
                 preferences.getBoolean("high_refresh_rate_mode", false),
                 preferences.getBoolean("enable_file_provider", true),
                 preferences.getBoolean("open_with_android_browser", false),
@@ -460,11 +500,11 @@ public class SettingsFragment extends Fragment {
         );
     }
 
-    private String resolveStoredPath(String key, String fallback) {
+    private static String resolveStoredPath(Context context, SharedPreferences preferences, String key, String fallback) {
         String stored = preferences.getString(key, null);
         if (stored == null) return fallback;
         Uri uri = Uri.parse(stored);
-        String path = FileUtils.getFilePathFromUri(requireContext(), uri);
+        String path = FileUtils.getFilePathFromUri(context, uri);
         return path != null ? path : stored;
     }
 
@@ -668,9 +708,39 @@ public class SettingsFragment extends Fragment {
     }
 
     private void refreshCompose() {
-        if (composeView != null && preferences != null && isAdded()) {
-            SettingsComposeHost.update(composeView, buildComposeModel());
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            settingsHandler.post(this::refreshCompose);
+            return;
         }
+        if (composeView == null || preferences == null || !isAdded()) return;
+        final Context context = requireContext();
+        final SharedPreferences prefs = preferences;
+        final boolean xrSupported = XrActivity.isSupported();
+        final int generation = ++settingsGeneration;
+        if (settingsLoad != null) settingsLoad.cancel(true);
+        SETTINGS_LOADER.purge();
+        settingsLoad = SETTINGS_LOADER.submit(() -> {
+            try {
+                SettingsModel model = buildComposeModel(context, prefs, xrSupported);
+                if (Thread.currentThread().isInterrupted()) return;
+                settingsHandler.post(() -> {
+                    if (generation != settingsGeneration || composeView == null || !isAdded()) return;
+                    settingsLoad = null;
+                    SettingsComposeHost.update(composeView, model);
+                    if (getActivity() instanceof MainActivity) {
+                        ((MainActivity) getActivity()).getNavigationCache().storeSettings(model);
+                    }
+                });
+            } catch (RuntimeException e) {
+                if (Thread.currentThread().isInterrupted()) return;
+                Log.e("SettingsFragment", "Unable to load settings", e);
+                settingsHandler.post(() -> {
+                    if (generation != settingsGeneration || composeView == null || !isAdded()) return;
+                    settingsLoad = null;
+                    SettingsComposeHost.showLoadError(composeView);
+                });
+            }
+        });
     }
 
     private void updateTheme(boolean isDarkMode) {
