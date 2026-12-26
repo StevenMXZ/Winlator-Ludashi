@@ -537,8 +537,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
             ProcessHelper.addDebugCallback(debugDialog = new DebugDialog(this));
         }
         if (enableWinlatorLogs) {
-            winlatorLogcatLogger = new WinlatorLogcatLogger(LogView.getWinlatorLogFile(this));
-            winlatorLogcatLogger.start();
+            winlatorLogcatLogger = WinlatorLogcatLogger.startGameSession(this);
             ProcessHelper.addDebugCallback(winlatorLogcatLogger);
         }
 
@@ -1115,7 +1114,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
         if (runtimeStatusProbeThread != null) runtimeStatusProbeThread.interrupt();
         if (winlatorLogcatLogger != null) {
             ProcessHelper.removeDebugCallback(winlatorLogcatLogger);
-            winlatorLogcatLogger.stop();
+            WinlatorLogcatLogger.stopGameSession(winlatorLogcatLogger, getApplicationContext());
             winlatorLogcatLogger = null;
         }
         if (taskManagerSidebar != null) taskManagerSidebar.stop();

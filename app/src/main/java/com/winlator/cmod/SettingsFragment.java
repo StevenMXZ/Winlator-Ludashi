@@ -594,6 +594,8 @@ public class SettingsFragment extends Fragment {
                 editor.apply();
                 if ("enable_file_provider".equals(key)) {
                     AppUtils.showToast(requireContext(), R.string.take_effect_next_startup);
+                } else if ("enable_winlator_logs".equals(key)) {
+                    com.winlator.cmod.core.WinlatorLogcatLogger.syncAppSession(requireContext().getApplicationContext());
                 } else if (com.winlator.cmod.ui.theme.MenuImmersivePrefs.PREF_KEY.equals(key)) {
                     com.winlator.cmod.ui.theme.MenuImmersivePrefs.setEnabled(requireContext(), value);
                     if (getActivity() instanceof MainActivity) {

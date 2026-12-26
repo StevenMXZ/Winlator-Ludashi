@@ -190,14 +190,18 @@ public class LogView extends View {
     }
 
     public static File getLogFile(Context context) {
-        return buildLogFile(context, "");
+        return buildLogFile(context, null, "");
     }
 
     public static File getWinlatorLogFile(Context context) {
-        return buildLogFile(context, "_winlator");
+        return buildLogFile(context, null, "_winlator");
     }
 
-    private static File buildLogFile(Context context, String suffix) {
+    public static File getUiWinlatorLogFile(Context context) {
+        return buildLogFile(context, "winlator_ui", "");
+    }
+
+    public static File getLogsDir(Context context) {
         SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(context);
         String winlatorPath = sp.getString("winlator_path_uri", null);
         File logsDir;
@@ -216,7 +220,14 @@ public class LogView extends View {
         if (!logsDir.exists())
             logsDir.mkdirs();
 
-        String baseName = fileName != null && !fileName.isEmpty() ? fileName : "winlator";
+        return logsDir;
+    }
+
+    private static File buildLogFile(Context context, String customBaseName, String suffix) {
+        File logsDir = getLogsDir(context);
+        String baseName = customBaseName != null && !customBaseName.isEmpty()
+                ? customBaseName
+                : (fileName != null && !fileName.isEmpty() ? fileName : "winlator");
         String logFile = baseName.replaceAll("\\s", "_").toLowerCase()
                 + suffix + "_" + DateFormat.format("yyyy-MM-dd_HH-mm-ss", new Date()) + ".txt";
         return new File(logsDir, logFile);

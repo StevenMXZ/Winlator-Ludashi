@@ -12,6 +12,7 @@ public final class WinlatorApplication extends Application {
         super.onCreate();
         UiStrings.install(this);
         com.winlator.cmod.inputcontrols.ExternalController.initializeBlockedDevices(this);
+        com.winlator.cmod.core.WinlatorLogcatLogger.syncAppSession(this);
         locales = getResources().getConfiguration().getLocales();
     }
 

@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material3.Button
@@ -66,10 +67,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.core.content.FileProvider
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.preference.PreferenceManager
+import android.widget.Toast
 import com.winlator.cmod.core.UpstreamUpdates
 import com.winlator.cmod.core.ActionsUpdateService
+import com.winlator.cmod.widget.LogView
 import kotlinx.coroutines.CancellationException
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.MutableState
@@ -96,6 +100,10 @@ import com.winlator.cmod.R
 import com.winlator.cmod.ui.LandscapeMainNavigation
 import com.winlator.cmod.ui.theme.WinZTheme
 import com.winlator.cmod.ui.theme.WinlatorThemePreferenceCard
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @Immutable
@@ -444,6 +452,10 @@ private fun SettingsScreen(
                     ToggleRow(stringResource(R.string.enable_winlator_logs), model.winlatorLogs) { callbacks.onBooleanChanged("enable_winlator_logs", it) }
                     GroupDivider()
                     ToggleRow(stringResource(R.string.enable_box64_logs), model.box64Logs) { callbacks.onBooleanChanged("enable_box64_logs", it) }
+                    if (model.wineDebug || model.winlatorLogs) {
+                        GroupDivider()
+                        ShareLogsRow()
+                    }
                 }
             }
 
@@ -921,4 +933,118 @@ private fun ScreenOrientationPreference(activity: MainActivity?) {
         }
     }
 }
+
+@Composable
+private fun ShareLogsRow() {
+    var dialogOpen by remember { mutableStateOf(false) }
+
+    NavigationRow(
+        icon = Icons.Outlined.Share,
+        title = uiStr(R.string.ui_share_logs),
+        subtitle = null,
+        onClick = { dialogOpen = true }
+    )
+
+    if (dialogOpen) {
+        ShareLogsDialog(onDismiss = { dialogOpen = false })
+    }
+}
+
+@Composable
+private fun ShareLogsDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val logFiles = remember {
+        val dir = LogView.getLogsDir(context)
+        dir.listFiles { file -> file.isFile }
+            ?.sortedByDescending { it.lastModified() }
+            ?: emptyList()
+    }
+    val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(uiStr(R.string.ui_share_logs)) },
+        text = {
+            if (logFiles.isEmpty()) {
+                Text(
+                    text = uiStr(R.string.ui_no_logs_found),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                ) {
+                    items(logFiles, key = { it.absolutePath }) { file ->
+                        val timestamp = dateFormat.format(Date(file.lastModified()))
+                        val size = formatLogSize(file.length())
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    shareLogFile(context, file)
+                                }
+                                .padding(horizontal = 4.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = file.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "$timestamp  •  $size",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.Outlined.Share,
+                                contentDescription = uiStr(R.string.ui_share_logs),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        GroupDivider()
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(android.R.string.ok))
+            }
+        }
+    )
+}
+
+private fun shareLogFile(context: Context, file: File) {
+    try {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.tileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, file.name))
+    } catch (_: Exception) {
+        Toast.makeText(context, uiStr(R.string.ui_share_log_failed), Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun formatLogSize(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.getDefault(), "%.1f KB", kb)
+    val mb = kb / 1024.0
+    return String.format(Locale.getDefault(), "%.2f MB", mb)
+}
+
 

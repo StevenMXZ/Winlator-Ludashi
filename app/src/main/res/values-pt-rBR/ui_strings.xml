@@ -315,4 +315,7 @@
   <string name="ui_preset_shortcut_imported">"Atalho importado"</string>
   <string name="ui_displayx_backend">"Backend DisplayX"</string>
   <string name="ui_dynamic_range">"Faixa dinâmica"</string>
+  <string name="ui_share_logs">"Compartilhar logs"</string>
+  <string name="ui_no_logs_found">"Nenhum log encontrado em Winlator/logs"</string>
+  <string name="ui_share_log_failed">"Não foi possível compartilhar o arquivo de log"</string>
 </resources>

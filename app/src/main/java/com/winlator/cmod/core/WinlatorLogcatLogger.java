@@ -1,6 +1,12 @@
 package com.winlator.cmod.core;
 
+import android.content.Context;
+import android.content.SharedPreferences;
 import android.util.Log;
+
+import androidx.preference.PreferenceManager;
+
+import com.winlator.cmod.widget.LogView;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -12,6 +18,9 @@ import java.io.InputStreamReader;
 public final class WinlatorLogcatLogger implements Callback<String> {
     private static final String TAG = "WinlatorLogcatLogger";
 
+    private static WinlatorLogcatLogger activeLogger;
+    private static boolean activeIsAppSession;
+
     private final File outputFile;
     private final Object writerLock = new Object();
     private volatile boolean running;
@@ -21,6 +30,53 @@ public final class WinlatorLogcatLogger implements Callback<String> {
 
     public WinlatorLogcatLogger(File outputFile) {
         this.outputFile = outputFile;
+    }
+
+    public static synchronized void syncAppSession(Context context) {
+        if (context == null) return;
+        Context appContext = context.getApplicationContext();
+        SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(appContext);
+        boolean enabled = preferences.getBoolean("enable_winlator_logs", false);
+
+        if (enabled) {
+            if (activeLogger == null) {
+                WinlatorLogcatLogger logger = new WinlatorLogcatLogger(LogView.getUiWinlatorLogFile(appContext));
+                activeLogger = logger;
+                activeIsAppSession = true;
+                logger.start();
+            }
+        } else if (activeLogger != null && activeIsAppSession) {
+            WinlatorLogcatLogger logger = activeLogger;
+            activeLogger = null;
+            activeIsAppSession = false;
+            logger.stop();
+        }
+    }
+
+    public static synchronized WinlatorLogcatLogger startGameSession(Context context) {
+        if (activeLogger != null) {
+            activeLogger.stop();
+            activeLogger = null;
+            activeIsAppSession = false;
+        }
+        WinlatorLogcatLogger logger = new WinlatorLogcatLogger(LogView.getWinlatorLogFile(context));
+        activeLogger = logger;
+        activeIsAppSession = false;
+        logger.start();
+        return logger;
+    }
+
+    public static synchronized void stopGameSession(WinlatorLogcatLogger logger, Context context) {
+        if (logger != null) {
+            logger.stop();
+            if (activeLogger == logger) {
+                activeLogger = null;
+                activeIsAppSession = false;
+            }
+        }
+        if (context != null) {
+            syncAppSession(context);
+        }
     }
 
     public synchronized void start() {

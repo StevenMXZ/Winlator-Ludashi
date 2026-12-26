@@ -315,4 +315,7 @@
   <string name="ui_preset_shortcut_imported">"Shortcut imported"</string>
   <string name="ui_displayx_backend">"Backend DisplayX"</string>
   <string name="ui_dynamic_range">"Dynamic range"</string>
+  <string name="ui_share_logs">"Share logs"</string>
+  <string name="ui_no_logs_found">"No logs found in Winlator/logs"</string>
+  <string name="ui_share_log_failed">"Unable to share log file"</string>
 </resources>
