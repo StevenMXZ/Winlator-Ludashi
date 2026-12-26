@@ -253,6 +253,7 @@ struct NativeDisplayXBridge::Impl {
                     // Mailbox may replace an unsubmitted scene; RAII completion releases the dropped image.
                     if (chain.mode == 2 && windowMapped) {
                         const auto waitStart = trace ? metrics::Clock::now() : metrics::Clock::time_point{};
+                        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
                         std::unique_lock lock(frame->completionMutex);
                         while (!frame->claimed && !frame->acknowledged && !stopped && peer->connected) {
                             frame->completionCv.wait_for(lock, std::chrono::milliseconds(100));
@@ -260,6 +261,8 @@ struct NativeDisplayXBridge::Impl {
                             if (poll(&input, 1, 0) > 0 && (input.revents & (POLLHUP | POLLERR | POLLNVAL)))
                                 peer->Stop();
                             if (!frame->claimed && !frame->acknowledged && !stopped && peer->connected) {
+                                if (std::chrono::steady_clock::now() >= deadline)
+                                    break;
                                 lock.unlock();
                                 bool stillMapped = false;
                                 {

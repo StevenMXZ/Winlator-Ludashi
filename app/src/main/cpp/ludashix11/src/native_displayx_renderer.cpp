@@ -567,8 +567,12 @@ class DisplayXNativeRenderer final : public NativeRenderer {
         if (latch)
             latch(frame);
         const int outerW = ANativeWindow_getWidth(window), outerH = ANativeWindow_getHeight(window);
-        if (outerW <= 0 || outerH <= 0)
+        if (outerW <= 0 || outerH <= 0 || (outerW == 1 && outerH == 1)) {
+            for (const auto &entry : frame.entries)
+                if (entry.external)
+                    entry.external->Abandon();
             return false;
+        }
         std::erase_if(frame.entries,
                       [](const auto &entry) { return entry.external && !entry.external->TryClaim(); });
         bool published = false;

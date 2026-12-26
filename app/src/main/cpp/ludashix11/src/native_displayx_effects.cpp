@@ -658,10 +658,7 @@ struct DisplayXEffectProcessor::Impl {
         AHardwareBuffer_Desc outDesc = srcDesc;
         outDesc.width = static_cast<uint32_t>(outWidth);
         outDesc.height = static_cast<uint32_t>(outHeight);
-        outDesc.stride = 0;
         outDesc.format = storageFmt;
-        outDesc.usage &= ~(AHARDWAREBUFFER_USAGE_CPU_READ_MASK | AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK);
-        outDesc.usage |= AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
 
         const VkImageUsageFlags outUsage = e->blitOnly
             ? VK_IMAGE_USAGE_TRANSFER_DST_BIT
@@ -669,14 +666,8 @@ struct DisplayXEffectProcessor::Impl {
         for (auto &out : e->output) {
             AHardwareBuffer *hw = nullptr;
             if (AHardwareBuffer_allocate(&outDesc, &hw) != 0 || !hw) {
-                AHardwareBuffer_Desc fallbackDesc = outDesc;
-                fallbackDesc.usage = (srcDesc.usage & ~(AHARDWAREBUFFER_USAGE_CPU_READ_MASK | AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK))
-                    | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
-                fallbackDesc.stride = 0;
-                if (AHardwareBuffer_allocate(&fallbackDesc, &hw) != 0 || !hw) {
-                    DestroyEntryLocked(e);
-                    return nullptr;
-                }
+                DestroyEntryLocked(e);
+                return nullptr;
             }
             out = CreateTexLocked(hw, true, outWidth, outHeight, storageFmt, outUsage);
             if (!out) {

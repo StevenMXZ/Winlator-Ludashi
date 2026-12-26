@@ -436,10 +436,7 @@ std::unique_ptr<ComposerTexture> EffectComposer::createComposerTexture(AHardware
     AHardwareBuffer_Desc outDesc = srcDesc;
     outDesc.width = static_cast<uint32_t>(outWidth);
     outDesc.height = static_cast<uint32_t>(outHeight);
-    outDesc.stride = 0;
     outDesc.format = storageFormat;
-    outDesc.usage &= ~(AHARDWAREBUFFER_USAGE_CPU_READ_MASK | AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK);
-    outDesc.usage |= AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
 
     const VkImageUsageFlags outUsage = texture->blitOnly
         ? VK_IMAGE_USAGE_TRANSFER_DST_BIT
@@ -448,16 +445,9 @@ std::unique_ptr<ComposerTexture> EffectComposer::createComposerTexture(AHardware
         AHardwareBuffer *hardwareBuffer = nullptr;
         int res = AHardwareBuffer_allocate(&outDesc, &hardwareBuffer);
         if (res != 0 || !hardwareBuffer) {
-            AHardwareBuffer_Desc fallbackDesc = outDesc;
-            fallbackDesc.usage = (srcDesc.usage & ~(AHARDWAREBUFFER_USAGE_CPU_READ_MASK | AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK))
-                | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
-            fallbackDesc.stride = 0;
-            res = AHardwareBuffer_allocate(&fallbackDesc, &hardwareBuffer);
-            if (res != 0 || !hardwareBuffer) {
-                printf("Failed to allocate destination AHardwareBuffer, result %d", res);
-                destroyComposerTexture(std::move(texture));
-                return nullptr;
-            }
+            printf("Failed to allocate destination AHardwareBuffer, result %d", res);
+            destroyComposerTexture(std::move(texture));
+            return nullptr;
         }
 
         texture->output[i] = createVulkanTexture(hardwareBuffer, outWidth, outHeight, storageFormat, outUsage);
