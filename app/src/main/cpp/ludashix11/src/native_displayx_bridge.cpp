@@ -1,6 +1,7 @@
 #include "base/diagnostics.h"
 #include "native_displayx_bridge.h"
 #include "native_screen.h"
+#include "renderer_metrics.hpp"
 #include "core/display_runtime.h"
 #include "core/window_node.h"
 #include <sys/socket.h>
@@ -125,6 +126,25 @@ struct NativeDisplayXBridge::Impl {
     }
     void Run(const sp<Peer> &peer) {
         std::map<u8, Swapchain> chains;
+        metrics::Clock::time_point metricWindow{};
+        uint64_t mRxFrames{}, mFifoWaits{}, mHdrUpdates{}, mCreated{}, mDestroyed{};
+        metrics::TimingStat mFifoWait{};
+        auto maybeReport = [&]() {
+            if (!server.GetScreen().DiagnosticsEnabled()) return;
+            const auto now = metrics::Clock::now();
+            if (metricWindow.time_since_epoch().count() == 0) metricWindow = now;
+            const double seconds = std::chrono::duration<double>(now - metricWindow).count();
+            if (seconds >= 1.0) {
+                diagnostics::Write(diagnostics::Severity::Info,
+                    "X11DisplayXPlusMetrics seconds={:.2f} rx_frames={} fifo_waits={} fifo_wait_us(avg/max)={:.1f}/{:.1f} "
+                    "hdr_updates={} swapchains_created={} swapchains_destroyed={}",
+                    seconds, mRxFrames, mFifoWaits, mFifoWait.avgUs(), mFifoWait.maxUs(),
+                    mHdrUpdates, mCreated, mDestroyed);
+                metricWindow = now;
+                mRxFrames = mFifoWaits = mHdrUpdates = mCreated = mDestroyed = 0;
+                mFifoWait.reset();
+            }
+        };
         auto remove = [&](Swapchain &chain) {
             auto lock = server.Lock();
             server.GetScreen()
@@ -138,12 +158,15 @@ struct NativeDisplayXBridge::Impl {
                 do {
                     ready = poll(&input, 1, 100);
                 } while (ready < 0 && errno == EINTR);
-                if (ready == 0)
+                if (ready == 0) {
+                    maybeReport();
                     continue;
+                }
                 if (ready < 0 || (input.revents & (POLLERR | POLLHUP | POLLNVAL)))
                     break;
                 displayx_wire::Packet packet;
                 if (!displayx_wire::receive(peer->fd, packet)) break;
+                const bool trace = server.GetScreen().DiagnosticsEnabled();
                 const u32 opcode = packet.get<u32>(0);
                 if (opcode == displayx_wire::Create) {
                     if (packet.size != 25 || packet.fence >= 0) break;
@@ -189,6 +212,7 @@ struct NativeDisplayXBridge::Impl {
                         remove(found->second);
                     chains.insert_or_assign(id, std::move(chain));
                     { std::lock_guard output(peer->output); peer->ids.insert(id); }
+                    if (trace) ++mCreated;
                 } else if (opcode == displayx_wire::Present) {
                     if (packet.size != 17) break;
                     const u8 id = packet.get<u8>(4);
@@ -200,6 +224,7 @@ struct NativeDisplayXBridge::Impl {
                         if (fence >= 0) close(fence);
                         break;
                     }
+                    if (trace) ++mRxFrames;
                     auto &chain = found->second;
                     auto frame = std::make_shared<NativeExternalFrame>();
                     frame->drawable = chain.images[index];
@@ -227,6 +252,7 @@ struct NativeDisplayXBridge::Impl {
                     // Several claimed images can be in flight; completion still waits for presentation.
                     // Mailbox may replace an unsubmitted scene; RAII completion releases the dropped image.
                     if (chain.mode == 2 && windowMapped) {
+                        const auto waitStart = trace ? metrics::Clock::now() : metrics::Clock::time_point{};
                         std::unique_lock lock(frame->completionMutex);
                         while (!frame->claimed && !frame->acknowledged && !stopped && peer->connected) {
                             frame->completionCv.wait_for(lock, std::chrono::milliseconds(100));
@@ -247,7 +273,12 @@ struct NativeDisplayXBridge::Impl {
                                 if (!stillMapped) break;
                             }
                         }
+                        if (trace) {
+                            mFifoWait.addSince(waitStart);
+                            ++mFifoWaits;
+                        }
                     }
+                    maybeReport();
                 } else if (opcode == displayx_wire::Hdr) {
                     if (packet.size != 53 || packet.fence >= 0) break;
                     auto found = chains.find(packet.get<u8>(4));
@@ -257,7 +288,9 @@ struct NativeDisplayXBridge::Impl {
                         if (!std::isfinite(found->second.hdr[i])) throw std::runtime_error("Invalid DisplayX HDR metadata");
                     }
                     found->second.hasHdr = true;
+                    if (trace) ++mHdrUpdates;
                 } else if (opcode == displayx_wire::Destroy) {
+                    if (trace) ++mDestroyed;
                     if (packet.size != 5 || packet.fence >= 0) break;
                     const u8 id = packet.get<u8>(4);
                     sp<NativeExternalFrame> pendingFrame;

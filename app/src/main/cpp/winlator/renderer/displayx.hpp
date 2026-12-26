@@ -95,6 +95,7 @@ class DisplayX {
         using PresentQueue = DisplayXPresentQueue;
         struct OnCompleteContext {
             DisplayX* self{nullptr};
+            int64_t submitTimeNs{0};
             std::vector<std::unique_ptr<PresentRequest>> requests;
         };
         JNIEnv *env;
@@ -111,6 +112,9 @@ class DisplayX {
         std::mutex completeMutex;
         std::condition_variable completeCv;
         int pendingCompletions = 0;
+        std::atomic<uint64_t> metricCompleteTotalNs{0};
+        std::atomic<uint64_t> metricCompleteMaxNs{0};
+        std::atomic<uint64_t> metricCompleteCount{0};
         ASurfaceTransaction *windowTransaction;
         ASurfaceTransaction *cursorTransaction;
 
@@ -140,6 +144,7 @@ class DisplayX {
         std::atomic_bool perfMode{true};
         std::atomic_bool presentRR{false};
         std::atomic_bool defaultRR{false};
+        std::atomic_bool diagnosticsEnabled{false};
         
         bool requestUpdate = false;
         
@@ -206,6 +211,7 @@ class DisplayX {
         void redrawActiveWindows();
         void setPerformanceMode(bool perfMode);
         void setPresentRR(bool presentRR);
+        void setDiagnosticsEnabled(bool enabled);
         void setPrecisePresentation(bool) {}
 
         void setZeroFgDriver(const std::string& driverPath, const std::string& libraryName, const std::string& nativeLibDir);

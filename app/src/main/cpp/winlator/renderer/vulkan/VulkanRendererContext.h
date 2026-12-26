@@ -13,6 +13,7 @@
 
 #include "view_transformation.hpp"
 #include "xform.hpp"
+#include "../renderer_metrics.hpp"
 
 struct VkTable {
 
@@ -238,6 +239,25 @@ public:
     bool nativeSceneReplay{};
     std::array<VkCommandBuffer, MAX_FRAMES_IN_FLIGHT> nativeCursorCommands{};
     uint64_t nativeTextureEpoch{};
+    ludashi::metrics::FrameGapTracker nativeFrameGap{};
+#else
+    void setDiagnosticsEnabled(bool enabled) {
+        diagnosticsEnabled.store(enabled, std::memory_order_relaxed);
+    }
+    std::atomic<bool> diagnosticsEnabled{false};
+    struct VulkanPerfMetrics {
+        ludashi::metrics::Clock::time_point window{};
+        uint64_t frames{}, zeroFgFrames{};
+        ludashi::metrics::TimingStat slot{}, acquire{}, imageWait{}, record{}, submit{}, present{}, zeroFg{};
+        ludashi::metrics::FrameGapTracker gap{};
+        void reset() {
+            frames = zeroFgFrames = 0;
+            slot.reset(); acquire.reset(); imageWait.reset();
+            record.reset(); submit.reset(); present.reset(); zeroFg.reset();
+            gap.resetWindow();
+        }
+    } vulkanMetrics{};
+    void reportVulkanMetrics();
 #endif
     void removeWindow(int64_t id);
     void clearBackbuffer() {}

@@ -95,6 +95,7 @@ class EGLRenderer {
         bool gles31 = false;
         std::atomic<int> upscalerMode{0};
         std::atomic<float> upscalerSharpness{0.5f};
+        std::atomic_bool diagnosticsEnabled{false};
         UpscaleProgram *getUpscaleProgram(int mode);
 
         void renderingThreadLoop();
@@ -141,4 +142,5 @@ class EGLRenderer {
         void changeSurface(int width, int height);
         void setTextureFilter(int textureFilter);
         void setUpscaler(int mode, float sharpness);
+        void setDiagnosticsEnabled(bool enabled);
 };

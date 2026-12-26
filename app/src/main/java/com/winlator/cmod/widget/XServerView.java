@@ -346,6 +346,11 @@ public class XServerView extends XServerRendererView implements SurfaceHolder.Ca
     @FastNative
     public native void nativeSetShowFPS(boolean showFPS);
     @FastNative
+    public native void nativeSetDiagnosticsEnabled(boolean enabled);
+    public void setDiagnosticsEnabled(boolean enabled) {
+        if (!destroyed) nativeSetDiagnosticsEnabled(enabled);
+    }
+    @FastNative
     public native void nativeSetScreenOffsetYRelativeToCursor(boolean cond);
     @FastNative
     public native void nativeSetMagnifierZoom(float magnifierZoom);

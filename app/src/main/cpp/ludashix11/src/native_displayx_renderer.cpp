@@ -1,5 +1,7 @@
+#include "base/diagnostics.h"
 #include "native_screen.h"
 #include "native_backend_geometry.h"
+#include "renderer_metrics.hpp"
 #include <android/surface_control.h>
 #include <android/performance_hint.h>
 #include <android/data_space.h>
@@ -115,6 +117,7 @@ class DisplayXNativeRenderer final : public NativeRenderer {
     };
     struct Submission {
         bool completed{};
+        std::chrono::steady_clock::time_point submitTime{};
         std::vector<sp<NativeExternalFrame>> external;
     };
     struct Queue {
@@ -124,6 +127,9 @@ class DisplayXNativeRenderer final : public NativeRenderer {
         APerformanceHintSession *hint{};
         SurfaceAPI::UpdateHint hintWork{};
         std::chrono::steady_clock::time_point hintPrev{};
+        std::atomic<uint64_t> completeTotalNs{0};
+        std::atomic<uint64_t> completeMaxNs{0};
+        std::atomic<uint64_t> completeCount{0};
     };
     struct Callback {
         sp<Queue> queue;
@@ -156,8 +162,22 @@ class DisplayXNativeRenderer final : public NativeRenderer {
     u64 layoutRevision{};
     int64_t lastFrameTimeline{-1};
     std::chrono::steady_clock::time_point target{};
+    metrics::Clock::time_point metricWindow{};
+    uint64_t mFrames{}, mLayers{}, mExternal{}, mEffectRuns{}, mZeroFgFrames{}, mGeomUpdates{};
+    metrics::TimingStat mEffect{}, mZeroFg{}, mTxApply{};
+    metrics::FrameGapTracker mGap{};
+    bool mTraceActive{};
     static void OnComplete(void *value, ASurfaceTransactionStats *) {
         std::unique_ptr<Callback> callback(static_cast<Callback *>(value));
+        const auto submitTime = callback->submission->submitTime;
+        if (submitTime.time_since_epoch().count() != 0) {
+            const uint64_t delayNs = metrics::elapsedNs(submitTime);
+            callback->queue->completeTotalNs.fetch_add(delayNs, std::memory_order_relaxed);
+            callback->queue->completeCount.fetch_add(1, std::memory_order_relaxed);
+            uint64_t prevMax = callback->queue->completeMaxNs.load(std::memory_order_relaxed);
+            while (delayNs > prevMax && !callback->queue->completeMaxNs.compare_exchange_weak(
+                       prevMax, delayNs, std::memory_order_relaxed)) {}
+        }
         for (const auto &frame : callback->submission->external)
             frame->Complete();
         {
@@ -309,10 +329,15 @@ class DisplayXNativeRenderer final : public NativeRenderer {
                                               (dstW > imageWidth || dstH > imageHeight);
             if (!cursor && targetBuffer) {
                 bool consumed = false;
+                const auto fxStart = mTraceActive ? metrics::Clock::now() : metrics::Clock::time_point{};
                 auto fx = effectProcessor.Process(drawable->ID(), targetBuffer, imageWidth, imageHeight,
                                                   cachedFormat, fence, &consumed, true, dstW, dstH,
                                                   deferUpscaleToZeroFg);
                 if (fx.buffer) {
+                    if (mTraceActive) {
+                        mEffect.addSince(fxStart);
+                        ++mEffectRuns;
+                    }
                     if (fence >= 0 && !consumed) close(fence);
                     targetBuffer = fx.buffer;
                     fence = fx.fence;
@@ -354,8 +379,13 @@ class DisplayXNativeRenderer final : public NativeRenderer {
                     auto extRef = external;
                     zparams.onRealFrameComplete = [extRef]() { extRef->Complete(); };
                 }
+                const auto zfgStart = mTraceActive ? metrics::Clock::now() : metrics::Clock::time_point{};
                 handledByZeroFg = zeroFgSession.SubmitFrame(std::move(zparams));
                 if (handledByZeroFg) {
+                    if (mTraceActive) {
+                        mZeroFg.addSince(zfgStart);
+                        ++mZeroFgFrames;
+                    }
                     deferredExternal = (external != nullptr);
                 }
             }
@@ -386,8 +416,10 @@ class DisplayXNativeRenderer final : public NativeRenderer {
 #endif
             ;
         if (needGeom && (!layer.stateValid || !sameRect(layer.source, source) ||
-            !sameRect(layer.destination, destination)))
+            !sameRect(layer.destination, destination))) {
             api->geometry(transaction, layer.control, source, destination, 0);
+            if (mTraceActive) ++mGeomUpdates;
+        }
         if (!layer.stateValid || layer.order != order)
             api->order(transaction, layer.control, order);
         if (!layer.stateValid || layer.opaque != opaque)
@@ -530,6 +562,8 @@ class DisplayXNativeRenderer final : public NativeRenderer {
     bool Draw(NativeFrame &frame, const NativeFrameLatch &latch) override {
         if (!root)
             return false;
+        const bool trace = frame.diagnostics;
+        mTraceActive = trace;
         if (latch)
             latch(frame);
         const int outerW = ANativeWindow_getWidth(window), outerH = ANativeWindow_getHeight(window);
@@ -580,6 +614,10 @@ class DisplayXNativeRenderer final : public NativeRenderer {
         }
         int order{};
         for (const auto &entry : frame.entries) {
+            if (trace) {
+                ++mLayers;
+                if (entry.external) ++mExternal;
+            }
             const u64 key = entry.window ? entry.window : entry.drawable->ID();
             const bool deferred = SetLayer(transaction, key, entry.drawable, entry.pixels, entry.revision, entry.x, entry.y,
                      entry.windowWidth ? entry.windowWidth : entry.drawable->GetWidth(),
@@ -656,6 +694,7 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             api->presentTime(transaction, ns);
             target += std::chrono::nanoseconds(int64_t(1'000'000'000. / (refresh * 100.)));
         }
+        if (trace) submission->submitTime = metrics::Clock::now();
         auto callback = std::make_unique<Callback>(Callback{queue, submission});
         api->complete(transaction, callback.get(), OnComplete);
         {
@@ -663,7 +702,42 @@ class DisplayXNativeRenderer final : public NativeRenderer {
             queue->pending.push_back(submission);
         }
         callback.release();
+        const auto txStart = trace ? metrics::Clock::now() : metrics::Clock::time_point{};
         api->apply(transaction);
+        if (trace) {
+            const auto now = metrics::Clock::now();
+            mTxApply.add(metrics::elapsedNs(txStart, now));
+            mGap.record(now);
+            ++mFrames;
+            if (metricWindow.time_since_epoch().count() == 0) metricWindow = now;
+            const double seconds = std::chrono::duration<double>(now - metricWindow).count();
+            if (seconds >= 1.0) {
+                const uint64_t compCount = queue->completeCount.exchange(0, std::memory_order_relaxed);
+                const uint64_t compTotal = queue->completeTotalNs.exchange(0, std::memory_order_relaxed);
+                const uint64_t compMax = queue->completeMaxNs.exchange(0, std::memory_order_relaxed);
+                const double compAvgUs = compCount ? (double(compTotal) / 1000.0 / double(compCount)) : 0.0;
+                const double compMaxUs = double(compMax) / 1000.0;
+                int upscalerMode = 0;
+#ifdef __ANDROID__
+                upscalerMode = effectProcessor.GetUpscalerMode();
+#endif
+                diagnostics::Write(diagnostics::Severity::Info,
+                    "X11DisplayXMetrics seconds={:.2f} frames={} fps={:.1f} layers={} external={} "
+                    "effect_runs={} effect_us(avg/max)={:.1f}/{:.1f} upscaler={} "
+                    "zerofg_frames={} zerofg_us(avg/max)={:.1f}/{:.1f} "
+                    "geom_updates={} tx_apply_us(avg/max)={:.1f}/{:.1f} "
+                    "complete_delay_us(avg/max)={:.1f}/{:.1f} frame_gap_max_ms={:.2f} p95_ms={}",
+                    seconds, mFrames, double(mFrames) / seconds, mLayers, mExternal,
+                    mEffectRuns, mEffect.avgUs(), mEffect.maxUs(), upscalerMode,
+                    mZeroFgFrames, mZeroFg.avgUs(), mZeroFg.maxUs(),
+                    mGeomUpdates, mTxApply.avgUs(), mTxApply.maxUs(),
+                    compAvgUs, compMaxUs, mGap.maxMs(), mGap.percentileMs(0.95));
+                metricWindow = now;
+                mFrames = mLayers = mExternal = mEffectRuns = mZeroFgFrames = mGeomUpdates = 0;
+                mEffect.reset(); mZeroFg.reset(); mTxApply.reset();
+                mGap.resetWindow();
+            }
+        }
         reusableTransaction = transaction;
         guard.value = nullptr;
         published = true;

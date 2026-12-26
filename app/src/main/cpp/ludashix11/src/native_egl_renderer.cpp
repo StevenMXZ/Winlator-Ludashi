@@ -1,5 +1,7 @@
+#include "base/diagnostics.h"
 #include "native_screen.h"
 #include "native_backend_geometry.h"
+#include "renderer_metrics.hpp"
 #define EGL_EGLEXT_PROTOTYPES
 #define GL_GLEXT_PROTOTYPES
 #include <EGL/egl.h>
@@ -85,6 +87,11 @@ class EGLNativeRenderer final : public NativeRenderer {
     std::unordered_map<AHardwareBuffer *, Texture> imports;
     std::mutex pendingMutex;
     std::deque<EGLSyncKHR> pending;
+    metrics::Clock::time_point metricWindow{};
+    uint64_t mFrames{}, mEntries{}, mEffectRuns{};
+    metrics::TimingStat mDraw{}, mEffect{}, mSwap{};
+    metrics::FrameGapTracker mGap{};
+    bool mTraceActive{};
     void Delete(Texture &texture, bool current = true) {
         if (current && texture.name)
             glDeleteTextures(1, &texture.name);
@@ -314,9 +321,14 @@ class EGLNativeRenderer final : public NativeRenderer {
 #ifdef __ANDROID__
         if (!cursor && targetBuffer) {
             bool consumed = false;
+            const auto fxStart = mTraceActive ? metrics::Clock::now() : metrics::Clock::time_point{};
             auto fx = effectProcessor.Process(d->ID(), targetBuffer, d->GetWidth(), d->GetHeight(),
                                               d->HardwareBufferFormat(), -1, &consumed, /*forceRgbaForBgra=*/false);
             if (fx.buffer) {
+                if (mTraceActive) {
+                    mEffect.addSince(fxStart);
+                    ++mEffectRuns;
+                }
                 targetBuffer = fx.buffer;
                 if (fx.fence >= 0) {
                     const EGLint attrs[] = {EGL_SYNC_NATIVE_FENCE_FD_ANDROID, fx.fence, EGL_NONE};
@@ -443,6 +455,9 @@ class EGLNativeRenderer final : public NativeRenderer {
     bool Draw(NativeFrame &frame, const NativeFrameLatch &latch) override {
         if (surface == EGL_NO_SURFACE)
             return false;
+        const bool trace = frame.diagnostics;
+        mTraceActive = trace;
+        const auto frameStart = trace ? metrics::Clock::now() : metrics::Clock::time_point{};
         bool submitted = false;
         struct FailedDraw {
             bool &submitted;
@@ -475,19 +490,46 @@ class EGLNativeRenderer final : public NativeRenderer {
         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_BLEND);
-        for (const auto &e : frame.entries)
+        for (const auto &e : frame.entries) {
+            if (trace) ++mEntries;
             Quad(e.drawable, e.pixels, e.revision, e.x, e.y, false);
+        }
         if (cursorVisible && frame.cursor && frame.cursorPixels) {
             glEnable(GL_BLEND);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             Quad(frame.cursor, frame.cursorPixels, frame.cursor->Revision(), frame.cursorX, frame.cursorY,
                  true);
         }
+        const auto swapStart = trace ? metrics::Clock::now() : metrics::Clock::time_point{};
+        if (trace) mDraw.add(metrics::elapsedNs(frameStart, swapStart));
         auto fence = eglCreateSyncKHR(display, EGL_SYNC_FENCE_KHR, nullptr);
         Require(fence != EGL_NO_SYNC_KHR, "Cannot create X++ EGL retirement fence");
         if (!eglSwapBuffers(display, surface)) {
             eglDestroySyncKHR(display, fence);
             throw std::runtime_error("X++ EGL swap failed");
+        }
+        if (trace) {
+            const auto now = metrics::Clock::now();
+            mSwap.add(metrics::elapsedNs(swapStart, now));
+            mGap.record(now);
+            ++mFrames;
+            if (metricWindow.time_since_epoch().count() == 0) metricWindow = now;
+            const double seconds = std::chrono::duration<double>(now - metricWindow).count();
+            if (seconds >= 1.0) {
+                diagnostics::Write(diagnostics::Severity::Info,
+                    "X11EGLMetrics seconds={:.2f} frames={} fps={:.1f} entries={} "
+                    "effect_runs={} effect_us(avg/max)={:.1f}/{:.1f} upscaler={} "
+                    "draw_us(avg/max)={:.1f}/{:.1f} swap_us(avg/max)={:.1f}/{:.1f} "
+                    "frame_gap_max_ms={:.2f} p95_ms={}",
+                    seconds, mFrames, double(mFrames) / seconds, mEntries,
+                    mEffectRuns, mEffect.avgUs(), mEffect.maxUs(), filter,
+                    mDraw.avgUs(), mDraw.maxUs(), mSwap.avgUs(), mSwap.maxUs(),
+                    mGap.maxMs(), mGap.percentileMs(0.95));
+                metricWindow = now;
+                mFrames = mEntries = mEffectRuns = 0;
+                mDraw.reset(); mEffect.reset(); mSwap.reset();
+                mGap.resetWindow();
+            }
         }
         {
             std::lock_guard lock(pendingMutex);

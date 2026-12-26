@@ -254,6 +254,18 @@ Java_com_winlator_cmod_widget_VulkanXServerView_nativeSetVerboseLog(
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_winlator_cmod_widget_VulkanXServerView_nativeSetDiagnosticsEnabled(
+    JNIEnv*, jobject, jlong handle, jboolean enabled)
+{
+    auto* r = reinterpret_cast<VulkanRendererContext*>(handle);
+#ifndef LUDASHI_NATIVE_X11
+    if (r) r->setDiagnosticsEnabled(enabled == JNI_TRUE);
+#else
+    if (r) r->setNativeDiagnostics(enabled == JNI_TRUE);
+#endif
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_winlator_cmod_widget_VulkanXServerView_nativeDumpRendererInfo(
     JNIEnv*, jobject, jlong handle)
 {

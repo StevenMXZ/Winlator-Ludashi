@@ -1,6 +1,7 @@
 #include "egl.hpp"
 #include "egl_upscale_shaders.hpp"
 #include "effect_composer.hpp"
+#include "renderer_metrics.hpp"
 #include <cstdio>
 #include <cstring>
 #include <unistd.h>
@@ -237,7 +238,24 @@ void EGLRenderer::renderingThreadLoop() {
     }
 }
 
+namespace {
+struct EglPerfState {
+    ludashi::metrics::Clock::time_point window{};
+    uint64_t frames{}, windows{}, effectRuns{};
+    ludashi::metrics::TimingStat draw{}, effect{}, swap{};
+    ludashi::metrics::FrameGapTracker gap{};
+    void reset() {
+        frames = windows = effectRuns = 0;
+        draw.reset(); effect.reset(); swap.reset();
+        gap.resetWindow();
+    }
+};
+thread_local EglPerfState gEglPerf;
+}
+
 EGLBoolean EGLRenderer::drawFrame() {
+    const bool trace = diagnosticsEnabled.load(std::memory_order_relaxed);
+    const auto frameStart = trace ? ludashi::metrics::Clock::now() : ludashi::metrics::Clock::time_point{};
     if (toggleFullscreen) {
         fullscreen = !fullscreen;
         toggleFullscreen = false;
@@ -302,7 +320,34 @@ EGLBoolean EGLRenderer::drawFrame() {
         glDisable(GL_SCISSOR_TEST);
     }
     
-    return eglSwapBuffers(display, surface);
+    const auto swapStart = trace ? ludashi::metrics::Clock::now() : ludashi::metrics::Clock::time_point{};
+    if (trace) gEglPerf.draw.add(ludashi::metrics::elapsedNs(frameStart, swapStart));
+    EGLBoolean ret = eglSwapBuffers(display, surface);
+    if (trace) {
+        const auto now = ludashi::metrics::Clock::now();
+        gEglPerf.swap.add(ludashi::metrics::elapsedNs(swapStart, now));
+        gEglPerf.gap.record(now);
+        ++gEglPerf.frames;
+        if (gEglPerf.window.time_since_epoch().count() == 0) gEglPerf.window = now;
+        const double seconds = std::chrono::duration<double>(now - gEglPerf.window).count();
+        if (seconds >= 1.0) {
+            __android_log_print(ANDROID_LOG_INFO, LOG_TAG,
+                "EGLMetrics seconds=%.2f frames=%llu fps=%.1f windows=%llu "
+                "effect_runs=%llu effect_us(avg/max)=%.1f/%.1f upscaler=%d "
+                "draw_us(avg/max)=%.1f/%.1f swap_us(avg/max)=%.1f/%.1f "
+                "frame_gap_max_ms=%.2f p95_ms=%u",
+                seconds, (unsigned long long)gEglPerf.frames, double(gEglPerf.frames) / seconds,
+                (unsigned long long)gEglPerf.windows, (unsigned long long)gEglPerf.effectRuns,
+                gEglPerf.effect.avgUs(), gEglPerf.effect.maxUs(),
+                upscalerMode.load(std::memory_order_relaxed),
+                gEglPerf.draw.avgUs(), gEglPerf.draw.maxUs(),
+                gEglPerf.swap.avgUs(), gEglPerf.swap.maxUs(),
+                gEglPerf.gap.maxMs(), gEglPerf.gap.percentileMs(0.95));
+            gEglPerf.window = now;
+            gEglPerf.reset();
+        }
+    }
+    return ret;
 }
     
 void EGLRenderer::renderWindows() {
@@ -345,6 +390,8 @@ void EGLRenderer::renderCursor() {
 
 void EGLRenderer::renderDrawable(Drawable *drawable, int x, int y, bool isWindow) {
     if (drawable == nullptr || drawable->ahb == nullptr) return;
+    const bool trace = isWindow && diagnosticsEnabled.load(std::memory_order_relaxed);
+    if (trace) ++gEglPerf.windows;
 
     if (drawable->glTexture == nullptr) {
         drawable->glTexture = allocateTextureDirect(drawable->ahb);
@@ -359,10 +406,15 @@ void EGLRenderer::renderDrawable(Drawable *drawable, int x, int y, bool isWindow
     int syncFd = -1;
 
     if (isWindow && effectComposer) {
+        const auto fxStart = trace ? ludashi::metrics::Clock::now() : ludashi::metrics::Clock::time_point{};
         auto effect = effectComposer->apply(drawable, this);
         if (effect.first) {
             glTexture = effect.first;
             syncFd = effect.second;
+            if (trace) {
+                gEglPerf.effect.addSince(fxStart);
+                ++gEglPerf.effectRuns;
+            }
         }
     }
 
@@ -777,4 +829,11 @@ void EGLRenderer::setUpscaler(int mode, float sharpness) {
     const bool valid = (mode == 2 || mode == 3 || mode == 4 || mode == 6);
     upscalerMode.store(valid ? mode : 0, std::memory_order_relaxed);
     upscalerSharpness.store(std::clamp(sharpness, 0.0f, 1.0f), std::memory_order_relaxed);
+}
+
+void EGLRenderer::setDiagnosticsEnabled(bool enabled) {
+    diagnosticsEnabled.store(enabled, std::memory_order_relaxed);
+    if (enabled) {
+        __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "EGLMetrics enabled by WINLATOR_X11=1");
+    }
 }

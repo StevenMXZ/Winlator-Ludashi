@@ -2022,7 +2022,8 @@ void VulkanRendererContext::reportNativeMetrics() {
         "submit_us(avg/max)=%.1f/%.1f present_us(avg/max)=%.1f/%.1f "
         "gpu_span_us(avg/max)=%.1f/%.1f gpu_samples=%llu gpu_unavailable=%llu "
         "cmd_cache_hit=%llu cmd_cache_miss=%llu cmd_cache_bypass=%llu cmd_cache_enabled=%d "
-        "cache_layers=%llu cache_upload=%llu cache_transition=%llu cache_non_ahb=%llu cache_effect=%llu cache_layer_limit=4",
+        "cache_layers=%llu cache_upload=%llu cache_transition=%llu cache_non_ahb=%llu cache_effect=%llu cache_layer_limit=4 "
+        "frame_gap_max_ms=%.2f p95_ms=%u",
         seconds, (unsigned long long)m.frames, (unsigned long long)m.opaque, (unsigned long long)m.noClear,
         s[0].AverageUs(), s[0].MaximumUs(), s[1].AverageUs(), s[1].MaximumUs(),
         s[2].AverageUs(), s[2].MaximumUs(), s[3].AverageUs(), s[3].MaximumUs(),
@@ -2033,8 +2034,33 @@ void VulkanRendererContext::reportNativeMetrics() {
         (unsigned long long)m.cacheMisses, (unsigned long long)m.cacheBypass, nativeCommandCacheEnabled,
         (unsigned long long)m.bypassLayers, (unsigned long long)m.bypassUploads,
         (unsigned long long)m.bypassTransitions, (unsigned long long)m.bypassNonAHB,
-        (unsigned long long)m.bypassEffects);
+        (unsigned long long)m.bypassEffects,
+        nativeFrameGap.maxMs(), nativeFrameGap.percentileMs(0.95));
     m = {};
+    m.window = now;
+    nativeFrameGap.resetWindow();
+}
+#else
+void VulkanRendererContext::reportVulkanMetrics() {
+    auto& m = vulkanMetrics;
+    const auto now = ludashi::metrics::Clock::now();
+    if (m.window.time_since_epoch().count() == 0) m.window = now;
+    const double seconds = std::chrono::duration<double>(now - m.window).count();
+    if (seconds < 1.0) return;
+    __android_log_print(ANDROID_LOG_INFO, "Winlator_Vulkan",
+        "VulkanMetrics seconds=%.2f frames=%llu fps=%.1f "
+        "slot_us(avg/max)=%.1f/%.1f acquire_us(avg/max)=%.1f/%.1f "
+        "image_wait_us(avg/max)=%.1f/%.1f record_us(avg/max)=%.1f/%.1f "
+        "submit_us(avg/max)=%.1f/%.1f present_us(avg/max)=%.1f/%.1f "
+        "filter=%d postfx=%d fg_engine=%d fg_active=%d "
+        "frame_gap_max_ms=%.2f p95_ms=%u",
+        seconds, (unsigned long long)m.frames, double(m.frames) / seconds,
+        m.slot.avgUs(), m.slot.maxUs(), m.acquire.avgUs(), m.acquire.maxUs(),
+        m.imageWait.avgUs(), m.imageWait.maxUs(), m.record.avgUs(), m.record.maxUs(),
+        m.submit.avgUs(), m.submit.maxUs(), m.present.avgUs(), m.present.maxUs(),
+        filterMode, postFXMode, frameGenEngine, frameGenerationActive() ? 1 : 0,
+        m.gap.maxMs(), m.gap.percentileMs(0.95));
+    m.reset();
     m.window = now;
 }
 #endif
@@ -2045,6 +2071,8 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
     using NativeClock = NativeVulkanMetrics::Clock;
     const bool nativeTrace = nativeDiagnosticsEnabled;
 #else
+    using VkClock = ludashi::metrics::Clock;
+    const bool vkTrace = diagnosticsEnabled.load(std::memory_order_relaxed);
     needsRender.store(false,std::memory_order_relaxed);
     cursorMoved.store(false,std::memory_order_relaxed);
 #endif
@@ -2100,6 +2128,8 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
 #ifdef LUDASHI_NATIVE_X11
     const auto nativeSlotStart = nativeTrace ? NativeClock::now() : NativeClock::time_point{};
     if (!slotRetired)
+#else
+    const auto vkSlotStart = vkTrace ? VkClock::now() : VkClock::time_point{};
 #endif
     {
         VkResult fenceState = vk_.GetFenceStatus ? vk_.GetFenceStatus(device, inFlightFences[currentFrame]) : VK_NOT_READY;
@@ -2115,6 +2145,8 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
         nativeMetrics.RecordStage(NativeVulkanMetrics::Slot, nativeSlotStart);
         prepareNativeGpuTiming(currentFrame);
     } else nativeGpuPending[currentFrame] = false;
+#else
+    if (vkTrace) vulkanMetrics.slot.addSince(vkSlotStart);
 #endif
     completedSerial=std::max(completedSerial,slotSerial[currentFrame]);
     if (retirePending.load(std::memory_order_acquire)) {
@@ -2143,10 +2175,14 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
     uint32_t imgIdx;
 #ifdef LUDASHI_NATIVE_X11
     const auto nativeAcquireStart = nativeTrace ? NativeClock::now() : NativeClock::time_point{};
+#else
+    const auto vkAcquireStart = vkTrace ? VkClock::now() : VkClock::time_point{};
 #endif
     VkResult res=vk_.AcquireNextImageKHR(device,swapchain,UINT64_MAX,imgAvailSems[currentFrame],VK_NULL_HANDLE,&imgIdx);
 #ifdef LUDASHI_NATIVE_X11
     if (nativeTrace) nativeMetrics.RecordStage(NativeVulkanMetrics::Acquire, nativeAcquireStart);
+#else
+    if (vkTrace) vulkanMetrics.acquire.addSince(vkAcquireStart);
 #endif
     if (res==VK_ERROR_OUT_OF_DATE_KHR||res==VK_ERROR_SURFACE_LOST_KHR){fbResized.store(true);return;}
     if (res!=VK_SUCCESS&&res!=VK_SUBOPTIMAL_KHR) return;
@@ -2158,6 +2194,8 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
 
 #ifdef LUDASHI_NATIVE_X11
     const auto nativeImageWaitStart = nativeTrace ? NativeClock::now() : NativeClock::time_point{};
+#else
+    const auto vkImageWaitStart = vkTrace ? VkClock::now() : VkClock::time_point{};
 #endif
     if (imgInFlight.size()!=swapchainImages.size()) imgInFlight.assign(swapchainImages.size(),VK_NULL_HANDLE);
     if (imgInFlight[imgIdx]!=VK_NULL_HANDLE &&
@@ -2169,6 +2207,10 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
 
 #ifdef LUDASHI_NATIVE_X11
     if (nativeTrace) nativeMetrics.RecordStage(NativeVulkanMetrics::ImageWait, nativeImageWaitStart);
+#else
+    if (vkTrace) vulkanMetrics.imageWait.addSince(vkImageWaitStart);
+#endif
+#ifdef LUDASHI_NATIVE_X11
     const auto nativePrepareStart = nativeTrace ? NativeClock::now() : NativeClock::time_point{};
     // Java updates its scene while acquire blocks. The native adapter must also
     // bind the newest retained scene here, rather than pinning a producer buffer
@@ -2283,6 +2325,8 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
 #ifdef LUDASHI_NATIVE_X11
     if (nativeTrace) nativeMetrics.RecordStage(NativeVulkanMetrics::Prepare, nativePrepareStart);
     const auto nativeRecordStart = nativeTrace ? NativeClock::now() : NativeClock::time_point{};
+#else
+    const auto vkRecordStart = vkTrace ? VkClock::now() : VkClock::time_point{};
 #endif
     VkCommandBuffer selectedCommand = cmdBufs[currentFrame];
     bool reuseCommand = false;
@@ -2393,6 +2437,8 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
     }
 #ifdef LUDASHI_NATIVE_X11
     if (nativeTrace) nativeMetrics.RecordStage(NativeVulkanMetrics::Record, nativeRecordStart);
+#else
+    if (vkTrace) vulkanMetrics.record.addSince(vkRecordStart);
 #endif
 
     VkSemaphore wSem[] = {imgAvailSems[currentFrame]};
@@ -2411,6 +2457,8 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
     vk_.ResetFences(device,1,&inFlightFences[currentFrame]);
 #ifdef LUDASHI_NATIVE_X11
     const auto nativeSubmitStart = nativeTrace ? NativeClock::now() : NativeClock::time_point{};
+#else
+    const auto vkSubmitStart = vkTrace ? VkClock::now() : VkClock::time_point{};
 #endif
     VkResult submitResult = VK_SUCCESS;
     {
@@ -2419,6 +2467,8 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
     }
 #ifdef LUDASHI_NATIVE_X11
     if (nativeTrace) nativeMetrics.RecordStage(NativeVulkanMetrics::Submit, nativeSubmitStart);
+#else
+    if (vkTrace) vulkanMetrics.submit.addSince(vkSubmitStart);
 #endif
     if (submitResult!=VK_SUCCESS) {
         { std::lock_guard<std::mutex> lk(renderMutex);
@@ -2457,6 +2507,8 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
 
 #ifdef LUDASHI_NATIVE_X11
     const auto nativePresentStart = nativeTrace ? NativeClock::now() : NativeClock::time_point{};
+#else
+    const auto vkPresentStart = vkTrace ? VkClock::now() : VkClock::time_point{};
 #endif
     {
         std::lock_guard<std::mutex> qlk(queueMutex);
@@ -2464,9 +2516,19 @@ void VulkanRendererContext::renderFrame([[maybe_unused]] bool slotRetired) {
     }
 #ifdef LUDASHI_NATIVE_X11
     if (nativeTrace) {
+        const auto nativeNow = NativeClock::now();
         nativeMetrics.RecordStage(NativeVulkanMetrics::Present, nativePresentStart);
+        nativeFrameGap.record(nativeNow);
         ++nativeMetrics.frames;
         reportNativeMetrics();
+    }
+#else
+    if (vkTrace) {
+        const auto vkNow = VkClock::now();
+        vulkanMetrics.present.add(ludashi::metrics::elapsedNs(vkPresentStart, vkNow));
+        vulkanMetrics.gap.record(vkNow);
+        ++vulkanMetrics.frames;
+        reportVulkanMetrics();
     }
 #endif
 

@@ -1604,6 +1604,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
             xServerView = nativeView;
         } else if (useDisplayX || useEGL) {
             XServerView javaView = new XServerView(this, xServer);
+            javaView.setDiagnosticsEnabled("1".equals(envVars.get("WINLATOR_X11")));
             if (useDisplayX) {
                 String dxDriverId = shortcut != null ? shortcut.getRendererDriverId()
                         : (container != null ? container.getRendererDriverId() : "system");
@@ -1622,7 +1623,9 @@ public class XServerDisplayActivity extends AppCompatActivity {
             xServerView = javaView;
         } else {
             VulkanXServerView.loadNativeLibrary();
-            xServerView = new VulkanXServerView(this, xServer);
+            VulkanXServerView vkView = new VulkanXServerView(this, xServer);
+            vkView.setDiagnosticsEnabled("1".equals(envVars.get("WINLATOR_X11")));
+            xServerView = vkView;
         }
         final XServerRendererView renderer = xServerView;
         renderer.setCursorVisible(false);

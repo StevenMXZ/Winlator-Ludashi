@@ -72,6 +72,7 @@ public class VulkanXServerView extends XServerRendererView implements SurfaceHol
     private int     pendingPostFXMode     = 0;
     private float   pendingSharpness      = 0.5f;
     private boolean pendingSwapRB         = false;
+    private boolean pendingDiagnosticsEnabled = false;
     private volatile boolean pendingFrameGenEnabled = false;
     private volatile boolean effectiveFrameGenEnabled = false;
     private volatile Runnable frameGenerationStateListener = null;
@@ -142,6 +143,7 @@ public class VulkanXServerView extends XServerRendererView implements SurfaceHol
         ByteBuffer pixels, short width, short height, short stride, short hotX, short hotY);
     @FastNative private native void nativeRemoveWindow(long handle, long id);
     @FastNative private native void nativeSetVerboseLog(long handle, boolean v);
+    @FastNative private native void nativeSetDiagnosticsEnabled(long handle, boolean enabled);
     @FastNative private native void nativeSetSharpness(long handle, float sharpness);
 
     private native void nativeDumpRendererInfo(long handle);
@@ -250,6 +252,7 @@ public class VulkanXServerView extends XServerRendererView implements SurfaceHol
             synchronized (lock) {
                 if (nativeHandle != 0) {
                     nativeSetVerboseLog(nativeHandle, false);
+                    nativeSetDiagnosticsEnabled(nativeHandle, pendingDiagnosticsEnabled);
                     nativeDumpRendererInfo(nativeHandle);
                 }
             }
@@ -651,6 +654,13 @@ public class VulkanXServerView extends XServerRendererView implements SurfaceHol
 
     public void setVerboseLog(boolean v) {
         synchronized (lock) { if (nativeHandle != 0) nativeSetVerboseLog(nativeHandle, v); }
+    }
+
+    public void setDiagnosticsEnabled(boolean enabled) {
+        synchronized (lock) {
+            pendingDiagnosticsEnabled = enabled;
+            if (nativeHandle != 0) nativeSetDiagnosticsEnabled(nativeHandle, enabled);
+        }
     }
 
     public void dumpRendererInfo() {

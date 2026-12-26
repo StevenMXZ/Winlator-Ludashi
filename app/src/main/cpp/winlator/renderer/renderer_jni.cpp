@@ -542,6 +542,13 @@ Java_com_winlator_cmod_widget_XServerView_nativeSetShowFPS(JNIEnv *env, jobject 
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_winlator_cmod_widget_XServerView_nativeSetDiagnosticsEnabled(JNIEnv *env, jobject thiz, jboolean enabled) {
+    const bool on = enabled == JNI_TRUE;
+    displayX.setDiagnosticsEnabled(on);
+    renderer.setDiagnosticsEnabled(on);
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_winlator_cmod_widget_XServerView_nativeSetScreenOffsetYRelativeToCursor(JNIEnv *env, jobject thiz, jboolean cond) {
     renderer.screenOffsetYRelativeToCursor = cond;
     if (!xserver.isDisplayX())

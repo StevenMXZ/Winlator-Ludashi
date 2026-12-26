@@ -16,6 +16,7 @@
 #include <android/native_window.h>
 
 #include "displayx.hpp"
+#include "renderer_metrics.hpp"
 
 #define LOG_TAG "DisplayX"
 #define printf(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
@@ -386,6 +387,12 @@ void DisplayX::networkThreadLoop() {
 
 void DisplayX::windowThreadLoop() {
     bool restoreState = false;
+    using Clock = ludashi::metrics::Clock;
+    Clock::time_point metricWindow{};
+    uint64_t mFrames = 0, mLayers = 0, mDisplayXPlus = 0, mGeomUpdates = 0, mParentClears = 0;
+    uint64_t mEffectRuns = 0, mZeroFgFrames = 0;
+    ludashi::metrics::TimingStat mEffect{}, mZeroFg{}, mTxApply{};
+    ludashi::metrics::FrameGapTracker mGap{};
     while (true) {
         auto lock = windowLock.lock();
         windowLock.wait(lock, [&] {
@@ -416,6 +423,8 @@ void DisplayX::windowThreadLoop() {
             : std::deque<std::unique_ptr<PresentRequest>>{};
         if (paced) requestUpdate = false;
         if (!changed && requests.empty()) continue;
+        const bool trace = diagnosticsEnabled.load(std::memory_order_relaxed);
+        const bool hasPresent = !requests.empty();
         if (vsyncId > -1 && pfnASurfaceTransactionSetFrameTimeline) {
             pfnASurfaceTransactionSetFrameTimeline(windowTransaction, vsyncId);
             vsyncId = -1;
@@ -449,6 +458,10 @@ void DisplayX::windowThreadLoop() {
                 if (request->sync_fence >= 0) close(request->sync_fence);
                 if (request->peer && request->clientFd >= 0) complete->requests.push_back(std::move(request));
                 continue;
+            }
+            if (trace) {
+                ++mLayers;
+                if (drawable->isDisplayX && request->clientFd >= 0) ++mDisplayXPlus;
             }
             if (!window->enabled) {
                 pfnASurfaceTransactionSetBuffer(windowTransaction, window->control.get(), nullptr, request->sync_fence);
@@ -497,7 +510,14 @@ void DisplayX::windowThreadLoop() {
                 const bool deferUpscaleToZeroFg = zeroFgActive && zfgUpscaleMode != 0 &&
                                                   dstW >= drawable->width && dstH >= drawable->height &&
                                                   (dstW > drawable->width || dstH > drawable->height);
+                const auto fxStart = trace ? Clock::now() : Clock::time_point{};
                 auto effect = effectComposer->apply(drawable, request->sync_fence, dstW, dstH, deferUpscaleToZeroFg);
+                if (trace) {
+                    if (effect.first && effect.first->buffer) {
+                        mEffect.addSince(fxStart);
+                        ++mEffectRuns;
+                    }
+                }
                 if (effect.first && effect.first->buffer) {
                     buffer = effect.first->buffer;
                     presentFence = effect.second;
@@ -511,6 +531,7 @@ void DisplayX::windowThreadLoop() {
                     while (parent && parent != rootWin) {
                         if (parent->control) {
                             pfnASurfaceTransactionSetBuffer(windowTransaction, parent->control.get(), nullptr, -1);
+                            if (trace) ++mParentClears;
                         }
                         parent = parent->parent;
                     }
@@ -524,6 +545,7 @@ void DisplayX::windowThreadLoop() {
                     pfnASurfaceTransactionSetGeometry(windowTransaction, window->control.get(), src, dst, 0);
                     window->displayXSrcW = (bufW != drawable->width || bufH != drawable->height) ? bufW : 0;
                     window->displayXSrcH = (bufW != drawable->width || bufH != drawable->height) ? bufH : 0;
+                    if (trace) ++mGeomUpdates;
                 }
                 bool handledByZeroFg = false;
                 if (zeroFgActive && buffer) {
@@ -561,7 +583,12 @@ void DisplayX::windowThreadLoop() {
                             }
                         };
                     }
+                    const auto zfgStart = trace ? Clock::now() : Clock::time_point{};
                     handledByZeroFg = zeroFgSession->SubmitFrame(std::move(zparams));
+                    if (trace && handledByZeroFg) {
+                        mZeroFg.addSince(zfgStart);
+                        ++mZeroFgFrames;
+                    }
                 }
                 if (!handledByZeroFg) {
                     pfnASurfaceTransactionSetBuffer(windowTransaction, window->control.get(), buffer, presentFence);
@@ -579,14 +606,50 @@ void DisplayX::windowThreadLoop() {
             }
             if (drawable->isDisplayX && request->clientFd >= 0) complete->requests.push_back(std::move(request));
         }
-        if (!complete->requests.empty()) {
-            {
+        if (!complete->requests.empty() || (trace && hasPresent)) {
+            if (trace) complete->submitTimeNs = getCurrentTimeNanos();
+            if (!complete->requests.empty()) {
                 std::lock_guard<std::mutex> clock(completeMutex);
                 ++pendingCompletions;
             }
             pfnASurfaceTransactionSetOnComplete(windowTransaction, complete.release(), DisplayX::onCompleteCallback);
         }
+        const auto txStart = trace && hasPresent ? Clock::now() : Clock::time_point{};
         pfnASurfaceTransactionApply(windowTransaction);
+        if (trace && hasPresent) {
+            const auto now = Clock::now();
+            mTxApply.add(ludashi::metrics::elapsedNs(txStart, now));
+            mGap.record(now);
+            ++mFrames;
+            if (metricWindow.time_since_epoch().count() == 0) metricWindow = now;
+            const double seconds = std::chrono::duration<double>(now - metricWindow).count();
+            if (seconds >= 1.0) {
+                const uint64_t compCount = metricCompleteCount.exchange(0, std::memory_order_relaxed);
+                const uint64_t compTotal = metricCompleteTotalNs.exchange(0, std::memory_order_relaxed);
+                const uint64_t compMax = metricCompleteMaxNs.exchange(0, std::memory_order_relaxed);
+                const double compAvgUs = compCount ? (double(compTotal) / 1000.0 / double(compCount)) : 0.0;
+                const double compMaxUs = double(compMax) / 1000.0;
+                __android_log_print(ANDROID_LOG_INFO, LOG_TAG,
+                    "DisplayXMetrics seconds=%.2f frames=%llu fps=%.1f layers=%llu displayx_plus=%llu "
+                    "effect_runs=%llu effect_us(avg/max)=%.1f/%.1f upscaler=%d "
+                    "zerofg_frames=%llu zerofg_us(avg/max)=%.1f/%.1f "
+                    "geom_updates=%llu parent_clears=%llu tx_apply_us(avg/max)=%.1f/%.1f "
+                    "complete_delay_us(avg/max)=%.1f/%.1f frame_gap_max_ms=%.2f p95_ms=%u",
+                    seconds, (unsigned long long)mFrames, double(mFrames) / seconds,
+                    (unsigned long long)mLayers, (unsigned long long)mDisplayXPlus,
+                    (unsigned long long)mEffectRuns, mEffect.avgUs(), mEffect.maxUs(),
+                    effectComposer ? effectComposer->getUpscalerMode() : 0,
+                    (unsigned long long)mZeroFgFrames, mZeroFg.avgUs(), mZeroFg.maxUs(),
+                    (unsigned long long)mGeomUpdates, (unsigned long long)mParentClears,
+                    mTxApply.avgUs(), mTxApply.maxUs(),
+                    compAvgUs, compMaxUs, mGap.maxMs(), mGap.percentileMs(0.95));
+                metricWindow = now;
+                mFrames = mLayers = mDisplayXPlus = mGeomUpdates = mParentClears = 0;
+                mEffectRuns = mZeroFgFrames = 0;
+                mEffect.reset(); mZeroFg.reset(); mTxApply.reset();
+                mGap.resetWindow();
+            }
+        }
     }
     {
         std::lock_guard<std::mutex> hlock(hintMutex);
@@ -606,19 +669,33 @@ void DisplayX::onEmptyCompleteCallback(void *, ASurfaceTransactionStats *) {}
 void DisplayX::onCompleteCallback(void *context, ASurfaceTransactionStats *) {
     std::unique_ptr<OnCompleteContext> complete(static_cast<OnCompleteContext*>(context));
     DisplayX* self = complete->self;
+    const bool hasPeerRequests = !complete->requests.empty();
     struct CompleteGuard {
         DisplayX* self;
+        bool active;
         ~CompleteGuard() {
-            if (!self) return;
+            if (!self || !active) return;
             {
                 std::lock_guard<std::mutex> clock(self->completeMutex);
                 if (self->pendingCompletions > 0) --self->pendingCompletions;
             }
             self->completeCv.notify_all();
         }
-    } guard{self};
+    } guard{self, hasPeerRequests};
 
-    if (self) {
+    if (self && complete->submitTimeNs > 0) {
+        const int64_t now = self->getCurrentTimeNanos();
+        if (now > complete->submitTimeNs) {
+            const uint64_t delayNs = static_cast<uint64_t>(now - complete->submitTimeNs);
+            self->metricCompleteTotalNs.fetch_add(delayNs, std::memory_order_relaxed);
+            self->metricCompleteCount.fetch_add(1, std::memory_order_relaxed);
+            uint64_t prevMax = self->metricCompleteMaxNs.load(std::memory_order_relaxed);
+            while (delayNs > prevMax && !self->metricCompleteMaxNs.compare_exchange_weak(
+                       prevMax, delayNs, std::memory_order_relaxed)) {}
+        }
+    }
+
+    if (self && hasPeerRequests) {
         std::lock_guard<std::mutex> hlock(self->hintMutex);
         if (self->performanceHintSession && self->perfMode.load(std::memory_order_relaxed)) {
             // Report real completion-to-completion interval from SurfaceFlinger (16ec092).
@@ -628,6 +705,8 @@ void DisplayX::onCompleteCallback(void *context, ASurfaceTransactionStats *) {
             self->hintPrevReport = now;
         }
     }
+
+    if (!hasPeerRequests) return;
 
     if (complete->requests.size() == 1) {
         const auto& request = complete->requests[0];
@@ -1282,6 +1361,13 @@ void DisplayX::setPerformanceMode(bool perfMode) {
 void DisplayX::setPresentRR(bool presentRR) {
     this->defaultRR = presentRR;
     this->presentRR.store(this->defaultRR.load());
+}
+
+void DisplayX::setDiagnosticsEnabled(bool enabled) {
+    diagnosticsEnabled.store(enabled, std::memory_order_relaxed);
+    if (enabled) {
+        __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "DisplayXMetrics enabled by WINLATOR_X11=1");
+    }
 }
 
 void DisplayX::setZeroFgDriver(const std::string& driverPath, const std::string& libraryName, const std::string& nativeLibDir) {
