@@ -9,6 +9,7 @@ loop = source[source.index('void DisplayX::windowThreadLoop()'):source.index('vo
 harness = r'''
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <functional>
 #include <queue>
 #include <cstring>
@@ -22,6 +23,10 @@ harness = r'''
 #include <vector>
 #include <unistd.h>
 #include <sys/socket.h>
+#include "renderer_metrics.hpp"
+#define LOG_TAG "DisplayXTest"
+#define ANDROID_LOG_INFO 4
+static inline int __android_log_print(int, const char*, const char*, ...) { return 0; }
 struct ASurfaceTransaction {};
 struct ASurfaceTransactionStats {};
 struct ARect { int32_t left, top, right, bottom; };
@@ -37,7 +42,7 @@ struct APerformanceHintSession {};
 struct Composer { void *buffer{}; void *dstBuffer{}; int width{}, height{}; };
 struct Drawable { Composer *composerTexture{}; void *ahb{}; bool isDisplayX{}; int width{32}, height{32}; };
 struct ControlPtr { void* p{}; void* get() const { return p; } explicit operator bool() const { return p != nullptr; } ControlPtr& operator=(std::nullptr_t) { p = nullptr; return *this; } ControlPtr& operator=(void* v) { p = v; return *this; } };
-struct Window { ControlPtr control{}; bool enabled{}, backPressureEnabled{};
+struct Window { ControlPtr control{}; Window *parent{}; bool enabled{}, backPressureEnabled{};
 int x{}, y{}, width{32}, height{32}, displayXSrcW{}, displayXSrcH{};
 uint32_t displayXColorSpace{UINT32_MAX}; std::array<float,12> displayXHdr{}; bool displayXHasHdr{}; };
 struct Peer { std::mutex outputLock; bool connected{}; int fd{-1}; };
@@ -86,7 +91,7 @@ struct ComposerAPI {
 };
 struct DisplayX {
     using PresentRequest = Request;
-    struct OnCompleteContext { DisplayX *self{}; std::vector<std::unique_ptr<Request>> requests; };
+    struct OnCompleteContext { DisplayX *self{}; std::vector<std::unique_ptr<Request>> requests; int64_t submitTimeNs{0}; };
     enum class State { NONE, PAUSE, RESUME, CREATE_SURFACE, CHANGE_SURFACE, DESTROY_SURFACE };
     State state{State::NONE};
     Lock windowLock;
@@ -101,6 +106,8 @@ struct DisplayX {
     bool fullscreen{};
     bool stopped{}, requestUpdate{true}, presentRR{true}, hasSurface{true}, surfaceChanged{true}, paused{};
     bool perfMode{true}; int eventsPending{}, vsyncId{-1};
+    std::atomic<bool> diagnosticsEnabled{false};
+    std::atomic<uint64_t> metricCompleteTotalNs{0}, metricCompleteCount{0}, metricCompleteMaxNs{0};
     void *env{};
     Cache cacheValue, *cache{&cacheValue};
     Server server, *xServer{&server};
@@ -168,5 +175,5 @@ int main() {
 with tempfile.TemporaryDirectory(prefix='displayx-adpf-') as d:
     path = pathlib.Path(d)
     (path / 'test.cpp').write_text(harness + loop + main)
-    subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', str(path / 'test.cpp'), '-pthread', '-o', str(path / 'test')], check=True)
+    subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-I' + str(root / 'renderer'), str(path / 'test.cpp'), '-pthread', '-o', str(path / 'test')], check=True)
     subprocess.run([str(path / 'test')], check=True)
