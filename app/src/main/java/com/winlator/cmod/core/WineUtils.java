@@ -246,7 +246,7 @@ public abstract class WineUtils {
         final String[] services = {
             "BITS:3", "Eventlog:2", "FontCache:3", "FontCache3.0.0.0:3",
             "HTTP:3", "LanmanServer:3", "MountMgr:2", "MSIServer:3",
-            "Ndis:2", "nsiproxy:3", "PlugPlay:2", "RpcSs:3",
+            "Ndis:2", "nsiproxy:2", "PlugPlay:2", "RpcSs:3",
             "scardsvr:3", "Schedule:3", "SharedGpuResources:2",
             "Spooler:3", "StiSvc:3", "TermService:3",
             "TrkWks:3", "W32Time:3", "winebus:2", "winehid:2",

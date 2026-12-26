@@ -96,7 +96,7 @@ public class StartupSelectionTest {
         Container container = container();
         WineUtils.applyStartupSelection(container, "1");
         assertStart(container, "Ndis", 2);
-        assertStart(container, "nsiproxy", 3);
+        assertStart(container, "nsiproxy", 2);
         for (String service : new String[]{"winebus", "winehid", "PlugPlay", "MountMgr"})
             assertStart(container, service, 2);
         for (String service : new String[]{"Eventlog", "RpcSs", "FontCache", "SharedGpuResources"})
@@ -113,7 +113,7 @@ public class StartupSelectionTest {
             assertStart(container, service, 2);
         WineUtils.applyStartupSelection(container, "1");
         assertStart(container, "Ndis", 2);
-        assertStart(container, "nsiproxy", 3);
+        assertStart(container, "nsiproxy", 2);
         WineUtils.applyStartupSelection(container, "0");
         assertStart(container, "RpcSs", 3);
         assertStart(container, "Eventlog", 2);
