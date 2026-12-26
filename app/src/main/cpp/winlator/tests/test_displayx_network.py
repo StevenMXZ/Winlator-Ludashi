@@ -44,7 +44,7 @@ struct DisplayX {
   std::vector<std::unique_ptr<Drawable>> images;
   ~DisplayXSwapchain(){for(auto& image:images)if(image->ahb)AHardwareBuffer_release(image->ahb);}
  };
- struct OnCompleteContext {DisplayX* self{}; std::vector<std::unique_ptr<PresentRequest>> requests;};
+ struct OnCompleteContext {DisplayX* self{}; std::vector<std::unique_ptr<PresentRequest>> requests; int64_t submitTimeNs{0};};
  struct Lock {std::mutex mutex;auto lock(){return std::unique_lock<std::mutex>(mutex);}void notify(){}} windowLock;
  int serverFd{-1},epollFd{-1},stopFd{eventfd(0,EFD_CLOEXEC)};
  std::atomic_bool stopped{false},presentRR{false};
@@ -53,6 +53,7 @@ struct DisplayX {
  DisplayXPresentQueue presentRequests;
  std::unordered_map<uint64_t,std::unique_ptr<DisplayXSwapchain>> clientSwapchains;
  std::mutex hintMutex, completeMutex; std::condition_variable completeCv; int pendingCompletions{};
+ std::atomic<uint64_t> metricCompleteTotalNs{0}, metricCompleteCount{0}, metricCompleteMaxNs{0};
  void* performanceHintSession{}; std::atomic<bool> perfMode{false}; int64_t hintPrevReport{};
  int64_t getCurrentTimeNanos(){return 0;}
  void networkThreadLoop();static void onCompleteCallback(void*,ASurfaceTransactionStats*);
