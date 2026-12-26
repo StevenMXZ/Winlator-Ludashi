@@ -1,7 +1,7 @@
 #include "base/diagnostics.h"
 #include "native_displayx_bridge.h"
 #include "native_screen.h"
-#include "renderer_metrics.hpp"
+#include "../../winlator/renderer/renderer_metrics.hpp"
 #include "core/display_runtime.h"
 #include "core/window_node.h"
 #include <sys/socket.h>

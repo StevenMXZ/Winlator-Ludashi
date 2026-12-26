@@ -1,7 +1,7 @@
 #include "base/diagnostics.h"
 #include "native_screen.h"
 #include "native_backend_geometry.h"
-#include "renderer_metrics.hpp"
+#include "../../winlator/renderer/renderer_metrics.hpp"
 #include <android/surface_control.h>
 #include <android/performance_hint.h>
 #include <android/data_space.h>

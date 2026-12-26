@@ -1,7 +1,7 @@
 #include "base/diagnostics.h"
 #include "native_screen.h"
 #include "native_backend_geometry.h"
-#include "renderer_metrics.hpp"
+#include "../../winlator/renderer/renderer_metrics.hpp"
 #define EGL_EGLEXT_PROTOTYPES
 #define GL_GLEXT_PROTOTYPES
 #include <EGL/egl.h>
