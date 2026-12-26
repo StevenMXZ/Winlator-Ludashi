@@ -506,6 +506,15 @@ void DisplayX::windowThreadLoop() {
                         bufH = effect.first->height;
                     }
                 }
+                if (bufW > drawable->width && bufH > drawable->height && rootWin) {
+                    Window *parent = window->parent;
+                    while (parent && parent != rootWin) {
+                        if (parent->control) {
+                            pfnASurfaceTransactionSetBuffer(windowTransaction, parent->control.get(), nullptr, -1);
+                        }
+                        parent = parent->parent;
+                    }
+                }
                 if (pfnASurfaceTransactionSetGeometry &&
                     (bufW != drawable->width || bufH != drawable->height ||
                      window->displayXSrcW != 0 || window->displayXSrcH != 0) &&
