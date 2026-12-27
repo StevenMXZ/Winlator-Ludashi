@@ -311,7 +311,9 @@ class DisplayXNativeRenderer final : public NativeRenderer {
 #ifdef __ANDROID__
         const bool fxChanged = !cursor && (layer.effectRevision != effectRevision || layoutChanged);
         if (changed || fxChanged || !layer.attached || (external && layer.presentation.lock() != external) || ticketChanged) {
-            int fence = external && external->fence >= 0 ? dup(external->fence) : -1;
+            int fence = external && external->fence >= 0
+                            ? dup(external->fence)
+                            : (ticket && ticket->acquireFence >= 0 ? dup(ticket->acquireFence) : -1);
             AHardwareBuffer *targetBuffer = drawable->HardwareBuffer()
                                                 ? drawable->HardwareBuffer()
                                                 : layer.image->value;

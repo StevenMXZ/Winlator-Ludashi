@@ -3,6 +3,8 @@
 #include "native_magnifier.h"
 #include <type_traits>
 #include <cmath>
+#include <poll.h>
+#include <cerrno>
 #ifdef __ANDROID__
 #include "VulkanDriver.h"
 #endif
@@ -210,6 +212,12 @@ private:
                 ++visibleBindings;
             }
             if (AHardwareBuffer* ahb = d.HardwareBuffer()) {
+                if (entry.ticket && entry.ticket->acquireFence >= 0 &&
+                    binding.lastWaitedTicket.lock() != entry.ticket) {
+                    struct pollfd pfd{entry.ticket->acquireFence, POLLIN, 0};
+                    while (poll(&pfd, 1, 500) < 0 && errno == EINTR) {}
+                    binding.lastWaitedTicket = entry.ticket;
+                }
                 // NativeDrawable owns one immutable AHB for the lifetime of its ID.
                 if (!binding.revision) {
                     // Optional diagnostics: no cache probe or clock read when disabled.
@@ -346,6 +354,7 @@ private:
     struct BindingState {
         explicit BindingState(const sp<NativeDrawable>& image) : drawable(image) {}
         std::weak_ptr<NativeDrawable> drawable;
+        std::weak_ptr<PresentTicket> lastWaitedTicket;
         u64 revision{}, lastVisible{};
     };
     std::unordered_map<u64, BindingState> registry;

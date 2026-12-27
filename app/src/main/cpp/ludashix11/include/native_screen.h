@@ -29,6 +29,7 @@ struct Subscription : ProtocolObject {
 struct PresentTicket {
     u32 window{}, pixmap{}, serial{}, idleFence{}, waitFence{};
     u8 opcode{};
+    int acquireFence{-1};
     sp<NativeDrawable> drawable;
     s16 x{}, y{};
     bool complete{};
@@ -36,6 +37,7 @@ struct PresentTicket {
     std::chrono::steady_clock::time_point releaseAfter{};
     std::chrono::steady_clock::time_point diagnosticQueued{};
     std::atomic<bool> idle{false};
+    ~PresentTicket() { if (acquireFence >= 0) close(acquireFence); }
 };
 struct NativeExternalFrame {
     sp<NativeDrawable> drawable;

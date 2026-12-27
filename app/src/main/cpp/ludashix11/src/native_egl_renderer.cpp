@@ -47,6 +47,7 @@ class EGLNativeRenderer final : public NativeRenderer {
         int width{}, height{};
         GLint sampling{};
         std::weak_ptr<NativeDrawable> owner;
+        std::weak_ptr<PresentTicket> lastWaitedTicket;
     };
     struct UpscaleProgram {
         GLuint program{};
@@ -315,35 +316,48 @@ class EGLNativeRenderer final : public NativeRenderer {
         texture.owner = d;
         return texture;
     }
+    void WaitAcquireFence(int fd) {
+        if (fd < 0) return;
+        const EGLint attrs[] = {EGL_SYNC_NATIVE_FENCE_FD_ANDROID, fd, EGL_NONE};
+        EGLSyncKHR sync = eglCreateSyncKHR(display, EGL_SYNC_NATIVE_FENCE_ANDROID, attrs);
+        if (sync != EGL_NO_SYNC_KHR) {
+            if (eglWaitSyncKHR) eglWaitSyncKHR(display, sync, 0);
+            eglDestroySyncKHR(display, sync);
+        } else {
+            close(fd);
+        }
+    }
     void Quad(const sp<NativeDrawable> &d, const sp<const std::vector<u8>> &pixels, u64 revision, int x,
-              int y, bool cursor) {
+              int y, bool cursor, const sp<PresentTicket> &ticket = {}) {
         AHardwareBuffer *targetBuffer = d->HardwareBuffer();
+        int acquireFence = (ticket && ticket->acquireFence >= 0) ? ticket->acquireFence : -1;
+        bool fxConsumedFence = false;
 #ifdef __ANDROID__
         if (!cursor && targetBuffer) {
             bool consumed = false;
+            int fxInFence = acquireFence >= 0 ? dup(acquireFence) : -1;
             const auto fxStart = mTraceActive ? metrics::Clock::now() : metrics::Clock::time_point{};
             auto fx = effectProcessor.Process(d->ID(), targetBuffer, d->GetWidth(), d->GetHeight(),
-                                              d->HardwareBufferFormat(), -1, &consumed, /*forceRgbaForBgra=*/false);
+                                              d->HardwareBufferFormat(), fxInFence, &consumed, /*forceRgbaForBgra=*/false);
             if (fx.buffer) {
+                if (fxInFence >= 0 && !consumed) close(fxInFence);
+                fxConsumedFence = (fxInFence >= 0 && consumed);
                 if (mTraceActive) {
                     mEffect.addSince(fxStart);
                     ++mEffectRuns;
                 }
                 targetBuffer = fx.buffer;
-                if (fx.fence >= 0) {
-                    const EGLint attrs[] = {EGL_SYNC_NATIVE_FENCE_FD_ANDROID, fx.fence, EGL_NONE};
-                    EGLSyncKHR sync = eglCreateSyncKHR(display, EGL_SYNC_NATIVE_FENCE_ANDROID, attrs);
-                    if (sync != EGL_NO_SYNC_KHR) {
-                        if (eglWaitSyncKHR) eglWaitSyncKHR(display, sync, 0);
-                        eglDestroySyncKHR(display, sync);
-                    } else {
-                        close(fx.fence);
-                    }
-                }
+                WaitAcquireFence(fx.fence);
+            } else if (fxInFence >= 0 && !consumed) {
+                close(fxInFence);
             }
         }
 #endif
         auto &texture = Upload(d, pixels, revision, targetBuffer);
+        if (!cursor && acquireFence >= 0 && texture.lastWaitedTicket.lock() != ticket) {
+            if (!fxConsumedFence) WaitAcquireFence(dup(acquireFence));
+            texture.lastWaitedTicket = ticket;
+        }
         const float dstW = d->GetWidth() * geometry.sx;
         const float dstH = d->GetHeight() * geometry.sy;
         const float uMax = float(d->GetWidth()) / texture.width;
@@ -492,7 +506,7 @@ class EGLNativeRenderer final : public NativeRenderer {
         glDisable(GL_BLEND);
         for (const auto &e : frame.entries) {
             if (trace) ++mEntries;
-            Quad(e.drawable, e.pixels, e.revision, e.x, e.y, false);
+            Quad(e.drawable, e.pixels, e.revision, e.x, e.y, false, e.ticket);
         }
         if (cursorVisible && frame.cursor && frame.cursorPixels) {
             glEnable(GL_BLEND);
