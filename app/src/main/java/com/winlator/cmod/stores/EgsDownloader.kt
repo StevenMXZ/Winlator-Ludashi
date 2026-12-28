@@ -47,69 +47,137 @@ internal object EgsDownloader {
 
         val parsed = EgsManifest.parse(manifestBytes)
         val activeFiles = parsed.files.filter { it.symlinkTarget.isEmpty() && it.path.isNotBlank() }
+        val chunkDir = File(partialFolder, "chunks").apply { mkdirs() }
+        val assembledDir = File(partialFolder, "assembled").apply { mkdirs() }
+
+        // Track remaining file references per chunk so each chunk is deleted as soon as
+        // the last file referencing it is assembled, cutting peak disk usage from ~2x to ~1x.
+        val fileUniqueGuids = ArrayList<Set<String>>(activeFiles.size)
+        val fileExpectedSizes = LongArray(activeFiles.size)
+        val remainingFileRefs = HashMap<String, Int>()
         val neededGuids = LinkedHashSet<String>()
-        for (file in activeFiles) {
-            for (slice in file.slices) neededGuids.add(slice.guid)
+
+        for (i in activeFiles.indices) {
+            val entry = activeFiles[i]
+            val guids = LinkedHashSet<String>()
+            var expected = 0L
+            for (slice in entry.slices) {
+                guids.add(slice.guid)
+                expected += slice.size
+                neededGuids.add(slice.guid)
+            }
+            fileUniqueGuids.add(guids)
+            fileExpectedSizes[i] = expected
+            for (guid in guids) {
+                remainingFileRefs[guid] = (remainingFileRefs[guid] ?: 0) + 1
+            }
         }
 
-        val chunkDir = File(partialFolder, "chunks").apply { mkdirs() }
-        val totalBytes = neededGuids.sumOf { parsed.chunks[it]?.fileSize ?: 0L }.coerceAtLeast(1L)
+        // Pre-compute already-assembled files and already-cached chunks for resume & space check.
+        val fileAlreadyDone = BooleanArray(activeFiles.size)
+        var remainingAssembleBytes = 0L
+        var assembledBytes = 0L
+        val assembledGuids = HashSet<String>()
+
+        for (i in activeFiles.indices) {
+            val outFile = safeStorePath(assembledDir, activeFiles[i].path)
+            val expected = fileExpectedSizes[i]
+            if (outFile.isFile && outFile.length() == expected) {
+                fileAlreadyDone[i] = true
+                assembledBytes += expected
+                assembledGuids.addAll(fileUniqueGuids[i])
+            } else {
+                remainingAssembleBytes += expected
+            }
+        }
+
+        // Fail fast before downloading gigabytes if disk cannot fit remaining game data.
+        val spaceBuffer = 128L * 1024 * 1024
+        val usable = partialFolder.usableSpace
+        if (usable > 0L && remainingAssembleBytes > 0L && usable <= remainingAssembleBytes + spaceBuffer) {
+            val neededGb = (remainingAssembleBytes + spaceBuffer) / (1024.0 * 1024.0 * 1024.0)
+            val freeGb = usable / (1024.0 * 1024.0 * 1024.0)
+            error(String.format(java.util.Locale.US,
+                "Not enough storage space for Epic install: need %.1f GB free, have %.1f GB",
+                neededGb, freeGb))
+        }
+
+        val totalDownloadBytes = neededGuids.sumOf { parsed.chunks[it]?.fileSize ?: 0L }.coerceAtLeast(1L)
+        val totalAssembledEstimate = (assembledBytes + remainingAssembleBytes).coerceAtLeast(1L)
         var doneBytes = 0L
         for (guid in neededGuids) {
             val ref = parsed.chunks[guid] ?: continue
             val cached = File(chunkDir, "$guid.chunk")
             if (cached.isFile && cached.length() > 40 && (ref.fileSize <= 0L || cached.length() == ref.fileSize)) {
                 doneBytes += cached.length()
+            } else if (guid in assembledGuids && activeFiles.indices.none { !fileAlreadyDone[it] && guid in fileUniqueGuids[it] }) {
+                doneBytes += ref.fileSize.coerceAtLeast(0L)
             }
         }
 
-        onTotal(totalBytes, doneBytes)
+        // Release any leftover chunks referenced only by already-assembled files.
+        for (i in activeFiles.indices) {
+            if (!fileAlreadyDone[i]) continue
+            for (guid in fileUniqueGuids[i]) {
+                val left = (remainingFileRefs[guid] ?: 1) - 1
+                remainingFileRefs[guid] = left
+                if (left <= 0) {
+                    File(chunkDir, "$guid.chunk").delete()
+                }
+            }
+        }
+
+        onTotal(totalDownloadBytes, doneBytes)
         onStage(context.getString(com.winlator.cmod.R.string.gog_downloading))
 
         val rateLimit = StoreDownloadPreferences.limit(context, LudashiStore.EPIC.id)
         var cdnCursor = 0
         var lastTick = System.nanoTime()
 
-        for (guid in neededGuids) {
-            StoreNetwork.check(context, LudashiStore.EPIC)
-            val ref = parsed.chunks[guid] ?: error("Manifest references missing chunk $guid")
-            val dest = File(chunkDir, "$guid.chunk")
-            if (dest.isFile && dest.length() > 40 && (ref.fileSize <= 0L || dest.length() == ref.fileSize)) {
-                continue
-            }
-
-            val relPath = ref.relativePath(parsed.chunkSubDir)
-            val chunkBytes = downloadChunkWithFallback(context, baseUrls, relPath, cdnCursor) { nextIdx ->
-                cdnCursor = nextIdx
-            }
-
-            val tmp = File(chunkDir, "$guid.part")
-            tmp.writeBytes(chunkBytes)
-            check(tmp.renameTo(dest)) { "Could not save downloaded chunk" }
-
-            doneBytes += chunkBytes.size.toLong()
-            onProgress(doneBytes.coerceAtMost(totalBytes))
-
-            if (rateLimit > 0L) {
-                val expectedNanos = (chunkBytes.size.toLong() * 1_000_000_000L) / rateLimit
-                val elapsed = System.nanoTime() - lastTick
-                if (expectedNanos > elapsed) {
-                    Thread.sleep((expectedNanos - elapsed) / 1_000_000L)
-                }
-                lastTick = System.nanoTime()
-            }
-        }
-
-        onStage(context.getString(com.winlator.cmod.R.string.egs_assembling))
         val decodeCache = object : LinkedHashMap<String, ByteArray>(8, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean = size > 6
         }
 
-        for (entry in activeFiles) {
+        // Download and assemble file-by-file, deleting chunks as soon as their last file finishes.
+        for (i in activeFiles.indices) {
+            if (fileAlreadyDone[i]) continue
             StoreNetwork.check(context, LudashiStore.EPIC)
-            val outFile = safeStorePath(stagingFolder, entry.path)
+
+            val entry = activeFiles[i]
+            for (guid in fileUniqueGuids[i]) {
+                StoreNetwork.check(context, LudashiStore.EPIC)
+                val ref = parsed.chunks[guid] ?: error("Manifest references missing chunk $guid")
+                val dest = File(chunkDir, "$guid.chunk")
+                if (dest.isFile && dest.length() > 40 && (ref.fileSize <= 0L || dest.length() == ref.fileSize)) {
+                    continue
+                }
+
+                val relPath = ref.relativePath(parsed.chunkSubDir)
+                val chunkBytes = downloadChunkWithFallback(context, baseUrls, relPath, cdnCursor) { nextIdx ->
+                    cdnCursor = nextIdx
+                }
+
+                val tmp = File(chunkDir, "$guid.part")
+                tmp.writeBytes(chunkBytes)
+                check(tmp.renameTo(dest)) { "Could not save downloaded chunk" }
+
+                doneBytes += chunkBytes.size.toLong()
+                onProgress(doneBytes.coerceAtMost(totalDownloadBytes))
+
+                if (rateLimit > 0L) {
+                    val expectedNanos = (chunkBytes.size.toLong() * 1_000_000_000L) / rateLimit
+                    val elapsed = System.nanoTime() - lastTick
+                    if (expectedNanos > elapsed) {
+                        Thread.sleep((expectedNanos - elapsed) / 1_000_000L)
+                    }
+                    lastTick = System.nanoTime()
+                }
+            }
+
+            val outFile = safeStorePath(assembledDir, entry.path)
             outFile.parentFile?.mkdirs()
-            FileOutputStream(outFile).use { out ->
+            val partFile = File(outFile.parentFile, "${outFile.name}.ludashi-part")
+            FileOutputStream(partFile).use { out ->
                 for (slice in entry.slices) {
                     StoreNetwork.check(context, LudashiStore.EPIC)
                     val decoded = decodeCache[slice.guid] ?: run {
@@ -124,10 +192,38 @@ internal object EgsDownloader {
                     if (len > 0) out.write(decoded, start, len)
                 }
             }
+            if (outFile.exists()) outFile.delete()
+            check(partFile.renameTo(outFile)) { "Could not finalize assembled file ${entry.path}" }
+
+            // Immediately delete any chunk no longer needed by remaining files.
+            for (guid in fileUniqueGuids[i]) {
+                val left = (remainingFileRefs[guid] ?: 1) - 1
+                remainingFileRefs[guid] = left
+                if (left <= 0) {
+                    decodeCache.remove(guid)
+                    File(chunkDir, "$guid.chunk").delete()
+                }
+            }
         }
 
+        // Move assembled directory into stagingFolder without copying bytes.
+        onStage(context.getString(com.winlator.cmod.R.string.egs_assembling))
+        if (stagingFolder.exists() && stagingFolder.list().isNullOrEmpty()) {
+            stagingFolder.delete()
+        }
+        if (!assembledDir.renameTo(stagingFolder)) {
+            stagingFolder.mkdirs()
+            for (child in assembledDir.listFiles().orEmpty()) {
+                val dest = File(stagingFolder, child.name)
+                if (!child.renameTo(dest)) {
+                    error("Could not move assembled Epic game files to staging")
+                }
+            }
+        }
+        chunkDir.deleteRecursively()
+
         return DownloadOutcome(
-            bytesDownloaded = doneBytes.coerceAtLeast(totalBytes),
+            bytesDownloaded = doneBytes.coerceAtLeast(totalDownloadBytes).coerceAtMost(totalAssembledEstimate.coerceAtLeast(totalDownloadBytes)),
             launchExe = parsed.launchExe.replace('\\', '/').trimStart('/'),
             launchCommand = parsed.launchCommand,
             buildVersion = parsed.buildVersion
@@ -135,11 +231,20 @@ internal object EgsDownloader {
     }
 
     fun retainedBytes(partialFolder: File): Long {
+        var total = 0L
         val chunkDir = File(partialFolder, "chunks")
-        if (!chunkDir.isDirectory) return 0L
-        return chunkDir.listFiles().orEmpty()
-            .filter { it.isFile && it.extension == "chunk" }
-            .sumOf { it.length() }
+        if (chunkDir.isDirectory) {
+            total += chunkDir.listFiles().orEmpty()
+                .filter { it.isFile && it.extension == "chunk" }
+                .sumOf { it.length() }
+        }
+        val assembledDir = File(partialFolder, "assembled")
+        if (assembledDir.isDirectory) {
+            total += assembledDir.walkTopDown()
+                .filter { it.isFile && !it.name.endsWith(".ludashi-part") }
+                .sumOf { it.length() }
+        }
+        return total
     }
 
     fun clearPartial(partialFolder: File) {

@@ -93,7 +93,30 @@ class GogDownloadService : Service() {
         val downloads = File(com.winlator.cmod.stores.StoreDownloadPreferences.folder(this, "gog"), id).apply { mkdirs() }
         val parts = installer.getJSONArray("files")
         val total = (0 until parts.length()).sumOf { parts.getJSONObject(it).optLong("size").coerceAtLeast(0) }
-        check(downloads.usableSpace > total + 64L * 1024 * 1024) { "Not enough space for the GOG installer" }
+        val alreadyOnDisk = downloads.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() }
+        val remainingDownload = (total - alreadyOnDisk).coerceAtLeast(0L)
+        val extractRoot = File(container.rootDir, ".wine/drive_c/GOG Games").apply { mkdirs() }
+        val buffer = 128L * 1024 * 1024
+        val sameStorage = runCatching {
+            java.nio.file.Files.getFileStore(downloads.toPath()) == java.nio.file.Files.getFileStore(extractRoot.toPath())
+        }.getOrDefault(true)
+        if (sameStorage) {
+            val needed = remainingDownload + total + buffer
+            val free = downloads.usableSpace
+            check(free <= 0L || free > needed) {
+                String.format(
+                    java.util.Locale.US,
+                    "Not enough space for GOG download and extraction: need %.1f GB free, have %.1f GB",
+                    needed / (1024.0 * 1024.0 * 1024.0),
+                    free / (1024.0 * 1024.0 * 1024.0)
+                )
+            }
+        } else {
+            val dlFree = downloads.usableSpace
+            val exFree = extractRoot.usableSpace
+            check(dlFree <= 0L || dlFree > remainingDownload + buffer) { "Not enough space for the GOG installer" }
+            check(exFree <= 0L || exFree > total + buffer) { "Not enough space to extract the GOG game" }
+        }
         GogLibrary.mutable.update { it.copy(total = total) }
         var completed = 0L
         val meter = com.winlator.cmod.stores.TransferMeter()
