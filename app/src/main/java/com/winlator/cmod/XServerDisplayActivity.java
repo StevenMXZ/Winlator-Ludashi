@@ -4053,6 +4053,10 @@ public class XServerDisplayActivity extends AppCompatActivity {
             touchpadView.requestPointerCapture();
         }
 
+        if (inputControlsView != null && inputControlsView.onGenericMotionEvent(event)) {
+            return true;
+        }
+
         boolean handledByWinHandler = false;
         boolean handledByTouchpadView = false;
 

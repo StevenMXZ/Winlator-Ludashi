@@ -671,13 +671,14 @@ public void setVibrationEnabledForSlot(int slot, boolean enabled) {
         if (controller == null)
             return;
 
-        ControlsProfile profile = activity.getInputControlsView().getProfile();
+        ControlsProfile profile = activity.getInputControlsView() != null
+                ? activity.getInputControlsView().getProfile() : null;
         if (profile != null) {
             ExternalController profileController = profile.getController(controller.getDeviceId());
             if (profileController != null && profileController.getControllerBindingCount() > 0) {
                 FakeInputWriter writer = getOrAssignWriter(controller.getDeviceId());
                 if (writer != null) {
-                    writer.writeGamepadState(controller.remappedState);
+                    writer.writeGamepadState(profileController.remappedState);
                 }
                 return;
             }
