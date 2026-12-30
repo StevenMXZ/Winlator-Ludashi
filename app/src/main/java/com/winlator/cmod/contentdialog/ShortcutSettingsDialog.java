@@ -43,6 +43,7 @@ import com.winlator.cmod.contents.Downloader;
 import com.winlator.cmod.core.AppUtils;
 import com.winlator.cmod.core.DefaultVersion;
 import com.winlator.cmod.core.EnvVars;
+import com.winlator.cmod.core.FileUtils;
 import com.winlator.cmod.core.PreloaderDialog;
 import com.winlator.cmod.core.StringUtils;
 import com.winlator.cmod.core.WineInfo;
@@ -660,29 +661,14 @@ public class ShortcutSettingsDialog extends ContentDialog implements DXVKConfigD
     }
 
     private void renameShortcut(String newName) {
-        File parent = shortcut.file.getParentFile();
-        File oldDesktopFile = shortcut.file;
-        File newDesktopFile = new File(parent, newName + ".desktop");
-        if (!newDesktopFile.isFile() && oldDesktopFile.renameTo(newDesktopFile)) {
-            updateShortcutFileReference(newDesktopFile);
-            deleteOldFileIfExists(oldDesktopFile);
-        }
-        File linkFile = new File(parent, shortcut.name + ".lnk");
-        if (linkFile.isFile()) {
-            File newLinkFile = new File(parent, newName + ".lnk");
-            if (!newLinkFile.isFile()) linkFile.renameTo(newLinkFile);
-        }
+        File newDesktopFile = shortcut.renameTo(newName);
+        if (newDesktopFile == null) return;
+        updateShortcutFileReference(newDesktopFile);
 
+        String displayName = FileUtils.getBasename(newDesktopFile.getPath());
         fragment.loadShortcutsList();
-        fragment.updateShortcutOnScreen(newName, newName, shortcut.container.id, newDesktopFile.getAbsolutePath(),
+        fragment.updateShortcutOnScreen(displayName, displayName, shortcut.container.id, newDesktopFile.getAbsolutePath(),
                 Icon.createWithBitmap(shortcut.icon), shortcut.getExtra("uuid"));
-    }
-    private void deleteOldFileIfExists(File oldFile) {
-        if (oldFile.exists()) {
-            if (!oldFile.delete()) {
-                Log.e("ShortcutSettingsDialog", "Failed to delete old file: " + oldFile.getPath());
-            }
-        }
     }
     private void updateShortcutFileReference(File newFile) {
         try {
