@@ -1223,7 +1223,7 @@ private fun LazyListScope.ShortcutCategoryV2(
                         s.surfaceFormat = if (it == "BGRA") "bgra8" else "rgba8"
                         s.saveRenderer()
                     }
-                    if (s.displayServer == "X++" && (s.renderer == "Vulkan" || s.renderer == "DisplayX")) {
+                    if (!(s.renderer == "DisplayX" && s.trueDisplayX) && (s.renderer == "Vulkan" || s.renderer == "DisplayX" || s.displayServer != "X++")) {
                         SettingsDivider()
                         com.winlator.cmod.ui.settings.RendererFpsOptions(
                             limit = s.fpsLimit,
@@ -1231,17 +1231,17 @@ private fun LazyListScope.ShortcutCategoryV2(
                                 s.fpsLimit = it
                                 s.extra("nativeFpsLimit", it.toString())
                                 s.extra("nativeFpsLimiterEnabled", if (it > 0) "1" else "0")
-                                if (it == 0) {
+                                if (it == 0 || s.displayServer != "X++") {
                                     s.extra(com.winlator.cmod.core.VulkanPacer.EXTRA_ENABLED, "0")
                                 } else {
                                     s.extra(com.winlator.cmod.core.VulkanPacer.EXTRA_ENABLED, if (s.framePacing) "1" else "0")
                                 }
                             },
                             framePacing = s.framePacing,
-                            onFramePacing = {
+                            onFramePacing = if (s.displayServer == "X++") ({
                                 s.framePacing = it
                                 s.extra(com.winlator.cmod.core.VulkanPacer.EXTRA_ENABLED, if (s.fpsLimit > 0 && it) "1" else "0")
-                            }
+                            }) else null
                         )
                     }
                     if (s.renderer != "DisplayX") {
