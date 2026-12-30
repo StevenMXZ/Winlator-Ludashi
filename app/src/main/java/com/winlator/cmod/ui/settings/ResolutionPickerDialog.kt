@@ -43,8 +43,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import android.content.Context
+import android.os.Build
+import android.util.DisplayMetrics
+import android.view.WindowManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.winlator.cmod.R
+import kotlin.math.roundToInt
 
 private enum class ResolutionCategory { FULLSCREEN, WIDE_16_9, CLASSIC_4_3, MANUAL }
 
@@ -52,13 +58,47 @@ private data class ResolutionPreset(val width: Int, val height: Int, val label: 
     val value: String get() = "${width}x${height}"
 }
 
-private val FULLSCREEN_PRESETS = listOf(
+private val FULLSCREEN_HEIGHTS = listOf(360, 480, 540, 720, 864, 900, 1080)
+
+private val FALLBACK_FULLSCREEN_PRESETS = listOf(
     ResolutionPreset(780, 360, "360p"),
     ResolutionPreset(1280, 576, "576p"),
     ResolutionPreset(1600, 720, "720p"),
     ResolutionPreset(1920, 864, "864p"),
     ResolutionPreset(2400, 1080, "1080p")
 )
+
+private fun getRealDisplaySize(context: Context): Pair<Int, Int>? {
+    return try {
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = wm.maximumWindowMetrics.bounds
+            val w = bounds.width()
+            val h = bounds.height()
+            if (w > 0 && h > 0) w to h else null
+        } else {
+            @Suppress("DEPRECATION")
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay?.getRealMetrics(dm)
+            if (dm.widthPixels > 0 && dm.heightPixels > 0) dm.widthPixels to dm.heightPixels else null
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun buildFullscreenPresets(context: Context): List<ResolutionPreset> {
+    val size = getRealDisplaySize(context) ?: return FALLBACK_FULLSCREEN_PRESETS
+    val longSide = maxOf(size.first, size.second)
+    val shortSide = minOf(size.first, size.second)
+    if (longSide <= 0 || shortSide <= 0) return FALLBACK_FULLSCREEN_PRESETS
+    val aspect = longSide.toDouble() / shortSide.toDouble()
+    return FULLSCREEN_HEIGHTS.map { h ->
+        val w = (((h * aspect) / 2.0).roundToInt() * 2).coerceIn(160, 7680)
+        ResolutionPreset(w, h, "${h}p")
+    }.distinctBy { it.value }
+}
 
 private val WIDE_16_9_PRESETS = listOf(
     ResolutionPreset(640, 360, "360p"),
@@ -87,9 +127,9 @@ private fun parseResolutionPair(raw: String): Pair<Int, Int>? {
     return if (w in 160..7680 && h in 120..4320) w to h else null
 }
 
-private fun detectCategory(raw: String): ResolutionCategory {
+private fun detectCategory(raw: String, fullscreenPresets: List<ResolutionPreset>): ResolutionCategory {
     val normalized = normalizeResolution(raw)
-    if (FULLSCREEN_PRESETS.any { it.value.equals(normalized, true) }) return ResolutionCategory.FULLSCREEN
+    if (fullscreenPresets.any { it.value.equals(normalized, true) }) return ResolutionCategory.FULLSCREEN
     if (WIDE_16_9_PRESETS.any { it.value.equals(normalized, true) }) return ResolutionCategory.WIDE_16_9
     if (CLASSIC_4_3_PRESETS.any { it.value.equals(normalized, true) }) return ResolutionCategory.CLASSIC_4_3
     return ResolutionCategory.MANUAL
@@ -110,10 +150,12 @@ internal fun ResolutionSettingRow(
     screenEntries: List<String>,
     onResolutionSelected: (String) -> Unit
 ) {
+    val context = LocalContext.current
+    val fullscreenPresets = remember(context) { buildFullscreenPresets(context) }
     var showDialog by remember { mutableStateOf(false) }
     val pair = remember(currentResolution) { parseResolutionPair(currentResolution) }
-    val aspectTag = remember(currentResolution) {
-        when (detectCategory(currentResolution)) {
+    val aspectTag = remember(currentResolution, fullscreenPresets) {
+        when (detectCategory(currentResolution, fullscreenPresets)) {
             ResolutionCategory.FULLSCREEN -> "Wide"
             ResolutionCategory.WIDE_16_9 -> "16:9"
             ResolutionCategory.CLASSIC_4_3 -> "4:3"
@@ -193,15 +235,17 @@ internal fun ResolutionPickerDialog(
     onDismiss: () -> Unit,
     onSelect: (String) -> Unit
 ) {
+    val context = LocalContext.current
+    val fullscreenPresets = remember(context) { buildFullscreenPresets(context) }
     val initialPair = remember(currentResolution) { parseResolutionPair(currentResolution) ?: (1280 to 720) }
     var selectedWidth by remember(currentResolution) { mutableStateOf(initialPair.first) }
     var selectedHeight by remember(currentResolution) { mutableStateOf(initialPair.second) }
-    var category by remember(currentResolution) { mutableStateOf(detectCategory(currentResolution)) }
+    var category by remember(currentResolution, fullscreenPresets) { mutableStateOf(detectCategory(currentResolution, fullscreenPresets)) }
     var manualWidth by remember(currentResolution) { mutableStateOf(initialPair.first.toString()) }
     var manualHeight by remember(currentResolution) { mutableStateOf(initialPair.second.toString()) }
 
     val activePresets = when (category) {
-        ResolutionCategory.FULLSCREEN -> FULLSCREEN_PRESETS
+        ResolutionCategory.FULLSCREEN -> fullscreenPresets
         ResolutionCategory.WIDE_16_9 -> WIDE_16_9_PRESETS
         ResolutionCategory.CLASSIC_4_3 -> CLASSIC_4_3_PRESETS
         ResolutionCategory.MANUAL -> emptyList()
