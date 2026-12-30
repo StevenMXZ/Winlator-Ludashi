@@ -497,6 +497,14 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
 
         configureDisplayXEnvironment(execEnvVars, container, shortcut);
 
+        // Proton's explorer.exe spawns tabtip.exe (Steam Deck OSK) after winhandler.exe,
+        // giving it a higher PID that keeps winhandler.exe alive after the game exits.
+        String dllOverrides = execEnvVars.get("WINEDLLOVERRIDES");
+        if (dllOverrides == null || !dllOverrides.toLowerCase(java.util.Locale.ROOT).contains("tabtip.exe=")) {
+            execEnvVars.put("WINEDLLOVERRIDES",
+                    (dllOverrides == null || dllOverrides.isEmpty()) ? "tabtip.exe=d" : dllOverrides + ";tabtip.exe=d");
+        }
+
         String emulator = container.getEmulator();
         if (shortcut != null)
             emulator = shortcut.getExtra("emulator", container.getEmulator());
