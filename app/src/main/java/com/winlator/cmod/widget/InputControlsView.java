@@ -1021,16 +1021,15 @@ public class InputControlsView extends View {
         if (id <= 0) return null;
         Bitmap cached = icons.get(id);
         if (cached == null) {
-            File overrideFile = new File(
-                android.os.Environment.getExternalStorageDirectory(),
-                "winlator/custom_icons/override_" + id + ".png"
-            );
-            if (overrideFile.exists()) {
-                cached = BitmapFactory.decodeFile(overrideFile.getAbsolutePath());
-                if (cached != null) {
-                    android.util.Log.i("Icons", "Using custom override for built-in icon " + id);
-                    icons.put(id, cached);
-                    return cached;
+            for (File dir : com.winlator.cmod.ControlsEditorActivity.getCustomIconsDirs(getContext())) {
+                File overrideFile = new File(dir, "override_" + id + ".png");
+                if (overrideFile.isFile()) {
+                    cached = BitmapFactory.decodeFile(overrideFile.getAbsolutePath());
+                    if (cached != null) {
+                        android.util.Log.i("Icons", "Using custom override for built-in icon " + id);
+                        icons.put(id, cached);
+                        return cached;
+                    }
                 }
             }
             Context context = getContext();

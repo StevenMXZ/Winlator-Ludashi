@@ -58,6 +58,7 @@ internal class EditorHistory(private val profile: ControlsProfile, private val c
         customColor = data.optInt("customColor")
         isMouseMoveMode = data.optBoolean("mouseMoveMode")
         if (data.has("customIconPath")) customIconPath = data.getString("customIconPath")
+        if (data.has("customThumbPath")) customThumbPath = data.getString("customThumbPath")
         val bindings = data.getJSONArray("bindings")
         for (i in 0 until bindings.length()) setBindingAt(i, Binding.fromString(bindings.getString(i)))
     }

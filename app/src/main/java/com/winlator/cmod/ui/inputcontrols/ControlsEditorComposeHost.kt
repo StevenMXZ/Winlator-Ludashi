@@ -503,15 +503,19 @@ private fun BindingField(label: String, element: ControlElement, index: Int, sav
 private data class IconOption(val id: Int, val path: String?, val bitmap: ImageBitmap)
 
 private fun loadIcons(context: Context): List<IconOption> {
-    val iconsDir = File(Environment.getExternalStorageDirectory(), "winlator/custom_icons")
-    val custom = iconsDir.listFiles { _, name -> name.endsWith(".png", true) && !name.startsWith("override_") }
-        ?.sortedBy { it.name }?.mapNotNull { file ->
-            decodeIcon(file.absolutePath)?.let { IconOption(0, file.absolutePath, it.asImageBitmap()) }
-        }.orEmpty()
+    val iconDirs = com.winlator.cmod.ControlsEditorActivity.getCustomIconsDirs(context)
+    val custom = iconDirs.flatMap { dir ->
+        dir.listFiles { _, name -> name.endsWith(".png", true) && !name.startsWith("override_") }
+            ?.sortedBy { it.name }?.mapNotNull { file ->
+                decodeIcon(file.absolutePath)?.let { IconOption(0, file.absolutePath, it.asImageBitmap()) }
+            }.orEmpty()
+    }
     val builtin = context.assets.list("inputcontrols/icons/").orEmpty()
         .mapNotNull { it.substringBeforeLast('.').toIntOrNull() }.sorted().mapNotNull { id ->
-            val override = File(iconsDir, "override_$id.png")
-            val bitmap = if (override.exists()) decodeIcon(override.absolutePath) else null
+            val bitmap = iconDirs.firstNotNullOfOrNull { dir ->
+                val override = File(dir, "override_$id.png")
+                if (override.isFile) decodeIcon(override.absolutePath) else null
+            }
             val result = bitmap ?: runCatching {
                 context.assets.open("inputcontrols/icons/$id.png").use { BitmapFactory.decodeStream(it) }
             }.getOrNull()

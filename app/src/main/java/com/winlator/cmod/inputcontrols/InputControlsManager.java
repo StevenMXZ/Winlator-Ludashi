@@ -175,12 +175,6 @@ public class InputControlsManager {
 
     private static final String EMBEDDED_PREFIX = "embedded://";
 
-    private static File getCustomIconsDir() {
-        File dir = new File(Environment.getExternalStorageDirectory(), "winlator/custom_icons");
-        if (!dir.exists()) dir.mkdirs();
-        return dir;
-    }
-
     private static String shortContentHash(byte[] bytes) {
         try {
             java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
@@ -193,12 +187,12 @@ public class InputControlsManager {
         }
     }
 
-    private static void extractEmbeddedImages(JSONObject data) {
+    private void extractEmbeddedImages(JSONObject data) {
         JSONObject embedded = data.optJSONObject("customImages");
         if (embedded == null || embedded.length() == 0) return;
 
         java.util.HashMap<String, String> extractedPaths = new java.util.HashMap<>();
-        File iconsDir = getCustomIconsDir();
+        File iconsDir = com.winlator.cmod.ControlsEditorActivity.getWritableCustomIconsDir(context);
         java.util.Iterator<String> keys = embedded.keys();
         while (keys.hasNext()) {
             String key = keys.next();
