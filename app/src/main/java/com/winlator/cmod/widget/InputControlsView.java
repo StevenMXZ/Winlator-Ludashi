@@ -523,6 +523,11 @@ public class InputControlsView extends View {
             float value = joystickValues[i];
             if (Math.abs(value) > ControlElement.STICK_DEAD_ZONE) {
                 byte sign = Mathf.sign(value);
+                int oppositeKeyCode = ExternalControllerBinding.getKeyCodeForAxis(JOYSTICK_AXES[i], (byte) -sign);
+                ExternalControllerBinding oppositeBinding = controller.getControllerBinding(oppositeKeyCode);
+                if (oppositeBinding != null) {
+                    handleInputEvent(controller, oppositeBinding.getBinding(), false, 0, false);
+                }
                 int keyCode = ExternalControllerBinding.getKeyCodeForAxis(JOYSTICK_AXES[i], sign);
                 ExternalControllerBinding controllerBinding = controller.getControllerBinding(keyCode);
                 if (controllerBinding != null) {
@@ -586,22 +591,8 @@ public class InputControlsView extends View {
             // Retrieve the associated controller for this event
             ExternalController controller = profile.getController(event.getDeviceId());
 
-            if (controller != null && controller.updateStateFromMotionEvent(event)) {
-                // Process L2 and R2 button bindings
-                ExternalControllerBinding controllerBinding;
-
-                // L2 button
-                controllerBinding = controller.getControllerBinding(KeyEvent.KEYCODE_BUTTON_L2);
-                if (controllerBinding != null) {
-                    handleInputEvent(controller, controllerBinding.getBinding(), controller.state.isPressed(ExternalController.IDX_BUTTON_L2));
-                }
-
-                // R2 button
-                controllerBinding = controller.getControllerBinding(KeyEvent.KEYCODE_BUTTON_R2);
-                if (controllerBinding != null) {
-                    handleInputEvent(controller, controllerBinding.getBinding(), controller.state.isPressed(ExternalController.IDX_BUTTON_R2));
-                }
-
+            if (controller != null && controller.getControllerBindingCount() > 0
+                    && controller.updateStateFromMotionEvent(event)) {
                 Log.d("InputEvent", "Event source: " + event.getSource());
                 Log.d("InputEvent", "Device ID: " + event.getDeviceId());
                 Log.d("InputEvent", "Action: " + event.getAction());
