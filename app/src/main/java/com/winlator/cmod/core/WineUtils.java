@@ -41,6 +41,12 @@ public abstract class WineUtils {
             desired.put(drive[0].toLowerCase(Locale.ENGLISH) + ":", path);
         }
 
+        if (!desired.containsKey("x:")) {
+            File cdromDir = new File(container.getRootDir(), ".wine/drive_x");
+            if (!cdromDir.exists()) cdromDir.mkdirs();
+            desired.put("x:", "../drive_x");
+        }
+
         File[] files = dosdevicesDir.listFiles();
         if (files != null) {
             for (File file : files) {
