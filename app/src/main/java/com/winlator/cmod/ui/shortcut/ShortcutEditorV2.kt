@@ -88,6 +88,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.Fragment
+import com.winlator.cmod.GameDetailFragment
 import com.winlator.cmod.R
 import com.winlator.cmod.ShortcutsFragment
 import com.winlator.cmod.XrActivity
@@ -611,8 +612,11 @@ private fun ShortcutEditorContent(fragment: Fragment, shortcut: Shortcut, data: 
     }
 
     fun closeEditor() {
-        renameShortcutV2(shortcut, state.name)
-        if (fragment is ShortcutsFragment) fragment.refreshEditedShortcut(shortcut)
+        val renamed = renameShortcutV2(shortcut, state.name)
+        when (fragment) {
+            is ShortcutsFragment -> if (renamed != null) fragment.loadShortcutsList() else fragment.refreshEditedShortcut(shortcut)
+            is GameDetailFragment -> if (renamed != null) fragment.refreshEditedShortcut(renamed)
+        }
         close()
     }
 
@@ -1743,24 +1747,6 @@ private fun parseShortcutComponentsV2(raw: String): Map<String, Int> {
     return result
 }
 
-private fun renameShortcutV2(shortcut: Shortcut, requested: String) {
-    val clean = requested.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
-    if (clean.isBlank() || clean == shortcut.name) return
-
-    if (shortcut.getExtra("gogGameId").isNotBlank() || shortcut.getExtra("ludashiStore").isNotBlank()) {
-        shortcut.putExtra("storeDisplayName", clean)
-        shortcut.saveData()
-        return
-    }
-    val parent = shortcut.file.parentFile
-    val oldName = shortcut.name
-    val ext = shortcut.file.extension.takeIf { it.isNotBlank() } ?: "desktop"
-    val target = File(parent, "$clean.$ext")
-    if (target.exists() || !shortcut.file.renameTo(target)) return
-
-    val oldLink = File(parent, "$oldName.lnk")
-    if (oldLink.isFile) {
-        val newLink = File(parent, "$clean.lnk")
-        if (!newLink.exists()) oldLink.renameTo(newLink)
-    }
+private fun renameShortcutV2(shortcut: Shortcut, requested: String): File? {
+    return shortcut.renameTo(requested)
 }

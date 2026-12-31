@@ -41,6 +41,22 @@ public class GameDetailFragment extends Fragment {
         return true;
     }
 
+    public void refreshEditedShortcut(@NonNull File updatedFile) {
+        if (shortcut == null || !updatedFile.isFile()) return;
+        String oldPath = shortcut.file.getPath();
+        String newPath = updatedFile.getPath();
+        shortcut = new Shortcut(shortcut.container, updatedFile);
+        if (getArguments() != null) {
+            getArguments().putString(ARG_SHORTCUT_PATH, newPath);
+        }
+        int idx = shortcutPaths.indexOf(oldPath);
+        if (idx >= 0) shortcutPaths.set(idx, newPath);
+        if (hostContainer != null) {
+            hostContainer.removeAllViews();
+            hostContainer.addView(buildDetailView());
+        }
+    }
+
     public GameDetailFragment() {}
 
     public GameDetailFragment(String shortcutPath) {
