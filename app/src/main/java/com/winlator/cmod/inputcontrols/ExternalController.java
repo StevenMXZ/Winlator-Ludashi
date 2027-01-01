@@ -458,12 +458,44 @@ public class ExternalController {
 
 
 
+    private static final String DEAD_ZONE_PREFIX = "deadzone:";
     private static volatile android.content.SharedPreferences blockedPreferences;
     private static volatile java.util.Set<String> blockedDescriptors = java.util.Collections.emptySet();
+    private static volatile java.util.Map<String, Float> deadZoneOverrides = java.util.Collections.emptyMap();
 
     public static void initializeBlockedDevices(Context context) {
         blockedPreferences = context.getApplicationContext().getSharedPreferences("blocked_input_devices", Context.MODE_PRIVATE);
         blockedDescriptors = new java.util.HashSet<>(blockedPreferences.getStringSet("descriptors", java.util.Collections.emptySet()));
+        java.util.Map<String, Float> loadedDeadZones = new java.util.HashMap<>();
+        for (java.util.Map.Entry<String, ?> entry : blockedPreferences.getAll().entrySet()) {
+            String key = entry.getKey();
+            if (key != null && key.startsWith(DEAD_ZONE_PREFIX) && entry.getValue() instanceof Float) {
+                loadedDeadZones.put(key.substring(DEAD_ZONE_PREFIX.length()), clampDeadZone((Float) entry.getValue()));
+            }
+        }
+        deadZoneOverrides = loadedDeadZones;
+    }
+
+    private static float clampDeadZone(float deadZone) {
+        if (Float.isNaN(deadZone) || Float.isInfinite(deadZone)) return ControlElement.STICK_DEAD_ZONE;
+        return Math.max(0.0f, Math.min(0.5f, deadZone));
+    }
+
+    public static float getDeadZone(String descriptor) {
+        if (descriptor == null) return ControlElement.STICK_DEAD_ZONE;
+        Float value = deadZoneOverrides.get(descriptor);
+        return value != null ? value : ControlElement.STICK_DEAD_ZONE;
+    }
+
+    public static synchronized void setDeadZone(String descriptor, float deadZone) {
+        if (descriptor == null) return;
+        float clamped = clampDeadZone(deadZone);
+        java.util.Map<String, Float> next = new java.util.HashMap<>(deadZoneOverrides);
+        next.put(descriptor, clamped);
+        deadZoneOverrides = next;
+        if (blockedPreferences != null) {
+            blockedPreferences.edit().putFloat(DEAD_ZONE_PREFIX + descriptor, clamped).apply();
+        }
     }
 
     public static boolean isBlocked(String descriptor) {
@@ -577,7 +609,8 @@ public class ExternalController {
         if (Math.abs(value) <= flat) return 0.0f;
 
         if (axis == MotionEvent.AXIS_X || axis == MotionEvent.AXIS_Y || axis == MotionEvent.AXIS_Z || axis == MotionEvent.AXIS_RZ) {
-             return Math.abs(value) >= ControlElement.STICK_DEAD_ZONE ? value : 0.0f;
+             float deadZone = getDeadZone(device.getDescriptor());
+             return Math.abs(value) >= deadZone ? value : 0.0f;
         }
 
         return 0.0f;

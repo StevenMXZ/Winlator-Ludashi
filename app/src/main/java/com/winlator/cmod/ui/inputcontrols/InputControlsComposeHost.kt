@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Gamepad
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.SportsEsports
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.TextButton
@@ -81,7 +82,8 @@ data class InputControllerItem(
     val name: String,
     val bindings: Int,
     val connected: Boolean,
-    val blocked: Boolean
+    val blocked: Boolean,
+    val deadZonePercent: Int = 15
 )
 
 @Immutable
@@ -105,6 +107,7 @@ interface InputControlsCallbacks {
     fun onOpenEditor()
     fun onOpenController(index: Int)
     fun onToggleControllerBlocked(index: Int)
+    fun onSetControllerDeadZone(index: Int, percent: Int)
     fun onRemoveController(index: Int)
 }
 
@@ -413,6 +416,10 @@ private fun BlockedFilter(show: Boolean, onChange: (Boolean) -> Unit) {
 @Composable
 private fun ControllerCard(controller: InputControllerItem, callbacks: InputControlsCallbacks) {
     var menu by remember { mutableStateOf(false) }
+    var deadzoneDialog by remember { mutableStateOf(false) }
+    var pendingDeadzone by remember(controller.deadZonePercent, deadzoneDialog) {
+        mutableFloatStateOf(controller.deadZonePercent.toFloat())
+    }
     Surface(
         onClick = { callbacks.onOpenController(controller.index) },
         modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
@@ -433,11 +440,45 @@ private fun ControllerCard(controller: InputControllerItem, callbacks: InputCont
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "Device options") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Deadzone (${controller.deadZonePercent}%)") }, onClick = { menu = false; deadzoneDialog = true })
                     DropdownMenuItem(text = { Text(if (controller.blocked) "Unblock device" else "Block device") }, onClick = { menu = false; callbacks.onToggleControllerBlocked(controller.index) })
                     if (controller.bindings > 0) DropdownMenuItem(text = { Text(uiStr(R.string.ui_remove_controller)) }, onClick = { menu = false; callbacks.onRemoveController(controller.index) })
                 }
             }
             Spacer(Modifier.width(8.dp))
         }
+    }
+    if (deadzoneDialog) {
+        AlertDialog(
+            onDismissRequest = { deadzoneDialog = false },
+            title = { Text("Deadzone") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(controller.name, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${pendingDeadzone.roundToInt()}%", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    Slider(
+                        value = pendingDeadzone,
+                        onValueChange = { pendingDeadzone = it },
+                        valueRange = 0f..35f
+                    )
+                    TextButton(onClick = { pendingDeadzone = 15f }) {
+                        Text("Default (15%)")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    callbacks.onSetControllerDeadZone(controller.index, pendingDeadzone.roundToInt())
+                    deadzoneDialog = false
+                }) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deadzoneDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }

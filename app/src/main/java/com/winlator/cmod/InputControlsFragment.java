@@ -351,6 +351,14 @@ public class InputControlsFragment extends Fragment {
             }
 
             @Override
+            public void onSetControllerDeadZone(int index, int percent) {
+                if (index < 0 || index >= visibleControllers.size()) return;
+                String id = visibleControllers.get(index).getId();
+                ExternalController.setDeadZone(id, percent / 100.0f);
+                refreshCompose();
+            }
+
+            @Override
             public void onRemoveController(int index) {
                 removeController(index);
             }
@@ -388,7 +396,8 @@ public class InputControlsFragment extends Fragment {
                     controller.getName(),
                     controller.getControllerBindingCount(),
                     controller.isConnected(),
-                    ExternalController.isBlocked(controller.getId())
+                    ExternalController.isBlocked(controller.getId()),
+                    Math.round(ExternalController.getDeadZone(controller.getId()) * 100.0f)
             ));
         }
 
