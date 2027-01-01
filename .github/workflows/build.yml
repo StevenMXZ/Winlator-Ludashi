@@ -97,6 +97,7 @@ jobs:
           python3 app/src/main/scripts/test_magnifier_pan.py
 
   android-apk:
+    name: android-apk (${{ matrix.name }})
     needs: native-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 90
